@@ -80,6 +80,16 @@ pub struct FileIdKey {
     pub inode_high: u64
 }
 
+impl std.SipHash for FileIdKey {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        let buf = std.bytes.Bytes.with_capacity(24)
+        buf.push_u64_le(x.dev)
+        buf.push_u64_le(x.inode_low)
+        buf.push_u64_le(x.inode_high)
+        key.hash13(buf.view_of())
+    }
+}
+
 pub fn FileIdKey.from_std(id: std.sys.FileId) -> FileIdKey {
     FileIdKey {
         dev: id.dev,
@@ -317,6 +327,8 @@ pub struct GgufSummary {
     pub block_count: Option<u64> = .None
     pub head_count: Option<u64> = .None
     pub head_count_kv: Option<u64> = .None
+    pub key_length: Option<u64> = .None
+    pub value_length: Option<u64> = .None
     pub vocab_size: Option<u64> = .None
     pub alignment: u64 = 32
     pub data_offset: u64 = 0
@@ -553,6 +565,21 @@ pub fn u64_to_hex_16(v: u64) -> str {
     out.into_str_lossy()
 }
 
+/// Lowercase ASCII bytes in `s` without altering non-ASCII bytes.
+pub fn to_lower_ascii(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            let lower: u8 = c + 32
+            b.push_byte(lower)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.into_str_lossy()
+}
+
 /// Returns true iff `s` is a 64-character lowercase/uppercase hexadecimal string.
 pub fn is_hex_64(s: str) -> bool {
     if s.len() != 64 { return false }
@@ -566,6 +593,27 @@ pub fn is_hex_64(s: str) -> bool {
         }
     }
     true
+}
+
+/// Validate a 64-hex digest and normalize it to lowercase.
+pub fn normalize_hex_64(s: str) -> Option<str> {
+    if !is_hex_64(s) { return .None }
+    .Some(to_lower_ascii(s))
+}
+
+/// Create a SipHash-keyed `SecureMap` seeded from `std.sys.Random` to mitigate
+/// HashDoS on untrusted filesystem paths and metadata keys.
+pub fn new_secure_map<K, V>() -> std.SecureMap<K, V> needs { std.sys.Random } {
+    match try std.crypto.SipKey.random() {
+        .Ok(key) => std.SecureMap.with_key(key)
+        .Err(std.os.Errno { .. }) => {
+            let fb: [u8; 16] = [
+                0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15,
+                0xd1, 0xb5, 0x4a, 0x32, 0xd1, 0x92, 0xed, 0x03,
+            ]
+            std.SecureMap.with_key(std.crypto.SipKey.from_bytes(fb))
+        }
+    }
 }
 
 /// Format a byte count into a human-readable IEC unit string (B, KiB, MiB, GiB, TiB).

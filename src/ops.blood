@@ -1,0 +1,1569 @@
+namespace modelvault.ops
+
+// Implementations of all 7 read-only ModelVault operations (`scan`, `list`,
+// `duplicates`, `inspect`, `storage`, `verify`, `doctor`), structured JSON
+// payloads, human-readable formatters, and operational exit codes.
+
+@derive(Eq, Show)
+pub struct GlobalOptions {
+    pub json: bool = false
+    pub config: Option<str> = .None
+    pub index: Option<str> = .None
+    pub quiet: bool = false
+    pub verbose: bool = false
+}
+
+// ============================================================================
+// Options & Structured Result Types (@derive(Eq, Show, std.Json))
+// ============================================================================
+
+@derive(Eq, Show)
+pub struct ScanOptions {
+    pub paths: Vec<str> = []
+    pub ollama_dir: Option<str> = .None
+    pub lmstudio_dir: Option<str> = .None
+    pub hf_dir: Option<str> = .None
+    pub llamacpp_dir: Option<str> = .None
+    pub hash: bool = false
+    pub sha256: bool = false
+    pub no_index: bool = false
+    pub rebuild: bool = false
+    pub concurrency: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ScanResult {
+    pub schema_version: u32 = 1
+    pub scanned_roots: Vec<modelvault.model.RootRecord>
+    pub models_found: u64
+    pub total_bytes: u64
+    pub hashed_count: u64
+    pub skipped_changed_files: u64
+    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+    pub index_path: str
+}
+
+@derive(Eq, Show)
+pub struct ListOptions {
+    pub paths: Vec<str> = []
+    pub live: bool = false
+    pub engine: Option<str> = .None
+    pub format: Option<str> = .None
+    pub min_size: Option<u64> = .None
+    pub sort: str = "name"
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ListResult {
+    pub schema_version: u32 = 1
+    pub count: u64
+    pub total_bytes: u64
+    pub entries: Vec<modelvault.model.ModelEntry>
+}
+
+@derive(Eq, Show)
+pub struct DuplicatesOptions {
+    pub paths: Vec<str> = []
+    pub live: bool = false
+    pub concurrency: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct DuplicatesResult {
+    pub schema_version: u32 = 1
+    pub duplicate_groups: Vec<modelvault.model.DuplicateGroup>
+    pub hard_linked_groups: Vec<modelvault.model.HardLinkedGroup>
+    pub total_duplicate_files: u64
+    pub total_recoverable_bytes: u64
+    pub skipped_changed_files: u64
+    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+}
+
+@derive(Eq, Show)
+pub struct InspectOptions {
+    pub target: str
+    pub ctx: Option<u64> = .None
+    pub kv_bits: u64 = 16
+    pub batch: u64 = 512
+    pub tensors: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct InspectResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub size_bytes: u64
+    pub format: modelvault.model.ModelFormat
+    pub gguf: modelvault.model.GgufSummary
+    pub memory_estimate: modelvault.model.MemoryEstimate
+    @std.Json(omit_empty)
+    pub tensors: Option<Vec<modelvault.gguf.TensorRecord>> = .None
+}
+
+@derive(Eq, Show)
+pub struct StorageOptions {
+    pub paths: Vec<str> = []
+    pub live: bool = false
+    pub concurrency: u64 = 0
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct EngineStorageSummary {
+    pub engine: modelvault.model.EngineKind
+    pub model_count: u64
+    pub logical_bytes: u64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct FormatStorageSummary {
+    pub format: modelvault.model.ModelFormat
+    pub model_count: u64
+    pub logical_bytes: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct DiskStorageSummary {
+    pub path: str
+    pub space: modelvault.model.DiskSpace
+}
+
+@derive(Eq, Show, std.Json)
+pub struct StorageResult {
+    pub schema_version: u32 = 1
+    pub logical_bytes: u64
+    pub unique_physical_bytes: u64
+    pub hard_linked_saved_bytes: u64
+    pub recoverable_duplicate_bytes: u64
+    pub by_engine: Vec<EngineStorageSummary>
+    pub by_format: Vec<FormatStorageSummary>
+    pub disks: Vec<DiskStorageSummary>
+}
+
+@derive(Eq, Show)
+pub struct VerifyOptions {
+    pub target: Option<str> = .None
+    pub all: bool = false
+    pub quick: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct VerifyResult {
+    pub schema_version: u32 = 1
+    pub checked: u64
+    pub ok: u64
+    pub missing: u64
+    pub modified: u64
+    pub hash_mismatch: u64
+    pub gguf_invalid: u64
+    pub failures: Vec<modelvault.model.VerifyFailure>
+}
+
+@derive(Eq, Show)
+pub struct DoctorOptions {
+    pub paths: Vec<str> = []
+    pub min_free_bytes: u64 = 1_073_741_824
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct DoctorSummary {
+    pub total_checks: u64
+    pub ok_count: u64
+    pub warn_count: u64
+    pub error_count: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct DoctorResult {
+    pub schema_version: u32 = 1
+    pub status: str
+    pub checks: Vec<modelvault.model.DoctorCheck>
+    pub summary: DoctorSummary
+}
+
+// ============================================================================
+// Shared Helpers
+// ============================================================================
+
+priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return std.Ordering.Less }
+        if ba > bb { return std.Ordering.Greater }
+    }
+    if a.len() < b.len() { return std.Ordering.Less }
+    if a.len() > b.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+priv fn parent_dir_or_dot(path: str) -> str {
+    let p_res = try std.path.parent_in(std.path.host_flavor(), path)
+    match p_res {
+        .Ok(p) => if p.is_empty() { "." } else { p }
+        .Err(std.NotFound { .. }) => "."
+    }
+}
+
+priv fn push_unique_str(mut items: Vec<str>, s: str) {
+    let norm = std.path.normalize(s)
+    for i in 0..items.len() {
+        if items[i] == norm { return }
+    }
+    items.push(norm)
+}
+
+priv fn emit_stderr(global: GlobalOptions, msg: str) needs { std.sys.Stdio } {
+    if !global.quiet {
+        std.sys.Stdio.eprintln(msg)
+    }
+}
+
+priv fn build_discovery_options(
+    cfg: modelvault.model.VaultConfig,
+    paths: [str],
+    ollama_dir: Option<str>,
+    lmstudio_dir: Option<str>,
+    hf_dir: Option<str>,
+    llamacpp_dir: Option<str>,
+    parse_gguf: bool,
+) -> modelvault.discover.DiscoveryOptions {
+    let extra_paths: Vec<str> = []
+    for i in 0..paths.len() {
+        extra_paths.push(paths[i].clone())
+    }
+
+    if !extra_paths.is_empty() {
+        // Explicit --path targets only those paths (plus any explicit engine overrides)
+        // without touching default $HOME model directories.
+        let scoped_cfg = modelvault.model.VaultConfig {
+            schema_version: cfg.schema_version,
+            custom_dirs: [],
+            ollama_dir: ollama_dir.clone(),
+            lmstudio_dir: lmstudio_dir.clone(),
+            hf_cache_dir: hf_dir.clone(),
+            llamacpp_dir: llamacpp_dir.clone(),
+            ignore_patterns: cfg.ignore_patterns.clone(),
+        }
+        return modelvault.discover.DiscoveryOptions {
+            config: scoped_cfg,
+            extra_paths,
+            use_env_defaults: false,
+            parse_gguf,
+        }
+    }
+
+    let merged_cfg = modelvault.model.VaultConfig {
+        schema_version: cfg.schema_version,
+        custom_dirs: cfg.custom_dirs.clone(),
+        ollama_dir: if ollama_dir.is_some() { ollama_dir.clone() } else { cfg.ollama_dir.clone() },
+        lmstudio_dir: if lmstudio_dir.is_some() { lmstudio_dir.clone() } else { cfg.lmstudio_dir.clone() },
+        hf_cache_dir: if hf_dir.is_some() { hf_dir.clone() } else { cfg.hf_cache_dir.clone() },
+        llamacpp_dir: if llamacpp_dir.is_some() { llamacpp_dir.clone() } else { cfg.llamacpp_dir.clone() },
+        ignore_patterns: cfg.ignore_patterns.clone(),
+    }
+    modelvault.discover.DiscoveryOptions {
+        config: merged_cfg,
+        extra_paths: [],
+        use_env_defaults: true,
+        parse_gguf,
+    }
+}
+
+priv fn entry_metadata_matches(a: modelvault.model.ModelEntry, b: modelvault.model.ModelEntry) -> bool {
+    a.size_bytes == b.size_bytes
+        && a.modified_ns == b.modified_ns
+        && a.changed_ns == b.changed_ns
+        && a.identity.dev == b.identity.dev
+        && a.identity.inode_low == b.identity.inode_low
+        && a.identity.inode_high == b.identity.inode_high
+}
+
+priv fn extract_blake3_target_hex(target: str) -> Option<str> {
+    if !target.starts_with("blake3:") {
+        return .None
+    }
+    let tail: view str = target[7..target.len()]
+    let hex = tail.to_owned()
+    if hex.is_empty() {
+        return .None
+    }
+    .Some(hex)
+}
+
+priv fn resolve_entry_from_index(
+    idx: modelvault.model.VaultIndex,
+    target: str,
+) -> Option<modelvault.model.ModelEntry> {
+    if extract_blake3_target_hex(target) is .Some(hex) {
+        for i in 0..idx.entries.len() {
+            let e_v = idx.entries.get_view(i)
+            let .Some(e) = e_v else { continue }
+            if e.id == target {
+                return .Some(e.to_owned())
+            }
+            if e.blake3 is .Some(b3) {
+                if b3 == hex {
+                    return .Some(e.to_owned())
+                }
+            }
+        }
+        return .None
+    }
+
+    let norm = std.path.normalize(target)
+    for i in 0..idx.entries.len() {
+        let e_v = idx.entries.get_view(i)
+        let .Some(e) = e_v else { continue }
+        if std.path.normalize(e.path) == norm {
+            return .Some(e.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn entry_has_engine(entry: modelvault.model.ModelEntry, target: modelvault.model.EngineKind) -> bool {
+    if entry.engine == target { return true }
+    for i in 0..entry.extra_engines.len() {
+        if entry.extra_engines[i] == target { return true }
+    }
+    false
+}
+
+// ============================================================================
+// 1. modelvault scan
+// ============================================================================
+
+pub fn run_scan(
+    options: ScanOptions,
+    global: GlobalOptions,
+) -> ScanResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { modelvault.model.ModelVaultError } {
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    let cfg = modelvault.index.load_config_or_default(config_path)?
+
+    let prev_created_ns: Option<i64> = .None
+    let cached_by_path: Map<str, modelvault.model.ModelEntry> = Map.new()
+
+    if !options.no_index {
+        let removed_temps = modelvault.index.cleanup_stale_temp_files(index_path)
+        if !removed_temps.is_empty() && global.verbose {
+            emit_stderr(global, "modelvault: cleaned up ${removed_temps.len()} stale temp file(s)")
+        }
+        if !options.rebuild {
+            if modelvault.index.try_load_index(index_path)? is .Some(prev_idx) {
+                prev_created_ns = .Some(prev_idx.created_at_ns)
+                for i in 0..prev_idx.entries.len() {
+                    let pe_v = prev_idx.entries.get_view(i)
+                    let .Some(pe) = pe_v else { continue }
+                    cached_by_path.insert(std.path.normalize(pe.path), pe.to_owned())
+                }
+            }
+        }
+    }
+
+    let disc_opts = build_discovery_options(
+        cfg,
+        options.paths.view_of(),
+        options.ollama_dir,
+        options.lmstudio_dir,
+        options.hf_dir,
+        options.llamacpp_dir,
+        true,
+    )
+    let disc = modelvault.discover.discover_models(disc_opts)
+    emit_stderr(global, "modelvault: scanned ${disc.roots.len()} root(s), found ${disc.entries.len()} model(s)")
+
+    let entries = disc.entries
+    let diagnostics = disc.diagnostics
+    let skipped_changed_files: u64 = 0
+    let hashed_count: u64 = 0
+
+    // Reuse cached hashes for unchanged entries
+    let need_hash_indices: Vec<u64> = []
+    let need_hash_paths: Vec<str> = []
+    let want_hashes = options.hash || options.sha256
+
+    for i in 0..entries.len() {
+        let norm_p = std.path.normalize(entries[i].path)
+        if cached_by_path.get_view(norm_p) is .Some(prev_e) {
+            if entry_metadata_matches(entries[i], prev_e) {
+                if entries[i].prefilter_xxh64.is_none() && prev_e.prefilter_xxh64.is_some() {
+                    entries[i].prefilter_xxh64 = prev_e.prefilter_xxh64.clone()
+                }
+                if prev_e.blake3 is .Some(b3) {
+                    if modelvault.model.is_hex_64(b3) {
+                        entries[i].blake3 = .Some(b3.clone())
+                        entries[i].id = "blake3:${b3}"
+                    }
+                }
+                if prev_e.sha256 is .Some(s256) {
+                    if modelvault.model.is_hex_64(s256) {
+                        entries[i].sha256 = .Some(s256.clone())
+                    }
+                }
+            }
+        }
+        if want_hashes {
+            let need_b3 = entries[i].blake3.is_none()
+            let need_s256 = options.sha256 && entries[i].sha256.is_none()
+            if need_b3 || need_s256 {
+                need_hash_indices.push(i)
+                need_hash_paths.push(entries[i].path.clone())
+            } else {
+                hashed_count += 1
+            }
+        }
+    }
+
+    if want_hashes && !need_hash_paths.is_empty() {
+        emit_stderr(global, "modelvault: hashing ${need_hash_paths.len()} file(s)...")
+        let outcomes = modelvault.hash.hash_candidates_parallel(
+            need_hash_paths.view_of(),
+            options.sha256,
+            options.concurrency,
+        )
+        for j in 0..outcomes.len() {
+            let e_idx = need_hash_indices[j]
+            let o_v = outcomes.get_view(j)
+            let .Some(outcome) = o_v else { continue }
+            if outcome.digest is .Some(d) {
+                entries[e_idx].blake3 = .Some(d.blake3.clone())
+                entries[e_idx].id = "blake3:${d.blake3}"
+                if d.sha256 is .Some(s) {
+                    entries[e_idx].sha256 = .Some(s.clone())
+                }
+                hashed_count += 1
+            } else if outcome.changed_mid_scan {
+                skipped_changed_files += 1
+                diagnostics.push(modelvault.model.ScanDiagnostic {
+                    severity: modelvault.model.DiagnosticSeverity.Warning,
+                    code: "file_changed_mid_scan",
+                    path: outcome.path.clone(),
+                    message: "file changed mid-scan during hashing",
+                })
+            } else if outcome.error is .Some(err) {
+                diagnostics.push(modelvault.model.ScanDiagnostic {
+                    severity: modelvault.model.DiagnosticSeverity.Warning,
+                    code: "hash_error",
+                    path: outcome.path.clone(),
+                    message: err.message(),
+                })
+            }
+        }
+    }
+
+    let total_bytes: u64 = 0
+    for i in 0..entries.len() {
+        total_bytes = total_bytes.saturating_add(entries[i].size_bytes)
+    }
+    let models_found = entries.len()
+
+    if global.verbose && !diagnostics.is_empty() {
+        emit_stderr(global, "modelvault: ${diagnostics.len()} diagnostic(s) recorded")
+    }
+
+    if !options.no_index {
+        let now_ns = std.sys.Clock.wall().ns
+        let created_at_ns = prev_created_ns ?? now_ns
+        let vault_idx = modelvault.model.VaultIndex {
+            schema_version: modelvault.index.SCHEMA_VERSION,
+            created_at_ns,
+            updated_at_ns: now_ns,
+            roots: disc.roots.clone(),
+            entries,
+            diagnostics: diagnostics.clone(),
+        }
+        modelvault.index.save_index(index_path, vault_idx)?
+    }
+
+    ScanResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        scanned_roots: disc.roots,
+        models_found,
+        total_bytes,
+        hashed_count,
+        skipped_changed_files,
+        diagnostics,
+        index_path,
+    }
+}
+
+pub fn format_scan_human(res: ScanResult) -> str {
+    let out = "Scan complete: ${res.models_found} model(s), ${modelvault.model.format_bytes_human(res.total_bytes)}\n"
+    out.push("Index: ${res.index_path}\n")
+    out.push("Hashed: ${res.hashed_count}, Skipped (mid-scan change): ${res.skipped_changed_files}, Diagnostics: ${res.diagnostics.len()}\n")
+    for i in 0..res.scanned_roots.len() {
+        let r_v = res.scanned_roots.get_view(i)
+        let .Some(r) = r_v else { continue }
+        let state = if r.exists { "ok" } else { "missing" }
+        out.push("  [${r.engine.label()}] ${r.path} ($state, ${r.files_found} file(s))\n")
+    }
+    for i in 0..res.diagnostics.len() {
+        let d_v = res.diagnostics.get_view(i)
+        let .Some(d) = d_v else { continue }
+        out.push("  [warn:${d.code}] ${d.path}: ${d.message}\n")
+    }
+    out
+}
+
+// ============================================================================
+// 2. modelvault list
+// ============================================================================
+
+pub fn run_list(
+    options: ListOptions,
+    global: GlobalOptions,
+) -> ListResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    let eng_filter: Option<modelvault.model.EngineKind> = if options.engine is .Some(es) {
+        match modelvault.model.EngineKind.from_str(es) {
+            .Some(k) => .Some(k)
+            .None => fail modelvault.model.ModelVaultError.InvalidConfig {
+                message: "unknown engine filter '$es' (expected: ollama, lmstudio, huggingface, llamacpp, custom)",
+            }
+        }
+    } else {
+        .None
+    }
+
+    let fmt_filter: Option<modelvault.model.ModelFormat> = if options.format is .Some(fs) {
+        match modelvault.model.ModelFormat.from_str(fs) {
+            .Some(f) => .Some(f)
+            .None => fail modelvault.model.ModelVaultError.InvalidConfig {
+                message: "unknown format filter '$fs' (expected: gguf, safetensors, pytorch, onnx, mlx, unknown)",
+            }
+        }
+    } else {
+        .None
+    }
+
+    if options.sort != "size" && options.sort != "name" && options.sort != "modified" && options.sort != "engine" {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "unknown sort key '${options.sort}' (expected: size, name, modified, engine)",
+        }
+    }
+
+    let source_entries: Vec<modelvault.model.ModelEntry> = if !options.paths.is_empty() || options.live {
+        let config_path = modelvault.index.resolve_config_path(global.config)
+        let cfg = modelvault.index.load_config_or_default(config_path)?
+        let disc_opts = build_discovery_options(cfg, options.paths.view_of(), .None, .None, .None, .None, true)
+        let disc = modelvault.discover.discover_models(disc_opts)
+        disc.entries
+    } else {
+        let index_path = modelvault.index.resolve_index_path(global.index)
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first",
+                }
+                _ => fail e
+            }
+        }
+        idx.entries
+    }
+
+    let filtered: Vec<modelvault.model.ModelEntry> = []
+    for i in 0..source_entries.len() {
+        let e_v = source_entries.get_view(i)
+        let .Some(e) = e_v else { continue }
+        if eng_filter is .Some(ek) {
+            if !entry_has_engine(e, ek) { continue }
+        }
+        if fmt_filter is .Some(fk) {
+            if e.format != fk { continue }
+        }
+        if options.min_size is .Some(ms) {
+            if e.size_bytes < ms { continue }
+        }
+        filtered.push(e.to_owned())
+    }
+
+    if options.sort == "size" {
+        filtered.sort_by { a, b =>
+            if a.size_bytes > b.size_bytes { return std.Ordering.Less }
+            if a.size_bytes < b.size_bytes { return std.Ordering.Greater }
+            cmp_str_asc(a.path, b.path)
+        }
+    } else if options.sort == "modified" {
+        filtered.sort_by { a, b =>
+            if a.modified_ns > b.modified_ns { return std.Ordering.Less }
+            if a.modified_ns < b.modified_ns { return std.Ordering.Greater }
+            cmp_str_asc(a.path, b.path)
+        }
+    } else if options.sort == "engine" {
+        filtered.sort_by { a, b =>
+            let ec = cmp_str_asc(a.engine.label(), b.engine.label())
+            if !(ec is .Equal) { return ec }
+            cmp_str_asc(a.path, b.path)
+        }
+    } else {
+        filtered.sort_by { a, b =>
+            let na = if a.model_name.is_empty() { a.path } else { a.model_name }
+            let nb = if b.model_name.is_empty() { b.path } else { b.model_name }
+            let nc = cmp_str_asc(na, nb)
+            if !(nc is .Equal) { return nc }
+            cmp_str_asc(a.path, b.path)
+        }
+    }
+
+    let total_bytes: u64 = 0
+    for i in 0..filtered.len() {
+        total_bytes = total_bytes.saturating_add(filtered[i].size_bytes)
+    }
+
+    ListResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        count: filtered.len(),
+        total_bytes,
+        entries: filtered,
+    }
+}
+
+pub fn format_list_human(res: ListResult) -> str {
+    let out = "Models (${res.count}, total ${modelvault.model.format_bytes_human(res.total_bytes)}):\n"
+    for i in 0..res.entries.len() {
+        let e_v = res.entries.get_view(i)
+        let .Some(e) = e_v else { continue }
+        let name = if e.model_name.is_empty() { e.path.clone() } else { e.model_name.clone() }
+        let quant = if e.gguf is .Some(g) {
+            if g.quantization_label.is_empty() { "" } else { " [${g.quantization_label}]" }
+        } else {
+            ""
+        }
+        out.push("  ${e.engine.label()} | ${e.format.label()}${quant} | ${modelvault.model.format_bytes_human(e.size_bytes)} | $name | ${e.path}\n")
+    }
+    out
+}
+
+// ============================================================================
+// 3. modelvault duplicates
+// ============================================================================
+
+pub fn run_duplicates(
+    options: DuplicatesOptions,
+    global: GlobalOptions,
+) -> DuplicatesResult needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { modelvault.model.ModelVaultError } {
+    let entries: Vec<modelvault.model.ModelEntry> = if !options.paths.is_empty() || options.live {
+        let config_path = modelvault.index.resolve_config_path(global.config)
+        let cfg = modelvault.index.load_config_or_default(config_path)?
+        let disc_opts = build_discovery_options(cfg, options.paths.view_of(), .None, .None, .None, .None, false)
+        let disc = modelvault.discover.discover_models(disc_opts)
+        disc.entries
+    } else {
+        let index_path = modelvault.index.resolve_index_path(global.index)
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first",
+                }
+                _ => fail e
+            }
+        }
+        idx.entries
+    }
+
+    let rep = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
+    DuplicatesResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        duplicate_groups: rep.duplicate_groups,
+        hard_linked_groups: rep.hard_linked_groups,
+        total_duplicate_files: rep.total_duplicate_files,
+        total_recoverable_bytes: rep.total_recoverable_bytes,
+        skipped_changed_files: rep.skipped_changed_files,
+        diagnostics: rep.diagnostics,
+    }
+}
+
+pub fn format_duplicates_human(res: DuplicatesResult) -> str {
+    let out = "Duplicates: ${res.duplicate_groups.len()} group(s), ${res.total_duplicate_files} file(s), recoverable ${modelvault.model.format_bytes_human(res.total_recoverable_bytes)}\n"
+    out.push("Hard-linked groups: ${res.hard_linked_groups.len()}, Skipped (mid-scan change): ${res.skipped_changed_files}\n")
+    for i in 0..res.duplicate_groups.len() {
+        let g_v = res.duplicate_groups.get_view(i)
+        let .Some(g) = g_v else { continue }
+        out.push("  [dup] blake3:${g.blake3} (${modelvault.model.format_bytes_human(g.size_bytes)} x ${g.distinct_inodes}, recoverable ${modelvault.model.format_bytes_human(g.recoverable_bytes)})\n")
+        for j in 0..g.entries.len() {
+            let m_v = g.entries.get_view(j)
+            let .Some(m) = m_v else { continue }
+            out.push("    - [${m.engine.label()}] ${m.path}\n")
+        }
+    }
+    for i in 0..res.hard_linked_groups.len() {
+        let h_v = res.hard_linked_groups.get_view(i)
+        let .Some(h) = h_v else { continue }
+        out.push("  [hardlink] inode=${h.identity.inode_low} (${modelvault.model.format_bytes_human(h.size_bytes)}, 0 recoverable)\n")
+        for j in 0..h.paths.len() {
+            let p_v = h.paths.get_view(j)
+            let .Some(p) = p_v else { continue }
+            out.push("    - $p\n")
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 4. modelvault inspect
+// ============================================================================
+
+pub fn run_inspect(
+    options: InspectOptions,
+    global: GlobalOptions,
+) -> InspectResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    let kv_bytes: u64 = match options.kv_bits {
+        8 => 1
+        16 => 2
+        32 => 4
+        _ => fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--kv-bits must be 8, 16, or 32 (got ${options.kv_bits})",
+        }
+    }
+    if options.batch == 0 {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--batch must be > 0",
+        }
+    }
+    if options.ctx is .Some(c) {
+        if c == 0 {
+            fail modelvault.model.ModelVaultError.InvalidConfig {
+                message: "--ctx must be > 0",
+            }
+        }
+    }
+
+    let target_path = if options.target.starts_with("blake3:") {
+        let index_path = modelvault.index.resolve_index_path(global.index)
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first to look up '${options.target}'",
+                }
+                _ => fail e
+            }
+        }
+        let .Some(found) = resolve_entry_from_index(idx, options.target) else {
+            fail modelvault.model.ModelVaultError.NotFound { target: options.target.clone() }
+        }
+        found.path
+    } else {
+        options.target.clone()
+    }
+
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target_path)) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .NotFound {
+                fail modelvault.model.ModelVaultError.NotFound { target: target_path }
+            }
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, target_path)
+        }
+    }
+    if !(st.kind is .File) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: target_path,
+            message: "inspect target is not a regular file",
+        }
+    }
+
+    let parsed = modelvault.gguf.inspect_gguf_file(target_path, options.tensors)?
+    let assump = modelvault.gguf.default_assumptions(parsed.summary)
+    if options.ctx is .Some(c) {
+        assump.context_len = c
+        assump.context_from_metadata = false
+    }
+    assump.kv_dtype_bytes = kv_bytes
+    assump.batch_size = options.batch
+
+    let mem_est = modelvault.gguf.estimate_memory_with_file_size(parsed.summary, st.len, assump)
+    let tensors_opt: Option<Vec<modelvault.gguf.TensorRecord>> = if options.tensors {
+        .Some(parsed.tensors)
+    } else {
+        .None
+    }
+
+    InspectResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: target_path,
+        size_bytes: st.len,
+        format: modelvault.model.ModelFormat.Gguf,
+        gguf: parsed.summary,
+        memory_estimate: mem_est,
+        tensors: tensors_opt,
+    }
+}
+
+pub fn format_inspect_human(res: InspectResult) -> str {
+    let g = res.gguf
+    let m = res.memory_estimate
+    let a = m.assumptions
+    let arch = if g.architecture.is_empty() { "unknown" } else { g.architecture }
+    let name = if g.name.is_empty() { "(unnamed)" } else { g.name }
+    let kv_mode = if m.kv_cache_exact { "exact GQA" } else { "heuristic weights/8" }
+    let kv_bits = a.kv_dtype_bytes * 8
+
+    let out = "GGUF Inspect: ${res.path}\n"
+    out.push("  Name: $name | Arch: $arch | GGUF v${g.version} | Quant: ${g.quantization_label}\n")
+    out.push("  Size: ${modelvault.model.format_bytes_human(res.size_bytes)} | Tensors: ${g.tensor_count} | Params: ${g.estimated_params} | Data offset: ${g.data_offset}\n")
+    out.push("  Memory Estimate (${modelvault.model.format_bytes_human(m.total_bytes)} total):\n")
+    out.push("    Weights:          ${modelvault.model.format_bytes_human(m.weights_bytes)}\n")
+    out.push("    KV cache ($kv_mode): ${modelvault.model.format_bytes_human(m.kv_cache_bytes)} (ctx=${a.context_len}, KV=${kv_bits}-bit, batch=${a.batch_size})\n")
+    out.push("    Runtime overhead: ${modelvault.model.format_bytes_human(m.runtime_overhead_bytes)} (${modelvault.model.format_bytes_human(a.overhead_base_bytes)} + ${a.overhead_pct}% weights)\n")
+    if res.tensors is .Some(ts) {
+        out.push("  Tensors (${ts.len()}):\n")
+        for i in 0..ts.len() {
+            let t_v = ts.get_view(i)
+            let .Some(t) = t_v else { continue }
+            out.push("    ${t.name}: ${t.kind.name()} elements=${t.elements} bytes=${t.bytes} off=${t.offset}\n")
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 5. modelvault storage
+// ============================================================================
+
+priv fn add_engine_storage(
+    mut list: Vec<EngineStorageSummary>,
+    engine: modelvault.model.EngineKind,
+    size_bytes: u64,
+) {
+    for i in 0..list.len() {
+        if list[i].engine == engine {
+            list[i].model_count += 1
+            list[i].logical_bytes = list[i].logical_bytes.saturating_add(size_bytes)
+            return
+        }
+    }
+    list.push(EngineStorageSummary {
+        engine,
+        model_count: 1,
+        logical_bytes: size_bytes,
+    })
+}
+
+priv fn add_format_storage(
+    mut list: Vec<FormatStorageSummary>,
+    format: modelvault.model.ModelFormat,
+    size_bytes: u64,
+) {
+    for i in 0..list.len() {
+        if list[i].format == format {
+            list[i].model_count += 1
+            list[i].logical_bytes = list[i].logical_bytes.saturating_add(size_bytes)
+            return
+        }
+    }
+    list.push(FormatStorageSummary {
+        format,
+        model_count: 1,
+        logical_bytes: size_bytes,
+    })
+}
+
+pub fn run_storage(
+    options: StorageOptions,
+    global: GlobalOptions,
+) -> StorageResult needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, modelvault.fs.StorageInfo } fails { modelvault.model.ModelVaultError } {
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    let roots: Vec<modelvault.model.RootRecord> = []
+    let entries: Vec<modelvault.model.ModelEntry> = []
+
+    if !options.paths.is_empty() || options.live {
+        let config_path = modelvault.index.resolve_config_path(global.config)
+        let cfg = modelvault.index.load_config_or_default(config_path)?
+        let disc_opts = build_discovery_options(cfg, options.paths.view_of(), .None, .None, .None, .None, false)
+        let disc = modelvault.discover.discover_models(disc_opts)
+        roots = disc.roots
+        entries = disc.entries
+    } else {
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first",
+                }
+                _ => fail e
+            }
+        }
+        roots = idx.roots
+        entries = idx.entries
+    }
+
+    let rep = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
+
+    let by_engine: Vec<EngineStorageSummary> = []
+    let by_format: Vec<FormatStorageSummary> = []
+    for i in 0..entries.len() {
+        let e_v = entries.get_view(i)
+        let .Some(e) = e_v else { continue }
+        add_engine_storage(mut by_engine, e.engine, e.size_bytes)
+        add_format_storage(mut by_format, e.format, e.size_bytes)
+    }
+
+    let disk_targets: Vec<str> = []
+    for i in 0..roots.len() {
+        let r_v = roots.get_view(i)
+        let .Some(r) = r_v else { continue }
+        if r.exists {
+            push_unique_str(mut disk_targets, r.path)
+        }
+    }
+    if disk_targets.is_empty() {
+        for i in 0..entries.len() {
+            let e_v = entries.get_view(i)
+            let .Some(e) = e_v else { continue }
+            push_unique_str(mut disk_targets, parent_dir_or_dot(e.path))
+        }
+    }
+    if disk_targets.is_empty() {
+        push_unique_str(mut disk_targets, parent_dir_or_dot(index_path))
+    }
+
+    let disks: Vec<DiskStorageSummary> = []
+    for i in 0..disk_targets.len() {
+        let p_v = disk_targets.get_view(i)
+        let .Some(p) = p_v else { continue }
+        let owned_p = p.to_owned()
+        let sp = (try modelvault.fs.StorageInfo.disk_space(owned_p)).ok() ?? modelvault.model.DiskSpace {
+            available: false,
+            total_bytes: 0,
+            free_bytes: 0,
+            available_bytes: 0,
+        }
+        disks.push(DiskStorageSummary {
+            path: owned_p,
+            space: sp,
+        })
+    }
+
+    StorageResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        logical_bytes: rep.total_logical_bytes,
+        unique_physical_bytes: rep.unique_physical_bytes,
+        hard_linked_saved_bytes: rep.hard_linked_saved_bytes,
+        recoverable_duplicate_bytes: rep.total_recoverable_bytes,
+        by_engine,
+        by_format,
+        disks,
+    }
+}
+
+pub fn format_storage_human(res: StorageResult) -> str {
+    let out = "Storage Summary:\n"
+    out.push("  Logical size:            ${modelvault.model.format_bytes_human(res.logical_bytes)}\n")
+    out.push("  Unique physical size:    ${modelvault.model.format_bytes_human(res.unique_physical_bytes)}\n")
+    out.push("  Hard-link shared saved:  ${modelvault.model.format_bytes_human(res.hard_linked_saved_bytes)}\n")
+    out.push("  Recoverable duplicates:  ${modelvault.model.format_bytes_human(res.recoverable_duplicate_bytes)}\n")
+    out.push("  By engine:\n")
+    for i in 0..res.by_engine.len() {
+        let b = res.by_engine[i]
+        out.push("    ${b.engine.label()}: ${b.model_count} model(s), ${modelvault.model.format_bytes_human(b.logical_bytes)}\n")
+    }
+    out.push("  By format:\n")
+    for i in 0..res.by_format.len() {
+        let f = res.by_format[i]
+        out.push("    ${f.format.label()}: ${f.model_count} model(s), ${modelvault.model.format_bytes_human(f.logical_bytes)}\n")
+    }
+    for i in 0..res.disks.len() {
+        let d_v = res.disks.get_view(i)
+        let .Some(d) = d_v else { continue }
+        if d.space.available {
+            out.push("  Disk [${d.path}]: ${modelvault.model.format_bytes_human(d.space.available_bytes)} available / ${modelvault.model.format_bytes_human(d.space.total_bytes)} total\n")
+        } else {
+            out.push("  Disk [${d.path}]: capacity unavailable\n")
+        }
+    }
+    out
+}
+
+// ============================================================================
+// 6. modelvault verify
+// ============================================================================
+
+struct VerifyTargetItem {
+    entry: modelvault.model.ModelEntry
+    has_baseline: bool
+}
+
+priv fn verify_single_entry(
+    item: VerifyTargetItem,
+    quick: bool,
+    mut missing: u64,
+    mut modified: u64,
+    mut hash_mismatch: u64,
+    mut gguf_invalid: u64,
+    mut failures: Vec<modelvault.model.VerifyFailure>,
+) -> bool needs { std.sys.Fs } {
+    let e = item.entry
+    let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(e.path))
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(err) => {
+            if err.kind is .NotFound {
+                missing += 1
+                failures.push(modelvault.model.VerifyFailure {
+                    id: e.id.clone(),
+                    path: e.path.clone(),
+                    reason: "missing",
+                    detail: "file does not exist",
+                })
+            } else {
+                modified += 1
+                failures.push(modelvault.model.VerifyFailure {
+                    id: e.id.clone(),
+                    path: e.path.clone(),
+                    reason: "io_error",
+                    detail: err.kind.message(),
+                })
+            }
+            return false
+        }
+    }
+    if !(st.kind is .File) {
+        modified += 1
+        failures.push(modelvault.model.VerifyFailure {
+            id: e.id.clone(),
+            path: e.path.clone(),
+            reason: "not_a_file",
+            detail: "target path is not a regular file",
+        })
+        return false
+    }
+
+    let meta_changed = false
+    if item.has_baseline {
+        let live_id = modelvault.model.FileIdentity.from_stat(st)
+        if st.len != e.size_bytes {
+            meta_changed = true
+            failures.push(modelvault.model.VerifyFailure {
+                id: e.id.clone(),
+                path: e.path.clone(),
+                reason: "modified",
+                detail: "size changed (indexed ${e.size_bytes}, actual ${st.len})",
+            })
+        } else if st.modified.ns != e.modified_ns {
+            meta_changed = true
+            failures.push(modelvault.model.VerifyFailure {
+                id: e.id.clone(),
+                path: e.path.clone(),
+                reason: "modified",
+                detail: "modified timestamp changed (indexed ${e.modified_ns}, actual ${st.modified.ns})",
+            })
+        } else if live_id.dev != e.identity.dev
+            || live_id.inode_low != e.identity.inode_low
+            || live_id.inode_high != e.identity.inode_high
+        {
+            meta_changed = true
+            failures.push(modelvault.model.VerifyFailure {
+                id: e.id.clone(),
+                path: e.path.clone(),
+                reason: "modified",
+                detail: "file identity (dev/inode) changed",
+            })
+        }
+    }
+
+    let hash_bad = false
+    let gguf_bad = false
+
+    if !quick {
+        let want_sha256 = e.expected_sha256.is_some() || e.sha256.is_some()
+        let hash_res = try modelvault.hash.compute_full_hashes(e.path, want_sha256)
+        match hash_res {
+            .Ok(d) => {
+                if e.blake3 is .Some(exp_b3) {
+                    if d.blake3 != exp_b3 {
+                        hash_bad = true
+                        failures.push(modelvault.model.VerifyFailure {
+                            id: e.id.clone(),
+                            path: e.path.clone(),
+                            reason: "hash_mismatch",
+                            detail: "BLAKE3 mismatch (expected $exp_b3, got ${d.blake3})",
+                        })
+                    }
+                }
+                if e.expected_sha256 is .Some(exp_s256) {
+                    if d.sha256 is .Some(actual_s256) {
+                        if actual_s256 != exp_s256 {
+                            hash_bad = true
+                            failures.push(modelvault.model.VerifyFailure {
+                                id: e.id.clone(),
+                                path: e.path.clone(),
+                                reason: "hash_mismatch",
+                                detail: "SHA-256 mismatch against expected digest (expected $exp_s256, got $actual_s256)",
+                            })
+                        }
+                    }
+                } else if e.sha256 is .Some(old_s256) {
+                    if d.sha256 is .Some(actual_s256) {
+                        if actual_s256 != old_s256 {
+                            hash_bad = true
+                            failures.push(modelvault.model.VerifyFailure {
+                                id: e.id.clone(),
+                                path: e.path.clone(),
+                                reason: "hash_mismatch",
+                                detail: "SHA-256 mismatch against indexed digest",
+                            })
+                        }
+                    }
+                }
+            }
+            .Err(err) => {
+                meta_changed = true
+                failures.push(modelvault.model.VerifyFailure {
+                    id: e.id.clone(),
+                    path: e.path.clone(),
+                    reason: "modified",
+                    detail: err.message(),
+                })
+            }
+        }
+
+        if e.format is .Gguf {
+            let g_res = try modelvault.gguf.inspect_gguf_file(e.path, false)
+            if g_res is .Err(gerr) {
+                gguf_bad = true
+                failures.push(modelvault.model.VerifyFailure {
+                    id: e.id.clone(),
+                    path: e.path.clone(),
+                    reason: "gguf_invalid",
+                    detail: gerr.message(),
+                })
+            }
+        }
+    }
+
+    if hash_bad {
+        hash_mismatch += 1
+        return false
+    }
+    if gguf_bad {
+        gguf_invalid += 1
+        return false
+    }
+    if meta_changed {
+        modified += 1
+        return false
+    }
+    true
+}
+
+pub fn run_verify(
+    options: VerifyOptions,
+    global: GlobalOptions,
+) -> VerifyResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    let items: Vec<VerifyTargetItem> = []
+
+    if options.target is .Some(t) {
+        if !t.is_empty() {
+            if t.starts_with("blake3:") {
+                let idx = modelvault.index.load_index(index_path) catch {
+                    e => match e {
+                        .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                            target: "index '$index_path' — run 'modelvault scan' first to verify '$t'",
+                        }
+                        _ => fail e
+                    }
+                }
+                let .Some(found) = resolve_entry_from_index(idx, t) else {
+                    fail modelvault.model.ModelVaultError.NotFound { target: t.clone() }
+                }
+                items.push(VerifyTargetItem { entry: found, has_baseline: true })
+            } else {
+                let matched_idx: Option<modelvault.model.ModelEntry> = .None
+                if (try modelvault.index.try_load_index(index_path)) is .Ok(opt_idx) {
+                    if opt_idx is .Some(idx) {
+                        matched_idx = resolve_entry_from_index(idx, t)
+                    }
+                }
+                if matched_idx is .Some(me) {
+                    items.push(VerifyTargetItem { entry: me, has_baseline: true })
+                } else {
+                    let st_opt = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(t))).ok()
+                    let direct_entry = match st_opt {
+                        .Some(st) => modelvault.model.ModelEntry {
+                            id: t.clone(),
+                            path: t.clone(),
+                            size_bytes: st.len,
+                            modified_ns: st.modified.ns,
+                            changed_ns: st.changed.ns,
+                            identity: modelvault.model.FileIdentity.from_stat(st),
+                            engine: modelvault.model.EngineKind.Custom,
+                            format: modelvault.model.ModelFormat.from_path(t),
+                        }
+                        .None => modelvault.model.ModelEntry {
+                            id: t.clone(),
+                            path: t.clone(),
+                            size_bytes: 0,
+                            identity: modelvault.model.FileIdentity { dev: 0, inode_low: 0, inode_high: 0, nlink: 0 },
+                            engine: modelvault.model.EngineKind.Custom,
+                            format: modelvault.model.ModelFormat.from_path(t),
+                        }
+                    }
+                    items.push(VerifyTargetItem { entry: direct_entry, has_baseline: false })
+                }
+            }
+        }
+    }
+
+    if items.is_empty() {
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first",
+                }
+                _ => fail e
+            }
+        }
+        for i in 0..idx.entries.len() {
+            let e_v = idx.entries.get_view(i)
+            let .Some(e) = e_v else { continue }
+            items.push(VerifyTargetItem { entry: e.to_owned(), has_baseline: true })
+        }
+    }
+
+    let checked: u64 = 0
+    let ok: u64 = 0
+    let missing: u64 = 0
+    let modified: u64 = 0
+    let hash_mismatch: u64 = 0
+    let gguf_invalid: u64 = 0
+    let failures: Vec<modelvault.model.VerifyFailure> = []
+
+    for item in move items {
+        checked += 1
+        if verify_single_entry(
+            item,
+            options.quick,
+            mut missing,
+            mut modified,
+            mut hash_mismatch,
+            mut gguf_invalid,
+            mut failures,
+        ) {
+            ok += 1
+        }
+    }
+
+    VerifyResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        checked,
+        ok,
+        missing,
+        modified,
+        hash_mismatch,
+        gguf_invalid,
+        failures,
+    }
+}
+
+pub fn verify_exit_code(res: VerifyResult) -> u8 {
+    if res.failures.is_empty() { 0 } else { 1 }
+}
+
+pub fn format_verify_human(res: VerifyResult) -> str {
+    let out = "Verify: checked=${res.checked}, ok=${res.ok}, missing=${res.missing}, modified=${res.modified}, hash_mismatch=${res.hash_mismatch}, gguf_invalid=${res.gguf_invalid}\n"
+    for i in 0..res.failures.len() {
+        let f_v = res.failures.get_view(i)
+        let .Some(f) = f_v else { continue }
+        out.push("  [FAIL:${f.reason}] ${f.path}: ${f.detail}\n")
+    }
+    out
+}
+
+// ============================================================================
+// 7. modelvault doctor
+// ============================================================================
+
+priv fn push_doctor_check(
+    mut checks: Vec<modelvault.model.DoctorCheck>,
+    move name: str,
+    move status: str,
+    move message: str,
+    move path: Option<str>,
+) {
+    checks.push(modelvault.model.DoctorCheck {
+        name,
+        status,
+        message,
+        path,
+    })
+}
+
+pub fn run_doctor(
+    options: DoctorOptions,
+    global: GlobalOptions,
+) -> DoctorResult needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, modelvault.fs.StorageInfo } {
+    let checks: Vec<modelvault.model.DoctorCheck> = []
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let index_path = modelvault.index.resolve_index_path(global.index)
+
+    // 1. Config check
+    let cfg_res = try modelvault.index.load_config_or_default(config_path)
+    let cfg = match cfg_res {
+        .Ok(c) => {
+            let exists = (try std.sys.Fs.exists(config_path)).ok() ?? false
+            let msg = if exists {
+                "valid config (schema_version=1)"
+            } else {
+                "no config file present; using defaults"
+            }
+            push_doctor_check(mut checks, "config", "ok", msg, .Some(config_path.clone()))
+            c
+        }
+        .Err(err) => {
+            push_doctor_check(mut checks, "config", "error", err.message(), .Some(config_path.clone()))
+            modelvault.model.VaultConfig {}
+        }
+    }
+
+    // 2. Index integrity check
+    let idx_res = try modelvault.index.try_load_index(index_path)
+    match idx_res {
+        .Ok(opt_idx) => match opt_idx {
+            .Some(idx) => {
+                push_doctor_check(
+                    mut checks,
+                    "index_integrity",
+                    "ok",
+                    "index valid (${idx.entries.len()} entries, schema_version=${idx.schema_version})",
+                    .Some(index_path.clone()),
+                )
+            }
+            .None => {
+                push_doctor_check(
+                    mut checks,
+                    "index_integrity",
+                    "warn",
+                    "index not found; run 'modelvault scan' first",
+                    .Some(index_path.clone()),
+                )
+            }
+        }
+        .Err(err) => {
+            push_doctor_check(
+                mut checks,
+                "index_integrity",
+                "error",
+                err.message(),
+                .Some(index_path.clone()),
+            )
+        }
+    }
+
+    // 3. Stale temp-file check
+    let stale = modelvault.index.find_stale_temp_files(index_path)
+    if stale.is_empty() {
+        push_doctor_check(
+            mut checks,
+            "stale_temp_files",
+            "ok",
+            "no stale index temp files found",
+            .Some(parent_dir_or_dot(index_path)),
+        )
+    } else {
+        push_doctor_check(
+            mut checks,
+            "stale_temp_files",
+            "warn",
+            "found ${stale.len()} stale temp file(s) from interrupted writes (first: '${stale[0]}')",
+            .Some(stale[0].clone()),
+        )
+    }
+
+    // 4. Engine / configured roots & traversal health
+    let disc_opts = build_discovery_options(cfg, options.paths.view_of(), .None, .None, .None, .None, false)
+    let roots = modelvault.discover.resolve_roots(disc_opts)
+    let existing_roots: Vec<str> = []
+
+    for i in 0..roots.len() {
+        let rr_v = roots.get_view(i)
+        let .Some(rr) = rr_v else { continue }
+        let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(rr.path))
+        match st_res {
+            .Ok(_) => {
+                let list_res = try std.sys.Fs.list_lossless(rr.path)
+                match list_res {
+                    .Ok(_) => {
+                        push_doctor_check(
+                            mut checks,
+                            "root:${rr.engine.label()}",
+                            "ok",
+                            "accessible (${rr.engine.label()})",
+                            .Some(rr.path.clone()),
+                        )
+                        push_unique_str(mut existing_roots, rr.path)
+                    }
+                    .Err(e) => {
+                        let st_kind = if e.kind is .Denied || e.kind is .NotPermitted { "error" } else { "warn" }
+                        push_doctor_check(
+                            mut checks,
+                            "root:${rr.engine.label()}",
+                            st_kind,
+                            "unreadable root: ${e.kind.message()}",
+                            .Some(rr.path.clone()),
+                        )
+                    }
+                }
+            }
+            .Err(e) => {
+                if e.kind is .NotFound {
+                    push_doctor_check(
+                        mut checks,
+                        "root:${rr.engine.label()}",
+                        "ok",
+                        "root not present (${rr.engine.label()})",
+                        .Some(rr.path.clone()),
+                    )
+                } else {
+                    let st_kind = if e.kind is .Denied || e.kind is .NotPermitted { "error" } else { "warn" }
+                    push_doctor_check(
+                        mut checks,
+                        "root:${rr.engine.label()}",
+                        st_kind,
+                        "root error: ${e.kind.message()}",
+                        .Some(rr.path.clone()),
+                    )
+                }
+            }
+        }
+    }
+
+    // Walk existing roots to detect broken symlinks, symlink loops, non-UTF-8 filenames, or permission errors
+    let traversal_issues: u64 = 0
+    for i in 0..existing_roots.len() {
+        let rp_v = existing_roots.get_view(i)
+        let .Some(rp) = rp_v else { continue }
+        let walk = modelvault.fs.walk_tree(rp.to_owned(), modelvault.fs.WalkOptions { max_entries: 100_000 })
+        for j in 0..walk.diagnostics.len() {
+            let d_v = walk.diagnostics.get_view(j)
+            let .Some(d) = d_v else { continue }
+            traversal_issues += 1
+            push_doctor_check(
+                mut checks,
+                "traversal:${d.code}",
+                "warn",
+                d.message.clone(),
+                .Some(d.path.clone()),
+            )
+        }
+    }
+    if traversal_issues == 0 {
+        push_doctor_check(
+            mut checks,
+            "traversal_health",
+            "ok",
+            "no broken symlinks, symlink loops, or permission issues in ${existing_roots.len()} root(s)",
+            .None,
+        )
+    }
+
+    // 5. Disk space check
+    let space_targets: Vec<str> = []
+    push_unique_str(mut space_targets, parent_dir_or_dot(index_path))
+    for i in 0..existing_roots.len() {
+        push_unique_str(mut space_targets, existing_roots[i])
+    }
+    for i in 0..space_targets.len() {
+        let sp_path = space_targets[i]
+        let sp_res = try modelvault.fs.StorageInfo.disk_space(sp_path)
+        match sp_res {
+            .Ok(sp) => {
+                if !sp.available {
+                    push_doctor_check(
+                        mut checks,
+                        "disk_space",
+                        "warn",
+                        "disk space unavailable for '$sp_path'",
+                        .Some(sp_path.clone()),
+                    )
+                } else if sp.available_bytes < options.min_free_bytes {
+                    push_doctor_check(
+                        mut checks,
+                        "disk_space",
+                        "warn",
+                        "low free disk space: ${modelvault.model.format_bytes_human(sp.available_bytes)} available (< ${modelvault.model.format_bytes_human(options.min_free_bytes)})",
+                        .Some(sp_path.clone()),
+                    )
+                } else {
+                    push_doctor_check(
+                        mut checks,
+                        "disk_space",
+                        "ok",
+                        "${modelvault.model.format_bytes_human(sp.available_bytes)} available / ${modelvault.model.format_bytes_human(sp.total_bytes)} total",
+                        .Some(sp_path.clone()),
+                    )
+                }
+            }
+            .Err(err) => {
+                push_doctor_check(
+                    mut checks,
+                    "disk_space",
+                    "warn",
+                    "disk space query failed: ${err.kind.message()}",
+                    .Some(sp_path.clone()),
+                )
+            }
+        }
+    }
+
+    // 6. Runtime capability snapshot
+    let width = std.tasks.Tasks.width()
+    push_doctor_check(
+        mut checks,
+        "runtime_capabilities",
+        "ok",
+        "modelvault 0.1.0 (Blood 0.0.25), scheduler_width=$width, hashes=BLAKE3/SHA256 (integrity-only, non-cryptographic)",
+        .None,
+    )
+
+    let ok_count: u64 = 0
+    let warn_count: u64 = 0
+    let error_count: u64 = 0
+    for i in 0..checks.len() {
+        let st = checks[i].status
+        if st == "error" {
+            error_count += 1
+        } else if st == "warn" {
+            warn_count += 1
+        } else {
+            ok_count += 1
+        }
+    }
+    let overall_status = if error_count > 0 {
+        "error"
+    } else if warn_count > 0 {
+        "warn"
+    } else {
+        "ok"
+    }
+
+    DoctorResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        status: overall_status,
+        checks,
+        summary: DoctorSummary {
+            total_checks: checks.len(),
+            ok_count,
+            warn_count,
+            error_count,
+        },
+    }
+}
+
+pub fn doctor_exit_code(res: DoctorResult) -> u8 {
+    if res.status == "error" { 1 } else { 0 }
+}
+
+pub fn format_doctor_human(res: DoctorResult) -> str {
+    let out = "Doctor status: ${res.status} (${res.summary.ok_count} ok, ${res.summary.warn_count} warn, ${res.summary.error_count} error)\n"
+    for i in 0..res.checks.len() {
+        let c_v = res.checks.get_view(i)
+        let .Some(c) = c_v else { continue }
+        let p_str = match c.path {
+            .Some(p) => " [$p]"
+            .None => ""
+        }
+        out.push("  [${c.status}] ${c.name}${p_str}: ${c.message}\n")
+    }
+    out
+}

@@ -245,5 +245,5 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-006`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in ModelVault's implementation |
-| [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log *(updated at benchmark/QA completion)* |
+| [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
 | [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist *(updated at final QA handoff)* |

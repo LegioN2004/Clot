@@ -1,0 +1,20 @@
+# Blood & compiler build artifacts
+target/
+*.o
+*.ll
+*.bc
+*.s
+*.a
+*.so
+*.dylib
+
+# Editor & OS metadata
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Temporary & benchmark scratch files
+*.tmp
+*.bak

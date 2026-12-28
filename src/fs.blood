@@ -454,12 +454,15 @@ priv fn apply_mutate_if_any(
     state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
     mut into: std.bytes.Bytes,
     prev_len: u64,
-) -> Option<u64> {
+) -> Option<u64> fails { std.sys.IoError } {
     if check_fault(state, "", FaultOp.Read, true) is .Some(kind) {
-        if kind is .MutateOnRead { new_bytes } {
-            into.truncate(prev_len)
-            into.push_bytes(new_bytes.view_of())
-            return .Some(new_bytes.len())
+        match kind {
+            .MutateOnRead { new_bytes } => {
+                into.truncate(prev_len)
+                into.push_bytes(new_bytes.view_of())
+                return .Some(new_bytes.len())
+            }
+            _ => fail kind_to_io_error(kind, "")
         }
     }
     .None
@@ -525,9 +528,11 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
         let prev = into.len()
         let got = std.sys.Fs.read_some(fd, mut into)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
                 return mutated_len
             }
+        } else {
+            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }
@@ -536,9 +541,11 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
         let prev = into.len()
         let got = std.sys.Fs.read_some_max(fd, mut into, max_bytes)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
                 return mutated_len
             }
+        } else {
+            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }
@@ -547,9 +554,11 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
         let prev = into.len()
         let got = std.sys.Fs.read_at(fd, at, len, mut into)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
                 return mutated_len
             }
+        } else {
+            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }

@@ -1,0 +1,962 @@
+namespace modelvault.gguf
+
+// Streaming GGUF v1/v2/v3 parser and explicit-assumption memory estimator.
+// Bounded 64 KiB read-ahead window via Fs.open(ReadNonBlock) + Fs.stat_fd + Fs.read_at
+// (never Fs.read), plus pure slice entrypoint parse_gguf_bytes for benchmarks and Tape tests.
+
+pub const MAX_KV_COUNT: u64 = 65_536
+pub const MAX_TENSOR_COUNT: u64 = 262_144
+pub const MAX_STRING_LEN: u64 = 16_777_216
+pub const MAX_NESTED_DEPTH: u64 = 16
+pub const MAX_ARRAY_SKIP_BYTES: u64 = 67_108_864
+pub const MAX_METADATA_BYTES: u64 = 134_217_728
+pub const READ_WINDOW_BYTES: u64 = 65_536
+pub const DEFAULT_ALIGNMENT: u64 = 32
+pub const GGML_MAX_DIMS: u32 = 4
+
+/// Single tensor descriptor returned when `include_tensors` is true.
+@derive(Eq, Show, std.Json)
+pub struct TensorRecord {
+    pub name: str
+    pub n_dims: u32
+    pub dims: Vec<u64>
+    pub kind: modelvault.model.QuantKind
+    pub offset: u64
+    pub elements: u64
+    pub bytes: u64
+}
+
+/// Complete GGUF inspection payload (summary + optional tensor table).
+@derive(Eq, Show, std.Json)
+pub struct GgufInspectResult {
+    pub summary: modelvault.model.GgufSummary
+    pub tensors: Vec<TensorRecord>
+}
+
+service GgufSource {
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError };
+}
+
+layer FileGgufSource(move fd: std.os.Fd, path: str): GgufSource needs { std.sys.Fs } {
+    defer std.sys.Fs.close_quiet(move fd)
+
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+        std.sys.Fs.read_at(fd, at, len, mut into) catch {
+            std.sys.IoError { kind, path: ep } => {
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            }
+        }
+    }
+}
+
+layer DummyGgufSource: GgufSource {
+    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+        0
+    }
+}
+
+struct StreamReader {
+    win: std.bytes.Bytes
+    win_start: u64
+    pos: u64
+    file_size: u64
+    path: str
+    use_slice: bool
+}
+
+struct PendingArchKv {
+    key: str
+    val: u64
+}
+
+@derive(Copy, Eq)
+enum SkipFrameKind {
+    StringSeq
+    ArraySeq
+}
+
+@derive(Copy, Eq)
+struct SkipFrame {
+    kind: SkipFrameKind
+    remaining: u64
+}
+
+priv fn malformed(path: str, offset: u64, move reason: str) -> modelvault.model.ModelVaultError {
+    modelvault.model.ModelVaultError.MalformedGguf {
+        path: path.clone(),
+        offset,
+        reason,
+    }
+}
+
+priv fn unsupported(path: str, move detail: str) -> modelvault.model.ModelVaultError {
+    modelvault.model.ModelVaultError.UnsupportedGguf {
+        path: path.clone(),
+        detail,
+    }
+}
+
+priv fn add_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { modelvault.model.ModelVaultError } {
+    std.u64.checked_add(a, b) catch {
+        std.Overflow { .. } => fail malformed(path, offset, reason.clone())
+    }
+}
+
+priv fn mul_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { modelvault.model.ModelVaultError } {
+    std.u64.checked_mul(a, b) catch {
+        std.Overflow { .. } => fail malformed(path, offset, reason.clone())
+    }
+}
+
+priv fn ensure_window(mut r: StreamReader, needed: u64) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    if needed > READ_WINDOW_BYTES {
+        fail malformed(r.path, r.pos, "internal window read exceeds READ_WINDOW_BYTES")
+    }
+    let end_pos = add_u64(r.pos, needed, r.path, r.pos, "offset overflow")?
+    if end_pos > r.file_size {
+        fail malformed(r.path, r.pos, "unexpected end of GGUF file (need $needed bytes at offset ${r.pos}, file size ${r.file_size})")
+    }
+    if r.use_slice {
+        return
+    }
+    if r.pos >= r.win_start {
+        let win_end = r.win_start + r.win.len()
+        if end_pos <= win_end {
+            return
+        }
+    }
+    r.win.clear()
+    r.win_start = r.pos
+    let target = std.num.min(READ_WINDOW_BYTES, r.file_size - r.pos)
+    while r.win.len() < target {
+        let cur_at = r.win_start + r.win.len()
+        let rem = target - r.win.len()
+        let got = GgufSource.read_chunk(cur_at, rem, mut r.win)?
+        if got == 0 {
+            break
+        }
+    }
+    if r.win.len() < needed {
+        fail malformed(r.path, r.pos, "truncated GGUF read (expected $needed bytes, got ${r.win.len()})")
+    }
+}
+
+priv fn skip_bytes(mut r: StreamReader, n: u64) fails { modelvault.model.ModelVaultError } {
+    let end_pos = add_u64(r.pos, n, r.path, r.pos, "skip offset overflow")?
+    if end_pos > MAX_METADATA_BYTES {
+        fail malformed(r.path, r.pos, "metadata skip exceeds MAX_METADATA_BYTES ($MAX_METADATA_BYTES)")
+    }
+    if end_pos > r.file_size {
+        fail malformed(r.path, r.pos, "skip of $n bytes exceeds file size ${r.file_size}")
+    }
+    r.pos = end_pos
+}
+
+priv fn read_u8(mut r: StreamReader, slice_bytes: [u8]) -> u8 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 1)?
+    let v = if r.use_slice {
+        slice_bytes[r.pos]
+    } else {
+        r.win.byte(r.pos - r.win_start)
+    }
+    r.pos += 1
+    v
+}
+
+priv fn read_u16_le(mut r: StreamReader, slice_bytes: [u8]) -> u16 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 2)?
+    let v = if r.use_slice {
+        std.bytes.load_u16_le(slice_bytes, r.pos)
+    } else {
+        std.bytes.load_u16_le(r.win.view_of(), r.pos - r.win_start)
+    }
+    r.pos += 2
+    v
+}
+
+priv fn read_u32_le(mut r: StreamReader, slice_bytes: [u8]) -> u32 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 4)?
+    let v = if r.use_slice {
+        std.bytes.load_u32_le(slice_bytes, r.pos)
+    } else {
+        std.bytes.load_u32_le(r.win.view_of(), r.pos - r.win_start)
+    }
+    r.pos += 4
+    v
+}
+
+priv fn read_i32_le(mut r: StreamReader, slice_bytes: [u8]) -> i32 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 4)?
+    let v = if r.use_slice {
+        std.bytes.load_i32_le(slice_bytes, r.pos)
+    } else {
+        std.bytes.load_i32_le(r.win.view_of(), r.pos - r.win_start)
+    }
+    r.pos += 4
+    v
+}
+
+priv fn read_u64_le(mut r: StreamReader, slice_bytes: [u8]) -> u64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 8)?
+    let v = if r.use_slice {
+        std.bytes.load_u64_le(slice_bytes, r.pos)
+    } else {
+        std.bytes.load_u64_le(r.win.view_of(), r.pos - r.win_start)
+    }
+    r.pos += 8
+    v
+}
+
+priv fn read_i64_le(mut r: StreamReader, slice_bytes: [u8]) -> i64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    ensure_window(mut r, 8)?
+    let v = if r.use_slice {
+        std.bytes.load_i64_le(slice_bytes, r.pos)
+    } else {
+        std.bytes.load_i64_le(r.win.view_of(), r.pos - r.win_start)
+    }
+    r.pos += 8
+    v
+}
+
+priv fn read_len(mut r: StreamReader, slice_bytes: [u8], version: u32) -> u64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    if version == 1 {
+        let v = read_u32_le(mut r, slice_bytes)?
+        v.to_u64()
+    } else {
+        read_u64_le(mut r, slice_bytes)?
+    }
+}
+
+priv fn read_utf8_string(mut r: StreamReader, slice_bytes: [u8], version: u32, max_len: u64, mut scratch: std.bytes.Bytes) -> str needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    let str_off = r.pos
+    let slen = read_len(mut r, slice_bytes, version)?
+    if slen > max_len {
+        fail malformed(r.path, str_off, "string length $slen exceeds limit $max_len")
+    }
+    let end_pos = add_u64(r.pos, slen, r.path, str_off, "string length overflow")?
+    if end_pos > r.file_size {
+        fail malformed(r.path, str_off, "string length $slen exceeds file size ${r.file_size}")
+    }
+    if slen == 0 {
+        return ""
+    }
+    if r.use_slice {
+        let s = std.bytes.to_str(slice_bytes[r.pos..end_pos]) catch {
+            std.Malformed { .. } => fail malformed(r.path, r.pos, "invalid UTF-8 in GGUF string")
+        }
+        r.pos = end_pos
+        return s
+    }
+    if slen <= READ_WINDOW_BYTES {
+        ensure_window(mut r, slen)?
+        let idx = r.pos - r.win_start
+        let s = std.bytes.to_str(r.win.view_range(idx, idx + slen)) catch {
+            std.Malformed { .. } => fail malformed(r.path, r.pos, "invalid UTF-8 in GGUF string")
+        }
+        r.pos += slen
+        return s
+    }
+    scratch.clear()
+    scratch.reserve(slen)
+    let rem = slen
+    while rem > 0 {
+        let chunk = std.num.min(rem, READ_WINDOW_BYTES)
+        ensure_window(mut r, chunk)?
+        let idx = r.pos - r.win_start
+        scratch.push_bytes(r.win.view_range(idx, idx + chunk))
+        r.pos += chunk
+        rem -= chunk
+    }
+    scratch.to_str() catch {
+        std.Malformed { .. } => fail malformed(r.path, str_off, "invalid UTF-8 in GGUF string")
+    }
+}
+
+priv fn skip_string(mut r: StreamReader, slice_bytes: [u8], version: u32) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    let str_off = r.pos
+    let slen = read_len(mut r, slice_bytes, version)?
+    if slen > MAX_STRING_LEN {
+        fail malformed(r.path, str_off, "string length $slen exceeds MAX_STRING_LEN")
+    }
+    skip_bytes(mut r, slen)?
+}
+
+/// Scalar byte width for fixed-size GGUF metadata value types; 0 for STRING/ARRAY/invalid.
+priv fn scalar_type_size(vtype: u32) -> u64 {
+    match vtype {
+        0 => 1  // UINT8
+        1 => 1  // INT8
+        2 => 2  // UINT16
+        3 => 2  // INT16
+        4 => 4  // UINT32
+        5 => 4  // INT32
+        6 => 4  // FLOAT32
+        7 => 1  // BOOL
+        10 => 8 // UINT64
+        11 => 8 // INT64
+        12 => 8 // FLOAT64
+        _ => 0
+    }
+}
+
+priv fn skip_array_payload(
+    mut r: StreamReader,
+    slice_bytes: [u8],
+    version: u32,
+    elem_type: u32,
+    arr_len: u64,
+    start_off: u64,
+) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    let len_field_size: u64 = if version == 1 { 4 } else { 8 }
+    let scalar_sz = scalar_type_size(elem_type)
+    if scalar_sz > 0 {
+        let total = mul_u64(arr_len, scalar_sz, r.path, start_off, "array byte size overflow")?
+        if total > MAX_ARRAY_SKIP_BYTES {
+            fail malformed(r.path, start_off, "scalar array skip size $total exceeds MAX_ARRAY_SKIP_BYTES")
+        }
+        skip_bytes(mut r, total)?
+        return
+    }
+
+    if elem_type != 8 && elem_type != 9 {
+        fail malformed(r.path, start_off, "unknown GGUF array element type $elem_type")
+    }
+
+    let min_elem_bytes: u64 = if elem_type == 8 { len_field_size } else { 4 + len_field_size }
+    let min_total = mul_u64(arr_len, min_elem_bytes, r.path, start_off, "array length overflow")?
+    if min_total > MAX_ARRAY_SKIP_BYTES {
+        fail malformed(r.path, start_off, "array minimum byte footprint $min_total exceeds MAX_ARRAY_SKIP_BYTES")
+    }
+    if min_total > (r.file_size - r.pos) {
+        fail malformed(r.path, start_off, "array length $arr_len exceeds remaining file bytes")
+    }
+
+    let stack: Vec<SkipFrame> = []
+    if elem_type == 8 {
+        stack.push(SkipFrame { kind: SkipFrameKind.StringSeq, remaining: arr_len })
+    } else {
+        stack.push(SkipFrame { kind: SkipFrameKind.ArraySeq, remaining: arr_len })
+    }
+
+    while !stack.is_empty() {
+        let top_idx = stack.len() - 1
+        if stack[top_idx].remaining == 0 {
+            stack.truncate(top_idx)
+            continue
+        }
+        stack[top_idx].remaining -= 1
+        let kind = stack[top_idx].kind
+
+        match kind {
+            .StringSeq => {
+                skip_string(mut r, slice_bytes, version)?
+            }
+            .ArraySeq => {
+                let sub_off = r.pos
+                let sub_type = read_u32_le(mut r, slice_bytes)?
+                let sub_len = read_len(mut r, slice_bytes, version)?
+                let sub_scalar = scalar_type_size(sub_type)
+                if sub_scalar > 0 {
+                    let sub_total = mul_u64(sub_len, sub_scalar, r.path, sub_off, "nested array byte size overflow")?
+                    if sub_total > MAX_ARRAY_SKIP_BYTES {
+                        fail malformed(r.path, sub_off, "nested scalar array size $sub_total exceeds MAX_ARRAY_SKIP_BYTES")
+                    }
+                    skip_bytes(mut r, sub_total)?
+                } else if sub_type == 8 || sub_type == 9 {
+                    if stack.len() >= MAX_NESTED_DEPTH {
+                        fail malformed(r.path, sub_off, "nested GGUF array depth exceeds MAX_NESTED_DEPTH ($MAX_NESTED_DEPTH)")
+                    }
+                    let sub_min: u64 = if sub_type == 8 { len_field_size } else { 4 + len_field_size }
+                    let sub_min_total = mul_u64(sub_len, sub_min, r.path, sub_off, "nested array length overflow")?
+                    if sub_min_total > MAX_ARRAY_SKIP_BYTES || sub_min_total > (r.file_size - r.pos) {
+                        fail malformed(r.path, sub_off, "nested array length $sub_len exceeds bounds")
+                    }
+                    if sub_type == 8 {
+                        stack.push(SkipFrame { kind: SkipFrameKind.StringSeq, remaining: sub_len })
+                    } else {
+                        stack.push(SkipFrame { kind: SkipFrameKind.ArraySeq, remaining: sub_len })
+                    }
+                } else {
+                    fail malformed(r.path, sub_off, "unknown nested GGUF array element type $sub_type")
+                }
+            }
+        }
+    }
+}
+
+priv fn skip_value(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    let scalar_sz = scalar_type_size(vtype)
+    if scalar_sz > 0 {
+        skip_bytes(mut r, scalar_sz)?
+        return
+    }
+    if vtype == 8 {
+        skip_string(mut r, slice_bytes, version)?
+        return
+    }
+    if vtype == 9 {
+        let elem_type = read_u32_le(mut r, slice_bytes)?
+        let arr_len = read_len(mut r, slice_bytes, version)?
+        skip_array_payload(mut r, slice_bytes, version, elem_type, arr_len, start_off)?
+        return
+    }
+    fail malformed(r.path, start_off, "unknown GGUF metadata value type $vtype")
+}
+
+priv fn read_int_as_u64(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) -> Option<u64> needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    match vtype {
+        4 => {
+            let v = read_u32_le(mut r, slice_bytes)?
+            .Some(v.to_u64())
+        }
+        5 => {
+            let v = read_i32_le(mut r, slice_bytes)?
+            if v >= 0 { .Some(v.to_u64()) } else { .None }
+        }
+        10 => {
+            let v = read_u64_le(mut r, slice_bytes)?
+            .Some(v)
+        }
+        11 => {
+            let v = read_i64_le(mut r, slice_bytes)?
+            if v >= 0 { .Some(v.to_u64()) } else { .None }
+        }
+        2 => {
+            let v = read_u16_le(mut r, slice_bytes)?
+            .Some(v.to_u64())
+        }
+        0 => {
+            let v = read_u8(mut r, slice_bytes)?
+            .Some(v.to_u64())
+        }
+        _ => {
+            skip_value(mut r, slice_bytes, version, vtype, start_off)?
+            .None
+        }
+    }
+}
+
+priv fn is_arch_param_key(key: str) -> bool {
+    key.ends_with(".context_length")
+        || key.ends_with(".embedding_length")
+        || key.ends_with(".block_count")
+        || key.ends_with(".attention.head_count")
+        || key.ends_with(".attention.head_count_kv")
+}
+
+priv fn apply_arch_kv(mut summary: modelvault.model.GgufSummary, key: str, val: u64) {
+    if summary.architecture.is_empty() { return }
+    let arch = summary.architecture.clone()
+    if key == "${arch}.context_length" {
+        summary.context_length = .Some(val)
+    } else if key == "${arch}.embedding_length" {
+        summary.embedding_length = .Some(val)
+    } else if key == "${arch}.block_count" {
+        summary.block_count = .Some(val)
+    } else if key == "${arch}.attention.head_count" {
+        summary.head_count = .Some(val)
+    } else if key == "${arch}.attention.head_count_kv" {
+        summary.head_count_kv = .Some(val)
+    }
+}
+
+priv fn is_power_of_two(x: u64) -> bool {
+    x > 0 && (x & (x - 1)) == 0
+}
+
+priv fn file_type_label(ftype: u32) -> str {
+    match ftype {
+        0 => "F32"
+        1 => "F16"
+        2 => "Q4_0"
+        3 => "Q4_1"
+        7 => "Q8_0"
+        8 => "Q5_0"
+        9 => "Q5_1"
+        10 => "Q2_K"
+        11 => "Q3_K_S"
+        12 => "Q3_K_M"
+        13 => "Q3_K_L"
+        14 => "Q4_K_S"
+        15 => "Q4_K_M"
+        16 => "Q5_K_S"
+        17 => "Q5_K_M"
+        18 => "Q6_K"
+        19 => "IQ2_XXS"
+        20 => "IQ2_XS"
+        21 => "Q2_K_S"
+        22 => "IQ3_XS"
+        23 => "IQ3_XXS"
+        24 => "IQ1_S"
+        25 => "IQ4_NL"
+        26 => "IQ3_S"
+        27 => "IQ3_M"
+        28 => "IQ2_S"
+        29 => "IQ2_M"
+        30 => "IQ4_XS"
+        31 => "IQ1_M"
+        32 => "BF16"
+        36 => "TQ1_0"
+        37 => "TQ2_0"
+        38 => "MXFP4"
+        _ => ""
+    }
+}
+
+priv fn record_quant_bucket(
+    mut buckets: Vec<modelvault.model.QuantBucket>,
+    kind: modelvault.model.QuantKind,
+    elements: u64,
+    bytes: u64,
+) {
+    for i in 0..buckets.len() {
+        if buckets[i].kind == kind {
+            buckets[i].tensor_count += 1
+            buckets[i].elements = buckets[i].elements.saturating_add(elements)
+            buckets[i].bytes = buckets[i].bytes.saturating_add(bytes)
+            return
+        }
+    }
+    buckets.push(modelvault.model.QuantBucket {
+        kind,
+        tensor_count: 1,
+        elements,
+        bytes,
+    })
+}
+
+priv fn dominant_quant_label(buckets: [modelvault.model.QuantBucket]) -> str {
+    let best_bytes: u64 = 0
+    let best_kind: Option<modelvault.model.QuantKind> = .None
+    for i in 0..buckets.len() {
+        if buckets[i].bytes >= best_bytes {
+            best_bytes = buckets[i].bytes
+            best_kind = .Some(buckets[i].kind)
+        }
+    }
+    match best_kind {
+        .Some(k) => k.name()
+        .None => "UNKNOWN"
+    }
+}
+
+priv fn parse_gguf_core(
+    file_size: u64,
+    path: str,
+    include_tensors: bool,
+    slice_bytes: [u8],
+    use_slice: bool,
+) -> GgufInspectResult needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+    let win_cap = if use_slice { 0 } else { READ_WINDOW_BYTES }
+    let r = StreamReader {
+        win: std.bytes.Bytes.with_capacity(win_cap),
+        win_start: 0,
+        pos: 0,
+        file_size,
+        path: path.clone(),
+        use_slice,
+    }
+
+    if file_size < 16 {
+        fail malformed(path, 0, "file too short ($file_size bytes) for GGUF header")
+    }
+
+    // 1. Magic check: b"GGUF" accepted, b"FUGG" rejected as unsupported big-endian
+    let m0 = read_u8(mut r, slice_bytes)?
+    let m1 = read_u8(mut r, slice_bytes)?
+    let m2 = read_u8(mut r, slice_bytes)?
+    let m3 = read_u8(mut r, slice_bytes)?
+
+    if m0 == 'F' && m1 == 'U' && m2 == 'G' && m3 == 'G' {
+        fail unsupported(path, "big-endian GGUF ('FUGG') is not supported")
+    }
+    if !(m0 == 'G' && m1 == 'G' && m2 == 'U' && m3 == 'F') {
+        fail malformed(path, 0, "invalid GGUF magic bytes")
+    }
+
+    // 2. Version check (v1, v2, v3)
+    let version = read_u32_le(mut r, slice_bytes)?
+    if version != 1 && version != 2 && version != 3 {
+        fail unsupported(path, "unsupported GGUF version $version (supported: 1, 2, 3)")
+    }
+
+    // 3. Tensor count & KV count (u32 in v1, u64 in v2/v3)
+    let tc_off = r.pos
+    let tensor_count = read_len(mut r, slice_bytes, version)?
+    if tensor_count > MAX_TENSOR_COUNT {
+        fail malformed(path, tc_off, "tensor_count $tensor_count exceeds MAX_TENSOR_COUNT ($MAX_TENSOR_COUNT)")
+    }
+
+    let kv_off = r.pos
+    let kv_count = read_len(mut r, slice_bytes, version)?
+    if kv_count > MAX_KV_COUNT {
+        fail malformed(path, kv_off, "kv_count $kv_count exceeds MAX_KV_COUNT ($MAX_KV_COUNT)")
+    }
+
+    // Minimum sanity check: each KV needs at least len_field + 4 bytes value type
+    let len_field_size: u64 = if version == 1 { 4 } else { 8 }
+    let min_kv_bytes = mul_u64(kv_count, len_field_size + 4, path, kv_off, "kv_count byte footprint overflow")?
+    if min_kv_bytes > (r.file_size - r.pos) {
+        fail malformed(path, kv_off, "kv_count $kv_count exceeds remaining file bytes")
+    }
+
+    let summary = modelvault.model.GgufSummary {
+        version,
+        tensor_count,
+        kv_count,
+    }
+
+    let scratch = std.bytes.Bytes.with_capacity(if use_slice { 0 } else { 256 })
+    let pending_arch: Vec<PendingArchKv> = []
+
+    // 4. Stream-parse KV metadata directly matching target keys
+    for _kv_idx in 0..kv_count {
+        if r.pos > MAX_METADATA_BYTES {
+            fail malformed(path, r.pos, "metadata section exceeds MAX_METADATA_BYTES ($MAX_METADATA_BYTES)")
+        }
+        let key_off = r.pos
+        let key = read_utf8_string(mut r, slice_bytes, version, MAX_STRING_LEN, mut scratch)?
+        let vtype_off = r.pos
+        let vtype = read_u32_le(mut r, slice_bytes)?
+
+        if key == "general.architecture" {
+            if vtype != 8 {
+                fail malformed(path, vtype_off, "general.architecture must be STRING (got type $vtype)")
+            }
+            summary.architecture = read_utf8_string(mut r, slice_bytes, version, MAX_STRING_LEN, mut scratch)?
+        } else if key == "general.name" {
+            if vtype != 8 {
+                fail malformed(path, vtype_off, "general.name must be STRING (got type $vtype)")
+            }
+            summary.name = read_utf8_string(mut r, slice_bytes, version, MAX_STRING_LEN, mut scratch)?
+        } else if key == "general.file_type" {
+            if read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)? is .Some(ft) {
+                if ft <= std.u32.MAX.to_u64() {
+                    summary.file_type = .Some(ft.to_u32())
+                }
+            }
+        } else if key == "general.alignment" {
+            if read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)? is .Some(al) {
+                if !is_power_of_two(al) {
+                    fail malformed(path, key_off, "general.alignment $al is not a positive power of two")
+                }
+                summary.alignment = al
+            }
+        } else if key == "tokenizer.ggml.tokens" {
+            if vtype != 9 {
+                fail malformed(path, vtype_off, "tokenizer.ggml.tokens must be ARRAY (got type $vtype)")
+            }
+            let elem_type = read_u32_le(mut r, slice_bytes)?
+            let arr_len = read_len(mut r, slice_bytes, version)?
+            summary.vocab_size = .Some(arr_len)
+            skip_array_payload(mut r, slice_bytes, version, elem_type, arr_len, vtype_off)?
+        } else if is_arch_param_key(key) {
+            let is_int = vtype == 0 || vtype == 2 || vtype == 4 || vtype == 5 || vtype == 10 || vtype == 11
+            if is_int {
+                if read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)? is .Some(val) {
+                    if !summary.architecture.is_empty() {
+                        apply_arch_kv(mut summary, key, val)
+                    } else if pending_arch.len() < 32 {
+                        pending_arch.push(PendingArchKv { key, val })
+                    }
+                }
+            } else {
+                skip_value(mut r, slice_bytes, version, vtype, vtype_off)?
+            }
+        } else {
+            // For non-target scalar STRINGs up to 65_536 bytes, validate UTF-8 cleanly;
+            // for larger strings/arrays, stream-skip safely without allocating.
+            if vtype == 8 {
+                let s_off = r.pos
+                let slen = read_len(mut r, slice_bytes, version)?
+                if slen > MAX_STRING_LEN {
+                    fail malformed(path, s_off, "string length $slen exceeds MAX_STRING_LEN")
+                }
+                let end_pos = add_u64(r.pos, slen, path, s_off, "string length overflow")?
+                if end_pos > r.file_size {
+                    fail malformed(path, s_off, "string length $slen exceeds file size ${r.file_size}")
+                }
+                if slen > 0 && slen <= READ_WINDOW_BYTES {
+                    if use_slice {
+                        std.bytes.validate_utf8(slice_bytes[r.pos..end_pos]) catch {
+                            std.Malformed { .. } => fail malformed(path, r.pos, "invalid UTF-8 in GGUF metadata string")
+                        }
+                    } else {
+                        ensure_window(mut r, slen)?
+                        let idx = r.pos - r.win_start
+                        std.bytes.validate_utf8(r.win.view_range(idx, idx + slen)) catch {
+                            std.Malformed { .. } => fail malformed(path, r.pos, "invalid UTF-8 in GGUF metadata string")
+                        }
+                    }
+                }
+                r.pos = end_pos
+            } else {
+                skip_value(mut r, slice_bytes, version, vtype, vtype_off)?
+            }
+        }
+    }
+
+    // Resolve any architecture-prefixed keys seen before general.architecture
+    for i in 0..pending_arch.len() {
+        let pk = pending_arch.get_view(i)
+        if pk is .Some(item) {
+            apply_arch_kv(mut summary, item.key, item.val)
+        }
+    }
+
+    // 5. Tensor info table
+    let min_tensor_bytes: u64 = len_field_size + 4 + (if version == 1 { 4 } else { 8 }) + 4 + 8
+    let min_table_bytes = mul_u64(tensor_count, min_tensor_bytes, path, r.pos, "tensor_count footprint overflow")?
+    if min_table_bytes > (r.file_size - r.pos) {
+        fail malformed(path, r.pos, "tensor_count $tensor_count exceeds remaining file bytes")
+    }
+
+    let tensors: Vec<TensorRecord> = if include_tensors { Vec.with_capacity(tensor_count) } else { [] }
+    let max_tensor_end: u64 = 0
+
+    for _t_idx in 0..tensor_count {
+        let t_off = r.pos
+        let name = read_utf8_string(mut r, slice_bytes, version, MAX_STRING_LEN, mut scratch)?
+        let nd_off = r.pos
+        let n_dims = read_u32_le(mut r, slice_bytes)?
+        if n_dims == 0 || n_dims > GGML_MAX_DIMS {
+            fail malformed(path, nd_off, "tensor '$name' invalid n_dims=$n_dims (must be 1..=$GGML_MAX_DIMS)")
+        }
+
+        let dims: Vec<u64> = Vec.with_capacity(n_dims.to_u64())
+        let elements: u64 = 1
+        for d_i in 0..n_dims {
+            let dim_off = r.pos
+            let dim = read_len(mut r, slice_bytes, version)?
+            if dim == 0 {
+                fail malformed(path, dim_off, "tensor '$name' dimension $d_i is 0")
+            }
+            dims.push(dim)
+            elements = mul_u64(elements, dim, path, dim_off, "tensor '$name' element count overflow")?
+        }
+
+        let type_off = r.pos
+        let ggml_type = read_u32_le(mut r, slice_bytes)?
+        let kind = modelvault.model.QuantKind.from_ggml_type(ggml_type)
+        let block_elems = kind.block_elements()
+        let block_bytes = kind.block_bytes()
+        if block_elems == 0 || block_bytes == 0 {
+            fail unsupported(path, "unsupported GGML tensor type $ggml_type on tensor '$name'")
+        }
+        if block_elems > 1 && (dims[0] % block_elems) != 0 {
+            fail malformed(
+                path,
+                type_off,
+                "tensor '$name' dims[0]=${dims[0]} not divisible by block size $block_elems for ${kind.name()}",
+            )
+        }
+        let num_blocks = elements / block_elems
+        let tensor_bytes = mul_u64(num_blocks, block_bytes, path, type_off, "tensor '$name' byte size overflow")?
+
+        let offset_off = r.pos
+        let tensor_offset = read_u64_le(mut r, slice_bytes)?
+        let tensor_end = add_u64(tensor_offset, tensor_bytes, path, offset_off, "tensor '$name' data end overflow")?
+        if tensor_end > max_tensor_end {
+            max_tensor_end = tensor_end
+        }
+
+        summary.total_tensor_elements = add_u64(
+            summary.total_tensor_elements,
+            elements,
+            path,
+            t_off,
+            "total_tensor_elements overflow",
+        )?
+        summary.total_tensor_bytes = add_u64(
+            summary.total_tensor_bytes,
+            tensor_bytes,
+            path,
+            t_off,
+            "total_tensor_bytes overflow",
+        )?
+        record_quant_bucket(mut summary.quant_breakdown, kind, elements, tensor_bytes)
+
+        if include_tensors {
+            tensors.push(TensorRecord {
+                name,
+                n_dims,
+                dims,
+                kind,
+                offset: tensor_offset,
+                elements,
+                bytes: tensor_bytes,
+            })
+        }
+    }
+
+    // 6. Compute aligned data_offset and verify tensor payload bounds against file_size
+    let header_end = r.pos
+    let align = summary.alignment
+    let rem = header_end % align
+    let data_offset = if rem == 0 {
+        header_end
+    } else {
+        add_u64(header_end, align - rem, path, header_end, "data_offset alignment overflow")?
+    }
+    summary.data_offset = data_offset
+
+    if tensor_count > 0 {
+        let required_file_size = add_u64(data_offset, max_tensor_end, path, header_end, "data_offset + tensor_end overflow")?
+        if required_file_size > r.file_size {
+            fail malformed(
+                path,
+                header_end,
+                "tensor data extends past EOF (requires $required_file_size bytes, file size is ${r.file_size})",
+            )
+        }
+    }
+
+    summary.estimated_params = summary.total_tensor_elements
+    let ft_label = match summary.file_type {
+        .Some(ft) => file_type_label(ft)
+        .None => ""
+    }
+    summary.quantization_label = if !ft_label.is_empty() {
+        ft_label
+    } else {
+        dominant_quant_label(summary.quant_breakdown.view_of())
+    }
+
+    GgufInspectResult { summary, tensors }
+}
+
+/// Pure slice GGUF parser (`needs`-free for `blood bench` and `std.Tape` property tests).
+pub fn parse_gguf_bytes(
+    bytes: [u8],
+    path: str,
+    include_tensors: bool,
+) -> GgufInspectResult fails { modelvault.model.ModelVaultError } {
+    provide { DummyGgufSource } {
+        parse_gguf_core(bytes.len(), path, include_tensors, bytes, true)?
+    }
+}
+
+/// Streaming GGUF file inspector using `Fs.open(ReadNonBlock)`, `Fs.stat_fd` regular-file
+/// verification, and bounded 64 KiB `Fs.read_at` windows (never calls `Fs.read`).
+pub fn inspect_gguf_file(
+    path: str,
+    include_tensors: bool,
+) -> GgufInspectResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+    }
+    let st_res = try std.sys.Fs.stat_fd(fd)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail modelvault.model.ModelVaultError.from_io(e, path)
+        }
+    }
+    if !(st.kind is .File) {
+        std.sys.Fs.close_quiet(move fd)
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: path.clone(),
+            message: "GGUF target is not a regular file",
+        }
+    }
+    let file_size = st.len
+    provide { FileGgufSource(move fd, path.clone()) } {
+        parse_gguf_core(file_size, path, include_tensors, b"", false)?
+    }
+}
+
+/// Convenience wrapper returning only `GgufSummary` for a file path.
+pub fn inspect_gguf_summary(path: str) -> modelvault.model.GgufSummary needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let res = inspect_gguf_file(path, false)?
+    res.summary
+}
+
+/// Build default `MemoryAssumptions` from parsed `GgufSummary` metadata (4096 ctx fallback).
+pub fn default_assumptions(summary: modelvault.model.GgufSummary) -> modelvault.model.MemoryAssumptions {
+    match summary.context_length {
+        .Some(ctx) if ctx > 0 => modelvault.model.MemoryAssumptions {
+            context_len: ctx,
+            context_from_metadata: true,
+        }
+        _ => modelvault.model.MemoryAssumptions {
+            context_len: 4096,
+            context_from_metadata: false,
+        }
+    }
+}
+
+/// Estimate total RAM/VRAM requirements using explicit `SPEC.md` §5.5 formulas:
+/// - `weights_bytes`: `max(total_tensor_bytes, data_offset + total_tensor_bytes)`
+/// - `kv_cache_bytes`: exact GQA-aware formula when `block_count`, `embedding_length`,
+///   and `head_count` (> 0) are present; otherwise conservative fallback `(weights / 8) * ctx / 4096`.
+/// - `runtime_overhead_bytes`: `overhead_base_bytes + (weights_bytes * overhead_pct) / 100`.
+pub fn estimate_memory(
+    summary: modelvault.model.GgufSummary,
+    assumptions: modelvault.model.MemoryAssumptions,
+) -> modelvault.model.MemoryEstimate {
+    let weights = if summary.data_offset > 0 {
+        summary.data_offset.saturating_add(summary.total_tensor_bytes)
+    } else {
+        summary.total_tensor_bytes
+    }
+    estimate_memory_with_weights(summary, weights, assumptions)
+}
+
+/// Variant incorporating observed on-disk `file_size` (`max(total_tensor_bytes, file_size)`).
+pub fn estimate_memory_with_file_size(
+    summary: modelvault.model.GgufSummary,
+    file_size: u64,
+    assumptions: modelvault.model.MemoryAssumptions,
+) -> modelvault.model.MemoryEstimate {
+    let weights = std.num.max(summary.total_tensor_bytes, file_size)
+    estimate_memory_with_weights(summary, weights, assumptions)
+}
+
+priv fn estimate_memory_with_weights(
+    summary: modelvault.model.GgufSummary,
+    weights_bytes: u64,
+    assumptions: modelvault.model.MemoryAssumptions,
+) -> modelvault.model.MemoryEstimate {
+    let kv_cache_bytes: u64 = 0
+    let kv_cache_exact = false
+
+    if summary.block_count is .Some(layers) {
+        if summary.embedding_length is .Some(embd) {
+            if summary.head_count is .Some(heads) {
+                if heads > 0 {
+                    let n_kv = summary.head_count_kv ?? heads
+                    let head_dim = embd / heads
+                    let per_tok = (2u64)
+                        .saturating_mul(layers)
+                        .saturating_mul(n_kv)
+                        .saturating_mul(head_dim)
+                        .saturating_mul(assumptions.kv_dtype_bytes)
+                    kv_cache_bytes = per_tok.saturating_mul(assumptions.context_len)
+                    kv_cache_exact = true
+                }
+            }
+        }
+    }
+
+    if !kv_cache_exact {
+        let base_kv = weights_bytes / 8
+        kv_cache_bytes = (base_kv.saturating_mul(assumptions.context_len)) / 4096
+    }
+
+    let pct_overhead = (weights_bytes.saturating_mul(assumptions.overhead_pct)) / 100
+    let runtime_overhead_bytes = assumptions.overhead_base_bytes.saturating_add(pct_overhead)
+    let total_bytes = weights_bytes.saturating_add(kv_cache_bytes).saturating_add(runtime_overhead_bytes)
+
+    modelvault.model.MemoryEstimate {
+        weights_bytes,
+        kv_cache_bytes,
+        kv_cache_exact,
+        runtime_overhead_bytes,
+        total_bytes,
+        assumptions,
+    }
+}

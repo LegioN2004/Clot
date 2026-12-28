@@ -945,6 +945,7 @@ pub fn run_inspect(
     }
 
     let target_path = if options.target.starts_with("blake3:") {
+        let _ = extract_blake3_target_hex(options.target)?
         let index_path = modelvault.index.resolve_index_path(global.index)
         let idx = modelvault.index.load_index(index_path) catch {
             e => match e {
@@ -1415,6 +1416,7 @@ pub fn run_verify(
 
     if options.target is .Some(t) {
         if t.starts_with("blake3:") {
+            let _ = extract_blake3_target_hex(t)?
             let idx = modelvault.index.load_index(index_path) catch {
                 e => match e {
                     .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {

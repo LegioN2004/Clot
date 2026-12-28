@@ -240,9 +240,11 @@ priv fn maybe_enrich_gguf(
             let assump = modelvault.gguf.default_assumptions(parsed.summary)
             let est = modelvault.gguf.estimate_memory_with_file_size(parsed.summary, entry.size_bytes, assump)
             entry.gguf = .Some(parsed.summary)
+            entry.gguf_invalid = false
             entry.memory_estimate = .Some(est)
         }
         .Err(e) => {
+            entry.gguf_invalid = true
             diags.push(diag_warn("malformed_gguf", entry.path.clone(), e.message()))
         }
     }
@@ -275,7 +277,10 @@ priv fn merge_entry(mut existing: modelvault.model.ModelEntry, incoming: modelva
     }
     if existing.gguf.is_none() && incoming.gguf.is_some() {
         existing.gguf = incoming.gguf.clone()
+        existing.gguf_invalid = false
         existing.memory_estimate = incoming.memory_estimate
+    } else if existing.gguf.is_none() && incoming.gguf_invalid {
+        existing.gguf_invalid = true
     }
 }
 
@@ -313,7 +318,7 @@ priv fn promote_regular_over_symlink(
     for i in 0..incoming.extra_engines.len() {
         push_extra_engine(mut existing, incoming.extra_engines[i])
     }
-    if existing.model_name.is_empty() && !incoming.model_name.is_empty() {
+    if !incoming.model_name.is_empty() {
         existing.model_name = incoming.model_name.clone()
     }
     if existing.tag_or_revision.is_empty() && !incoming.tag_or_revision.is_empty() {
@@ -327,12 +332,18 @@ priv fn promote_regular_over_symlink(
     }
     if existing.gguf.is_none() && incoming.gguf.is_some() {
         existing.gguf = incoming.gguf.clone()
+        existing.gguf_invalid = false
         existing.memory_estimate = incoming.memory_estimate
+    } else if existing.gguf.is_none() && incoming.gguf_invalid {
+        existing.gguf_invalid = true
     }
 }
 
 /// Insert or consolidate an entry. Returns `true` iff a new distinct entry was added.
-priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.model.ModelEntry) -> bool {
+priv fn add_consolidated_entry(
+    mut reg: EntryRegistry,
+    move entry: modelvault.model.ModelEntry,
+) -> bool needs { std.sys.Fs } {
     let norm_path = std.path.normalize(entry.path)
     if reg.by_path.get_view(norm_path) is .Some(idx_v) {
         let idx = idx_v
@@ -344,7 +355,10 @@ priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.mo
         return false
     }
 
-    let canon_raw = entry.resolved_path.clone() ?? entry.path.clone()
+    let canon_raw = match entry.resolved_path {
+        .Some(rp) => rp.clone()
+        .None => (try std.sys.Fs.resolve(entry.path)).ok() ?? entry.path.clone()
+    }
     let norm_canon = std.path.normalize(canon_raw)
 
     // Consolidate symlink overlaps (both cross-engine and same-engine) against their
@@ -366,16 +380,18 @@ priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.mo
             }
         }
     } else {
-        // Only merge a regular file with an earlier symlink when its normalized path
-        // matches the symlink's canonical target path (never by symlink inode alone,
-        // which would collapse sibling hard links). Promote the regular backing file.
-        if reg.by_canon.get_view(norm_path) is .Some(cidx_v) {
+        // Consolidate a regular file against an earlier symlink or another canonical
+        // alias reaching the same real file (never by symlink inode alone, which
+        // would collapse distinct sibling hard links).
+        if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
             let cidx: u64 = cidx_v.to_owned()
             if reg.entries[cidx].is_symlink {
                 promote_regular_over_symlink(mut reg.entries[cidx], entry)
-                reg.by_path.insert(norm_path, cidx)
-                return false
+            } else {
+                merge_entry(mut reg.entries[cidx], entry)
             }
+            reg.by_path.insert(norm_path, cidx)
+            return false
         }
     }
 
@@ -825,7 +841,9 @@ priv fn extract_hf_blob_sha256(
         }
     }
     let norm_target = std.path.normalize(target)
-    let blobs_dir = std.path.normalize(std.path.join(repo_dir, "blobs"))
+    let raw_blobs_dir = std.path.join(repo_dir, "blobs")
+    let resolved_blobs = (try std.sys.Fs.resolve(raw_blobs_dir)).ok() ?? raw_blobs_dir
+    let blobs_dir = std.path.normalize(resolved_blobs)
     let blobs_prefix = if blobs_dir.ends_with("/") { blobs_dir.clone() } else { "${blobs_dir}/" }
     let norm_target_fwd = norm_target.replace("\\", "/")
     let prefix_fwd = blobs_prefix.replace("\\", "/")

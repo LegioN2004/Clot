@@ -38,6 +38,7 @@ pub struct ScanResult {
     pub models_found: u64
     pub total_bytes: u64
     pub hashed_count: u64
+    pub unique_inodes_hashed: u64 = 0
     pub skipped_changed_files: u64
     pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
     pub index_path: str
@@ -499,6 +500,7 @@ priv fn run_scan_body(
     let diagnostics = disc.diagnostics
     let skipped_changed_files: u64 = 0
     let hashed_count: u64 = 0
+    let unique_inodes_hashed: u64 = 0
 
     // Reuse cached hashes for unchanged entries and deduplicate pending disk hashes by inode
     let hash_targets: Vec<HashGroupTarget> = []
@@ -556,12 +558,16 @@ priv fn run_scan_body(
     }
 
     if want_hashes && !need_hash_paths.is_empty() {
-        emit_stderr(global, "modelvault: hashing ${need_hash_paths.len()} file(s)...")
+        emit_stderr(global, "modelvault: hashing ${need_hash_paths.len()} file(s) (unique physical inodes)...")
         let outcomes = modelvault.hash.hash_candidates_parallel(
             need_hash_paths.view_of(),
             options.sha256,
             options.concurrency,
         )
+        let slot_succeeded: Vec<bool> = Vec.with_capacity(need_hash_paths.len())
+        for _i in 0..need_hash_paths.len() {
+            slot_succeeded.push(false)
+        }
         for ti in 0..hash_targets.len() {
             let tgt = hash_targets[ti]
             let e_idx = tgt.entry_idx
@@ -584,6 +590,10 @@ priv fn run_scan_body(
                     entries[e_idx].sha256 = .Some(s.clone())
                 }
                 hashed_count += 1
+                if tgt.hash_slot < slot_succeeded.len() && !slot_succeeded[tgt.hash_slot] {
+                    slot_succeeded[tgt.hash_slot] = true
+                    unique_inodes_hashed += 1
+                }
             } else if outcome.changed_mid_scan {
                 skipped_changed_files += 1
                 diagnostics.push(modelvault.model.ScanDiagnostic {
@@ -656,6 +666,7 @@ priv fn run_scan_body(
         models_found,
         total_bytes,
         hashed_count,
+        unique_inodes_hashed,
         skipped_changed_files,
         diagnostics,
         index_path: index_path.clone(),
@@ -688,7 +699,7 @@ pub fn run_scan(
 pub fn format_scan_human(res: ScanResult) -> str {
     let out = "Scan complete: ${res.models_found} model(s), ${modelvault.model.format_bytes_human(res.total_bytes)}\n"
     out.push("Index: ${res.index_path}\n")
-    out.push("Hashed: ${res.hashed_count}, Skipped (mid-scan change): ${res.skipped_changed_files}, Diagnostics: ${res.diagnostics.len()}\n")
+    out.push("Hashed: ${res.hashed_count} (${res.unique_inodes_hashed} unique on disk), Skipped (mid-scan change): ${res.skipped_changed_files}, Diagnostics: ${res.diagnostics.len()}\n")
     for i in 0..res.scanned_roots.len() {
         let r_v = res.scanned_roots.get_view(i)
         let .Some(r) = r_v else { continue }
@@ -757,7 +768,25 @@ pub fn run_list(
                 _ => fail e
             }
         }
-        idx.entries
+        let malformed_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
+        let has_malformed = false
+        for i in 0..idx.diagnostics.len() {
+            let d_v = idx.diagnostics.get_view(i)
+            let .Some(d) = d_v else { continue }
+            if d.code == "malformed_gguf" {
+                malformed_paths.insert(std.path.normalize(d.path), true)
+                has_malformed = true
+            }
+        }
+        let idx_entries = idx.entries
+        if has_malformed {
+            for i in 0..idx_entries.len() {
+                if idx_entries[i].gguf.is_none() && malformed_paths.contains(std.path.normalize(idx_entries[i].path)) {
+                    idx_entries[i].gguf_invalid = true
+                }
+            }
+        }
+        idx_entries
     }
 
     let filtered: Vec<modelvault.model.ModelEntry> = []
@@ -825,6 +854,8 @@ pub fn format_list_human(res: ListResult) -> str {
         let name = if e.model_name.is_empty() { e.path.clone() } else { e.model_name.clone() }
         let quant = if e.gguf is .Some(g) {
             if g.quantization_label.is_empty() { "" } else { " [${g.quantization_label}]" }
+        } else if e.gguf_invalid {
+            " [malformed]"
         } else {
             ""
         }
@@ -863,7 +894,25 @@ pub fn run_duplicates(
                 _ => fail e
             }
         }
-        idx.entries
+        let malformed_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
+        let has_malformed = false
+        for i in 0..idx.diagnostics.len() {
+            let d_v = idx.diagnostics.get_view(i)
+            let .Some(d) = d_v else { continue }
+            if d.code == "malformed_gguf" {
+                malformed_paths.insert(std.path.normalize(d.path), true)
+                has_malformed = true
+            }
+        }
+        let idx_entries = idx.entries
+        if has_malformed {
+            for i in 0..idx_entries.len() {
+                if idx_entries[i].gguf.is_none() && malformed_paths.contains(std.path.normalize(idx_entries[i].path)) {
+                    idx_entries[i].gguf_invalid = true
+                }
+            }
+        }
+        idx_entries
     }
 
     let rep = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
@@ -1130,10 +1179,11 @@ pub fn run_storage(
 
     let rep = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
 
+    let logical_indices = modelvault.dedup.logical_entry_indices(entries.view_of())
     let by_engine: Vec<EngineStorageSummary> = []
     let by_format: Vec<FormatStorageSummary> = []
-    for i in 0..entries.len() {
-        let e_v = entries.get_view(i)
+    for li in 0..logical_indices.len() {
+        let e_v = entries.get_view(logical_indices[li])
         let .Some(e) = e_v else { continue }
         add_engine_storage(mut by_engine, e.engine, e.size_bytes)
         add_format_storage(mut by_format, e.format, e.size_bytes)

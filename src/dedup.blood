@@ -1,0 +1,366 @@
+namespace modelvault.dedup
+
+// Deduplication engine: hard-link identity collapse, size grouping, XXH64 prefilter,
+// mandatory streaming BLAKE3 verification, live stat freshness checks, and
+// per-file FileChangedMidScan resilience.
+
+/// Complete deduplication and physical-vs-logical accounting report.
+@derive(Eq, Show, std.Json)
+pub struct DedupReport {
+    pub duplicate_groups: Vec<modelvault.model.DuplicateGroup>
+    pub hard_linked_groups: Vec<modelvault.model.HardLinkedGroup>
+    pub total_duplicate_files: u64
+    pub total_recoverable_bytes: u64
+    pub hard_linked_saved_bytes: u64
+    pub unique_physical_bytes: u64
+    pub total_logical_bytes: u64
+    pub skipped_changed_files: u64
+    pub files_prefiltered: u64
+    pub files_hashed: u64
+    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+}
+
+struct PhysicalGroup {
+    rep_idx: u64
+    size_bytes: u64
+    member_indices: Vec<u64>
+}
+
+struct VerifiedCandidate {
+    phys_idx: u64
+    size_bytes: u64
+    blake3: str
+}
+
+priv fn physical_key(entry: modelvault.model.ModelEntry) -> str {
+    if entry.identity.key() is .Some(fk) {
+        return "inode:${fk.dev}:${fk.inode_high}:${fk.inode_low}"
+    }
+    let canon = entry.resolved_path.clone() ?? entry.path.clone()
+    "path:$canon"
+}
+
+priv fn live_stat_matches_entry(entry: modelvault.model.ModelEntry) -> bool needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(entry.path))
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(std.sys.IoError { .. }) => { return false }
+    }
+    if !(st.kind is .File) { return false }
+    if st.len != entry.size_bytes { return false }
+    if st.modified.ns != entry.modified_ns { return false }
+    if st.changed.ns != entry.changed_ns { return false }
+    modelvault.model.FileIdKey.from_stat(st) == entry.identity.key()
+}
+
+priv fn mid_scan_diag(move path: str, move detail: str) -> modelvault.model.ScanDiagnostic {
+    modelvault.model.ScanDiagnostic {
+        severity: modelvault.model.DiagnosticSeverity.Warning,
+        code: "file_changed_mid_scan",
+        path,
+        message: detail,
+    }
+}
+
+priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return std.Ordering.Less }
+        if ba > bb { return std.Ordering.Greater }
+    }
+    if a.len() < b.len() { return std.Ordering.Less }
+    if a.len() > b.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+/// Convert `WalkResult` entries into `ModelEntry` records for deduplication or scanning.
+pub fn entries_from_walk(
+    walk: modelvault.fs.WalkResult,
+    engine: modelvault.model.EngineKind,
+) -> Vec<modelvault.model.ModelEntry> {
+    let out: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(walk.entries.len())
+    for i in 0..walk.entries.len() {
+        let w = walk.entries.get_view(i)
+        let .Some(we) = w else { continue }
+        let fmt = modelvault.model.ModelFormat.from_path(we.path)
+        out.push(modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine,
+            format: fmt,
+        })
+    }
+    out
+}
+
+/// Detect hard-linked groups and byte-identical duplicate groups across `entries`.
+/// Pipeline:
+/// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup`, 0 recoverable).
+/// 2. Group unique physical files (`size_bytes > 0`) by exact size.
+/// 3. Prefilter size-colliding files via `compute_prefilter_xxh64`.
+/// 4. Validate live `stat_follow_os` before reusing indexed `blake3`, or compute streaming
+///    `Blake3` in parallel with per-file `FileChangedMidScan` recovery.
+/// 5. Group verified files by `(size_bytes, blake3)` and compute `(k - 1) * size_bytes`.
+pub fn find_duplicates(
+    entries: [modelvault.model.ModelEntry],
+    concurrency: u64,
+) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks } {
+    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
+    let hard_linked_groups: Vec<modelvault.model.HardLinkedGroup> = []
+    let duplicate_groups: Vec<modelvault.model.DuplicateGroup> = []
+
+    let seen_paths: Set<str> = Set.new()
+    let phys_map: Map<str, u64> = Map.new()
+    let phys_groups: Vec<PhysicalGroup> = []
+
+    let total_logical_bytes: u64 = 0
+    let unique_physical_bytes: u64 = 0
+    let hard_linked_saved_bytes: u64 = 0
+    let skipped_changed_files: u64 = 0
+    let files_prefiltered: u64 = 0
+    let files_hashed: u64 = 0
+
+    // Step 1: Hard-link identity collapse
+    for idx in 0..entries.len() {
+        let entry = entries[idx]
+        if seen_paths.contains(entry.path) {
+            continue
+        }
+        seen_paths.insert(entry.path.clone())
+        total_logical_bytes += entry.size_bytes
+
+        let pk = physical_key(entry)
+        if phys_map.get_view(pk) is .Some(pidx_view) {
+            let pidx = pidx_view
+            phys_groups[pidx].member_indices.push(idx)
+        } else {
+            let new_idx = phys_groups.len()
+            phys_groups.push(PhysicalGroup {
+                rep_idx: idx,
+                size_bytes: entry.size_bytes,
+                member_indices: [idx],
+            })
+            phys_map.insert(move pk, new_idx)
+            unique_physical_bytes += entry.size_bytes
+        }
+    }
+
+    // Record hard-linked groups (0 recoverable bytes)
+    for pg in phys_groups {
+        if pg.member_indices.len() >= 2 {
+            let rep = entries[pg.rep_idx]
+            let paths: Vec<str> = Vec.with_capacity(pg.member_indices.len())
+            for mi in pg.member_indices {
+                paths.push(entries[mi].path.clone())
+            }
+            hard_linked_saved_bytes += (pg.member_indices.len() - 1) * pg.size_bytes
+            hard_linked_groups.push(modelvault.model.HardLinkedGroup {
+                identity: rep.identity,
+                size_bytes: pg.size_bytes,
+                paths,
+            })
+        }
+    }
+
+    // Step 2: Group unique physical files (> 0 bytes) by size
+    let size_buckets: Map<u64, Vec<u64>> = Map.new()
+    for pidx in 0..phys_groups.len() {
+        let sz = phys_groups[pidx].size_bytes
+        if sz == 0 { continue }
+        if size_buckets.get_view(sz) is .Some(_) {
+            // Re-fetch mut via insert or update: build list
+            let existing = size_buckets.remove(sz) ?? []
+            existing.push(pidx)
+            size_buckets.insert(sz, move existing)
+        } else {
+            size_buckets.insert(sz, [pidx])
+        }
+    }
+
+    // Collect size-colliding physical indices
+    let size_candidates: Vec<u64> = []
+    size_buckets.for_each { _sz, list =>
+        if list.len() >= 2 {
+            for pidx in list {
+                size_candidates.push(pidx)
+            }
+        }
+    }
+
+    // Step 3: XXH64 prefilter on size-colliding files
+    let prefilter_buckets: Map<str, Vec<u64>> = Map.new()
+    for pidx in size_candidates {
+        let rep = entries[phys_groups[pidx].rep_idx]
+        let pf_res = try modelvault.hash.compute_prefilter_xxh64(rep.path)
+        match pf_res {
+            .Ok(xxh) => {
+                files_prefiltered += 1
+                let bkey = "${rep.size_bytes}:$xxh"
+                let cur = prefilter_buckets.remove(bkey) ?? []
+                cur.push(pidx)
+                prefilter_buckets.insert(move bkey, move cur)
+            }
+            .Err(e) => {
+                if e is .FileChangedMidScan { .. } {
+                    skipped_changed_files += 1
+                    diagnostics.push(mid_scan_diag(
+                        rep.path.clone(),
+                        "file changed during prefilter scan; excluded from deduplication",
+                    ))
+                } else {
+                    diagnostics.push(modelvault.model.ScanDiagnostic {
+                        severity: modelvault.model.DiagnosticSeverity.Warning,
+                        code: "prefilter_error",
+                        path: rep.path.clone(),
+                        message: e.message(),
+                    })
+                }
+            }
+        }
+    }
+
+    // Step 4: Mandatory full BLAKE3 verification on prefilter-colliding buckets
+    let verified: Vec<VerifiedCandidate> = []
+    let need_hash_phys: Vec<u64> = []
+    let need_hash_paths: Vec<str> = []
+
+    prefilter_buckets.for_each { _k, list =>
+        if list.len() >= 2 {
+            for pidx in list {
+                let rep = entries[phys_groups[pidx].rep_idx]
+                let reused = false
+                if rep.blake3 is .Some(cached_b3) {
+                    if modelvault.model.is_hex_64(cached_b3) && live_stat_matches_entry(rep) {
+                        verified.push(VerifiedCandidate {
+                            phys_idx: pidx,
+                            size_bytes: rep.size_bytes,
+                            blake3: cached_b3.clone(),
+                        })
+                        reused = true
+                    }
+                }
+                if !reused {
+                    need_hash_phys.push(pidx)
+                    need_hash_paths.push(rep.path.clone())
+                }
+            }
+        }
+    }
+
+    if !need_hash_paths.is_empty() {
+        let outcomes = modelvault.hash.hash_candidates_parallel(need_hash_paths.view_of(), false, concurrency)
+        for i in 0..outcomes.len() {
+            let pidx = need_hash_phys[i]
+            let outcome_view = outcomes.get_view(i)
+            let .Some(outcome) = outcome_view else { continue }
+            files_hashed += 1
+
+            if outcome.digest is .Some(d) {
+                verified.push(VerifiedCandidate {
+                    phys_idx: pidx,
+                    size_bytes: d.size_bytes,
+                    blake3: d.blake3.clone(),
+                })
+            } else if outcome.changed_mid_scan {
+                skipped_changed_files += 1
+                diagnostics.push(mid_scan_diag(
+                    outcome.path.clone(),
+                    "file changed mid-scan; excluded from deduplication",
+                ))
+            } else if outcome.error is .Some(err) {
+                diagnostics.push(modelvault.model.ScanDiagnostic {
+                    severity: modelvault.model.DiagnosticSeverity.Warning,
+                    code: "hash_error",
+                    path: outcome.path.clone(),
+                    message: err.message(),
+                })
+            }
+        }
+    }
+
+    // Step 5: Group verified files by (size_bytes, blake3) and compute recoverable bytes
+    let digest_buckets: Map<str, Vec<u64>> = Map.new()
+    for v in verified {
+        let dkey = "${v.size_bytes}:${v.blake3}"
+        let cur = digest_buckets.remove(dkey) ?? []
+        cur.push(v.phys_idx)
+        digest_buckets.insert(move dkey, move cur)
+    }
+
+    let total_duplicate_files: u64 = 0
+    let total_recoverable_bytes: u64 = 0
+
+    digest_buckets.for_each { dkey, phys_list =>
+        if phys_list.len() >= 2 {
+            let distinct_inodes = phys_list.len()
+            let first_pg = phys_groups[phys_list[0]]
+            let sz = first_pg.size_bytes
+            let recoverable = (distinct_inodes - 1) * sz
+            total_recoverable_bytes += recoverable
+
+            // Extract blake3 after "<size>:"
+            let b3_hex = ""
+            if (try dkey.find(":")).ok() is .Some(colon_idx) {
+                let tail: view str = dkey[(colon_idx + 1)..dkey.len()]
+                b3_hex = tail.to_owned()
+            }
+
+            let members: Vec<modelvault.model.DuplicateMember> = []
+            for pidx in phys_list {
+                let pg = phys_groups[pidx]
+                for mi in pg.member_indices {
+                    let e = entries[mi]
+                    members.push(modelvault.model.DuplicateMember {
+                        id: e.id.clone(),
+                        path: e.path.clone(),
+                        engine: e.engine,
+                        format: e.format,
+                        identity: e.identity,
+                        model_name: e.model_name.clone(),
+                    })
+                }
+            }
+            total_duplicate_files += members.len()
+            duplicate_groups.push(modelvault.model.DuplicateGroup {
+                blake3: b3_hex,
+                size_bytes: sz,
+                distinct_inodes,
+                recoverable_bytes: recoverable,
+                entries: members,
+            })
+        }
+    }
+
+    duplicate_groups.sort_by { a, b =>
+        if a.recoverable_bytes > b.recoverable_bytes { return std.Ordering.Less }
+        if a.recoverable_bytes < b.recoverable_bytes { return std.Ordering.Greater }
+        cmp_str_asc(a.blake3, b.blake3)
+    }
+    hard_linked_groups.sort_by { a, b =>
+        if a.size_bytes > b.size_bytes { return std.Ordering.Less }
+        if a.size_bytes < b.size_bytes { return std.Ordering.Greater }
+        std.Ordering.Equal
+    }
+
+    DedupReport {
+        duplicate_groups,
+        hard_linked_groups,
+        total_duplicate_files,
+        total_recoverable_bytes,
+        hard_linked_saved_bytes,
+        unique_physical_bytes,
+        total_logical_bytes,
+        skipped_changed_files,
+        files_prefiltered,
+        files_hashed,
+        diagnostics,
+    }
+}

@@ -25,7 +25,32 @@ priv fn has_diag_code(diags: [modelvault.model.ScanDiagnostic], code: str) -> bo
     false
 }
 
-priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, modelvault.model.ModelVaultError } {
+priv fn entries_from_walk(
+    walk: modelvault.fs.WalkResult,
+    engine: modelvault.model.EngineKind,
+) -> Vec<modelvault.model.ModelEntry> {
+    let out: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(walk.entries.len())
+    for i in 0..walk.entries.len() {
+        let w = walk.entries.get_view(i)
+        let .Some(we) = w else { continue }
+        let fmt = modelvault.model.ModelFormat.from_path(we.path)
+        out.push(modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine,
+            format: fmt,
+        })
+    }
+    out
+}
+
+priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(base, "dir_a"))?
     std.sys.Fs.make_dir_all(std.path.join(base, "dir_b"))?
 
@@ -43,7 +68,7 @@ priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fail
     assert walk.entries.len() == 4
     assert walk.diagnostics.is_empty()
 
-    let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+    let entries = entries_from_walk(walk, modelvault.model.EngineKind.Custom)
     let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
 
     assert rep.hard_linked_groups.len() == 1
@@ -70,7 +95,7 @@ test "M1 empty directories produce empty walk and zero dedup findings" {
         assert walk.diagnostics.is_empty()
         assert walk.dirs_visited == 3
 
-        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let entries = entries_from_walk(walk, modelvault.model.EngineKind.Custom)
         let rep = modelvault.dedup.find_duplicates(entries.view_of(), 1)
         assert rep.duplicate_groups.is_empty()
         assert rep.hard_linked_groups.is_empty()
@@ -128,7 +153,7 @@ test "M1 negative control: identical XXH64 prefilter windows rejected by full BL
         assert pf1.len() == 16
 
         let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
-        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.LlamaCpp)
+        let entries = entries_from_walk(walk, modelvault.model.EngineKind.LlamaCpp)
         let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
 
         assert rep.files_prefiltered == 2
@@ -253,7 +278,7 @@ test "M1 mid-scan change via FaultFs MutateOnRead and live rewrite handled per-f
                 false
             } catch {
                 modelvault.model.ModelVaultError.FileChangedMidScan { .. } => true
-                _ => false
+                other => fail other
             }
         }
         assert mid_err
@@ -261,7 +286,7 @@ test "M1 mid-scan change via FaultFs MutateOnRead and live rewrite handled per-f
         // Also test find_duplicates catching FileChangedMidScan per-file without aborting siblings
         std.sys.Fs.write_atomic("/mid/volatile_2.gguf", b"AAAAAAAA")?
         let walk_mid = modelvault.fs.walk_tree("/mid", modelvault.fs.WalkOptions {})
-        let entries_mid = modelvault.dedup.entries_from_walk(walk_mid, modelvault.model.EngineKind.Custom)
+        let entries_mid = entries_from_walk(walk_mid, modelvault.model.EngineKind.Custom)
         let mut_rule2 = modelvault.fs.FaultRule {
             match_prefix: "",
             op: modelvault.fs.FaultOp.Read,
@@ -318,7 +343,7 @@ test "M1 mid-scan change via FaultFs MutateOnRead and live rewrite handled per-f
         let stale_digest = modelvault.hash.compute_full_hashes(p_stale, false)?
         let other_digest = modelvault.hash.compute_full_hashes(p_other, false)?
         let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
-        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let entries = entries_from_walk(walk, modelvault.model.EngineKind.Custom)
 
         // Inject stale cached blake3 on p_stale and p_other, then atomically rewrite p_stale on disk!
         for i in 0..entries.len() {

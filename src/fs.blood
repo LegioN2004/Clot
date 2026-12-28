@@ -532,6 +532,32 @@ priv fn maybe_fail(
     }
 }
 
+priv fn check_mutate_fault(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    path: str,
+) -> Option<FaultKind> {
+    state.with_mutex { mut s =>
+        let found: Option<FaultKind> = .None
+        for i in 0..s.rules.len() {
+            let r = s.rules.get_view(i)
+            let .Some(rv) = r else { continue }
+            if !(rv.kind is .MutateOnRead { .. }) {
+                continue
+            }
+            if rule_matches(rv, path, FaultOp.Read) {
+                if s.rules[i].after_calls > 0 {
+                    s.rules[i].after_calls -= 1
+                    continue
+                }
+                s.rules[i].remaining -= 1
+                found = .Some(s.rules[i].kind.clone())
+                break
+            }
+        }
+        found
+    }
+}
+
 priv fn apply_mutate_if_any(
     state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
     path: str,
@@ -539,7 +565,7 @@ priv fn apply_mutate_if_any(
     prev_len: u64,
     max_len: Option<u64>,
 ) -> Option<u64> fails { std.sys.IoError } {
-    if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+    if check_mutate_fault(state, path) is .Some(kind) {
         match kind {
             .MutateOnRead { new_bytes } => {
                 into.truncate(prev_len)

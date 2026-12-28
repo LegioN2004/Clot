@@ -1,0 +1,517 @@
+namespace modelvault.tests
+
+priv fn push_gguf_len(mut b: std.bytes.Bytes, version: u32, val: u64) {
+    if version == 1 {
+        b.push_u32_le(val.to_u32())
+    } else {
+        b.push_u64_le(val)
+    }
+}
+
+priv fn push_gguf_str(mut b: std.bytes.Bytes, version: u32, s: str) {
+    push_gguf_len(mut b, version, s.len())
+    b.push_str(s)
+}
+
+priv fn push_gguf_kv_str(mut b: std.bytes.Bytes, version: u32, key: str, val: str) {
+    push_gguf_str(mut b, version, key)
+    b.push_u32_le(8) // GGUF_TYPE_STRING
+    push_gguf_str(mut b, version, val)
+}
+
+priv fn push_gguf_kv_u32(mut b: std.bytes.Bytes, version: u32, key: str, val: u32) {
+    push_gguf_str(mut b, version, key)
+    b.push_u32_le(4) // GGUF_TYPE_UINT32
+    b.push_u32_le(val)
+}
+
+priv fn push_gguf_kv_u64(mut b: std.bytes.Bytes, version: u32, key: str, val: u64) {
+    push_gguf_str(mut b, version, key)
+    b.push_u32_le(10) // GGUF_TYPE_UINT64
+    b.push_u64_le(val)
+}
+
+priv fn push_gguf_kv_str_array(mut b: std.bytes.Bytes, version: u32, key: str, count: u64, tok_prefix: str) {
+    push_gguf_str(mut b, version, key)
+    b.push_u32_le(9) // GGUF_TYPE_ARRAY
+    b.push_u32_le(8) // elem_type = STRING
+    push_gguf_len(mut b, version, count)
+    for i in 0..count {
+        push_gguf_str(mut b, version, "${tok_prefix}_$i")
+    }
+}
+
+priv fn push_gguf_tensor_info(
+    mut b: std.bytes.Bytes,
+    version: u32,
+    name: str,
+    dims: [u64],
+    ggml_type: u32,
+    offset: u64,
+) {
+    push_gguf_str(mut b, version, name)
+    b.push_u32_le(dims.len().to_u32())
+    for i in 0..dims.len() {
+        push_gguf_len(mut b, version, dims[i])
+    }
+    b.push_u32_le(ggml_type)
+    b.push_u64_le(offset) // offset is u64 in v1, v2, and v3
+}
+
+priv fn pad_to_align(mut b: std.bytes.Bytes, align: u64) {
+    let rem = b.len() % align
+    if rem != 0 {
+        let pad = align - rem
+        for _i in 0..pad {
+            b.push_byte(0)
+        }
+    }
+}
+
+priv fn build_synthetic_gguf(version: u32, ggml_type: u32, file_type: u32, dims0: u64, dims1: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1024)
+    b.push_str("GGUF")
+    b.push_u32_le(version)
+    push_gguf_len(mut b, version, 2) // tensor_count = 2
+    push_gguf_len(mut b, version, 9) // kv_count = 9
+
+    // Put one arch key BEFORE general.architecture to verify out-of-order resolution
+    push_gguf_kv_u32(mut b, version, "llama.context_length", 8192)
+    push_gguf_kv_str(mut b, version, "general.architecture", "llama")
+    push_gguf_kv_str(mut b, version, "general.name", "synthetic-llama-test")
+    push_gguf_kv_u32(mut b, version, "general.file_type", file_type)
+    push_gguf_kv_u32(mut b, version, "llama.embedding_length", 4096)
+    push_gguf_kv_u32(mut b, version, "llama.block_count", 32)
+    push_gguf_kv_u32(mut b, version, "llama.attention.head_count", 32)
+    push_gguf_kv_u32(mut b, version, "llama.attention.head_count_kv", 8)
+    push_gguf_kv_str_array(mut b, version, "tokenizer.ggml.tokens", 128, "tok")
+
+    let kind = modelvault.model.QuantKind.from_ggml_type(ggml_type)
+    let t0_elems = dims0 * dims1
+    let t0_bytes = (t0_elems / kind.block_elements()) * kind.block_bytes()
+    // Align second tensor offset to 32 inside data section
+    let t1_off = ((t0_bytes + 31) / 32) * 32
+    let t1_elems = dims0
+    let t1_bytes = t1_elems * 4 // F32 norm tensor
+
+    push_gguf_tensor_info(mut b, version, "blk.0.attn_q.weight", [dims0, dims1], ggml_type, 0)
+    push_gguf_tensor_info(mut b, version, "blk.0.attn_norm.weight", [dims0], 0, t1_off)
+
+    pad_to_align(mut b, 32)
+    let total_payload = t1_off + t1_bytes
+    for _i in 0..total_payload {
+        b.push_byte(0x11)
+    }
+    b
+}
+
+test "M2 GGUF v1, v2, and v3 valid parsing with Q4_K_M, Q8_0, and F16" {
+    // v1 with Q8_0 (ggml_type=8, file_type=7)
+    let v1_bytes = build_synthetic_gguf(1, 8, 7, 64, 4)
+    let r1 = modelvault.gguf.parse_gguf_bytes(v1_bytes.view_of(), "v1.gguf", true)?
+    assert r1.summary.version == 1
+    assert r1.summary.architecture == "llama"
+    assert r1.summary.name == "synthetic-llama-test"
+    assert r1.summary.quantization_label == "Q8_0"
+    assert r1.summary.context_length == .Some(8192)
+    assert r1.summary.embedding_length == .Some(4096)
+    assert r1.summary.block_count == .Some(32)
+    assert r1.summary.head_count == .Some(32)
+    assert r1.summary.head_count_kv == .Some(8)
+    assert r1.summary.vocab_size == .Some(128)
+    assert r1.summary.tensor_count == 2
+    assert r1.tensors.len() == 2
+    assert r1.tensors[0].name == "blk.0.attn_q.weight"
+    assert r1.tensors[0].kind == modelvault.model.QuantKind.Q8_0
+    assert r1.tensors[0].elements == 256
+    assert r1.tensors[0].bytes == (256 / 32) * 34
+    assert r1.tensors[1].kind == modelvault.model.QuantKind.F32
+    assert r1.tensors[1].bytes == 64 * 4
+
+    // v2 with F16 (ggml_type=1, file_type=1)
+    let v2_bytes = build_synthetic_gguf(2, 1, 1, 32, 4)
+    let r2 = modelvault.gguf.parse_gguf_bytes(v2_bytes.view_of(), "v2.gguf", false)?
+    assert r2.summary.version == 2
+    assert r2.summary.quantization_label == "F16"
+    assert r2.summary.vocab_size == .Some(128)
+    assert r2.tensors.is_empty()
+    assert r2.summary.estimated_params == (32 * 4) + 32
+
+    // v3 with Q4_K (ggml_type=12, file_type=15 -> Q4_K_M)
+    let v3_bytes = build_synthetic_gguf(3, 12, 15, 256, 2)
+    let r3 = modelvault.gguf.parse_gguf_bytes(v3_bytes.view_of(), "v3.gguf", true)?
+    assert r3.summary.version == 3
+    assert r3.summary.quantization_label == "Q4_K_M"
+    assert r3.summary.quant_breakdown.len() == 2
+    assert r3.tensors[0].bytes == 2 * 144
+}
+
+test "M2 GGUF skips scalar, STRING, and nested ARRAY payloads iteratively without token allocation" {
+    let b = std.bytes.Bytes.with_capacity(8192)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(0) // tensor_count = 0
+    b.push_u64_le(4) // kv_count = 4
+
+    // 1. Fixed-width float32 scalar array (O(1) skip)
+    push_gguf_str(mut b, 3, "tokenizer.ggml.scores")
+    b.push_u32_le(9) // ARRAY
+    b.push_u32_le(6) // FLOAT32
+    b.push_u64_le(100)
+    for _i in 0..100 {
+        b.push_u32_le(0x3f800000)
+    }
+
+    // 2. Nested ARRAY of ARRAY of STRING (depth 2)
+    push_gguf_str(mut b, 3, "custom.nested")
+    b.push_u32_le(9) // ARRAY
+    b.push_u32_le(9) // elem = ARRAY
+    b.push_u64_le(2)
+    for i in 0..2 {
+        b.push_u32_le(8) // STRING
+        b.push_u64_le(3)
+        for j in 0..3 {
+            push_gguf_str(mut b, 3, "nested_${i}_$j")
+        }
+    }
+
+    // 3. Large tokenizer.ggml.tokens STRING array (512 tokens)
+    push_gguf_kv_str_array(mut b, 3, "tokenizer.ggml.tokens", 512, "token")
+    push_gguf_kv_str(mut b, 3, "general.architecture", "qwen2")
+
+    let res = modelvault.gguf.parse_gguf_bytes(b.view_of(), "arrays.gguf", false)?
+    assert res.summary.architecture == "qwen2"
+    assert res.summary.vocab_size == .Some(512)
+    assert res.summary.quantization_label == "UNKNOWN"
+}
+
+test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated inputs" {
+    // 1. FUGG big-endian
+    let fugg = std.bytes.Bytes.with_capacity(24)
+    fugg.push_str("FUGG")
+    fugg.push_u32_le(3)
+    fugg.push_u64_le(0)
+    fugg.push_u64_le(0)
+    let is_fugg = try {
+        let _ = modelvault.gguf.parse_gguf_bytes(fugg.view_of(), "fugg.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
+        _ => false
+    }
+    assert is_fugg
+
+    // 2. Bad magic
+    let bad_magic = std.bytes.of_str("NOT_A_GGUF_FILE_12345")
+    let is_bad_magic = try {
+        let _ = modelvault.gguf.parse_gguf_bytes(bad_magic.view_of(), "bad.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    }
+    assert is_bad_magic
+
+    // 3. Unsupported version 99
+    let v99 = std.bytes.Bytes.with_capacity(24)
+    v99.push_str("GGUF")
+    v99.push_u32_le(99)
+    v99.push_u64_le(0)
+    v99.push_u64_le(0)
+    let is_v99 = try {
+        let _ = modelvault.gguf.parse_gguf_bytes(v99.view_of(), "v99.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
+        _ => false
+    }
+    assert is_v99
+
+    // 4. Truncated header / KV / tensor table
+    let valid = build_synthetic_gguf(3, 8, 7, 64, 2)
+    let trunc_points: [u64; 4] = [0, 10, 40, valid.len() - 4]
+    for tp in trunc_points {
+        let is_trunc = try {
+            let _ = modelvault.gguf.parse_gguf_bytes(valid.view_range(0, tp), "trunc.gguf", false)?
+            false
+        } catch {
+            modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+            _ => false
+        }
+        assert is_trunc
+    }
+}
+
+test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and OOB tensor" {
+    // 1. kv_count = u64.MAX
+    let b_kv = std.bytes.Bytes.with_capacity(32)
+    b_kv.push_str("GGUF")
+    b_kv.push_u32_le(3)
+    b_kv.push_u64_le(0)
+    b_kv.push_u64_le(std.u64.MAX)
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_kv.view_of(), "adv_kv.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+
+    // 2. string_len = u64.MAX
+    let b_sl = std.bytes.Bytes.with_capacity(48)
+    b_sl.push_str("GGUF")
+    b_sl.push_u32_le(3)
+    b_sl.push_u64_le(0)
+    b_sl.push_u64_le(1)
+    b_sl.push_u64_le(std.u64.MAX)
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_sl.view_of(), "adv_slen.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+
+    // 3. Invalid UTF-8 in KV key / value
+    let b_utf8 = std.bytes.Bytes.with_capacity(48)
+    b_utf8.push_str("GGUF")
+    b_utf8.push_u32_le(3)
+    b_utf8.push_u64_le(0)
+    b_utf8.push_u64_le(1)
+    b_utf8.push_u64_le(4)
+    b_utf8.push_bytes([0x6B, 0xFF, 0xFE, 0x61]) // invalid UTF-8 key
+    b_utf8.push_u32_le(4)
+    b_utf8.push_u32_le(1)
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_utf8.view_of(), "adv_utf8.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+
+    // 4. n_dims = 0 and n_dims = 5
+    for bad_nd in [0u32, 5u32] {
+        let b_nd = std.bytes.Bytes.with_capacity(64)
+        b_nd.push_str("GGUF")
+        b_nd.push_u32_le(3)
+        b_nd.push_u64_le(1)
+        b_nd.push_u64_le(0)
+        push_gguf_str(mut b_nd, 3, "w")
+        b_nd.push_u32_le(bad_nd)
+        for _i in 0..bad_nd { b_nd.push_u64_le(32) }
+        b_nd.push_u32_le(0)
+        b_nd.push_u64_le(0)
+        assert (try {
+            let _ = modelvault.gguf.parse_gguf_bytes(b_nd.view_of(), "adv_nd.gguf", false)?
+            false
+        } catch {
+            modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+            _ => false
+        })
+    }
+
+    // 5. dims[0] not divisible by block size (Q4_K block_elements = 256, dims[0] = 33)
+    let b_div = std.bytes.Bytes.with_capacity(128)
+    b_div.push_str("GGUF")
+    b_div.push_u32_le(3)
+    b_div.push_u64_le(1)
+    b_div.push_u64_le(0)
+    push_gguf_tensor_info(mut b_div, 3, "bad_block_dim", [33], 12, 0) // Q4_K = 12
+    pad_to_align(mut b_div, 32)
+    for _i in 0..512 { b_div.push_byte(0) }
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_div.view_of(), "adv_div.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+
+    // 6. Out-of-bounds tensor offset
+    let b_oob = std.bytes.Bytes.with_capacity(128)
+    b_oob.push_str("GGUF")
+    b_oob.push_u32_le(3)
+    b_oob.push_u64_le(1)
+    b_oob.push_u64_le(0)
+    push_gguf_tensor_info(mut b_oob, 3, "oob_tensor", [32], 0, 1_000_000)
+    pad_to_align(mut b_oob, 32)
+    for _i in 0..128 { b_oob.push_byte(0) }
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_oob.view_of(), "adv_oob.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+
+    // 7. Nested array depth > MAX_NESTED_DEPTH (16)
+    let b_nest = std.bytes.Bytes.with_capacity(512)
+    b_nest.push_str("GGUF")
+    b_nest.push_u32_le(3)
+    b_nest.push_u64_le(0)
+    b_nest.push_u64_le(1)
+    push_gguf_str(mut b_nest, 3, "deep")
+    for _d in 0..18 {
+        b_nest.push_u32_le(9) // ARRAY
+        b_nest.push_u32_le(9) // elem = ARRAY
+        b_nest.push_u64_le(1)
+    }
+    b_nest.push_u32_le(4) // inner UINT32
+    b_nest.push_u64_le(1)
+    b_nest.push_u32_le(42)
+    assert (try {
+        let _ = modelvault.gguf.parse_gguf_bytes(b_nest.view_of(), "adv_nest.gguf", false)?
+        false
+    } catch {
+        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        _ => false
+    })
+}
+
+test "M2 sparse multi-GiB GGUF file performs header-only bounded read via FaultFs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_gguf_sparse_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("sparse_2gib.gguf")?
+
+        // Construct valid GGUF v3 header referencing 1 GiB tensor payload at offset 0
+        let hdr = std.bytes.Bytes.with_capacity(512)
+        hdr.push_str("GGUF")
+        hdr.push_u32_le(3)
+        hdr.push_u64_le(1) // 1 tensor
+        hdr.push_u64_le(2) // 2 KVs
+        push_gguf_kv_str(mut hdr, 3, "general.architecture", "llama")
+        push_gguf_kv_u32(mut hdr, 3, "llama.context_length", 4096)
+        // 268_435_456 F32 elements = 1 GiB (1_073_741_824 bytes)
+        push_gguf_tensor_info(mut hdr, 3, "tok_embd.weight", [268_435_456], 0, 0)
+        pad_to_align(mut hdr, 32)
+        let sparse_len: u64 = 2_147_483_648 // 2 GiB
+
+        {
+            let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, hdr.view_of())?
+            // Extend file sparsely to 2 GiB without allocating/writing 2 GiB
+            let _ = std.sys.Fs.write_at(fd, sparse_len - 1, [0u8])?
+        }
+
+        // Wrap with FaultFs (no failing rules) to count intercepted read ops!
+        let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [] })
+        let state_check = fstate.share()
+        defer std.sync.Shared.release_mutex(move state_check)
+
+        let inspected = provide { modelvault.fs.FaultFs(move fstate) } {
+            modelvault.gguf.inspect_gguf_file(path, true)?
+        }
+
+        assert inspected.summary.architecture == "llama"
+        assert inspected.summary.total_tensor_bytes == 1_073_741_824
+        assert inspected.tensors.len() == 1
+
+        // Header + tensor table is < 512 bytes; single 64 KiB read-ahead window means
+        // very few total FS calls (open + stat_fd + 1..2 read_at calls), never reading 2 GiB!
+        let ops = state_check.with_mutex { s => s.intercepted_ops }
+        assert ops <= 10
+    }
+}
+
+test "M2 memory estimator exact GQA KV cache vs fallback heuristic and overrides" {
+    // 1. Exact KV formula: L=32, D=4096, H=32, H_kv=8 -> head_dim=128
+    // kv_per_tok (F16, 2B) = 2 * 32 * 8 * 128 * 2 = 131_072 bytes/token
+    // at ctx=8192: kv_cache = 131_072 * 8192 = 1_073_741_824 (1 GiB)
+    let exact_sum = modelvault.model.GgufSummary {
+        version: 3,
+        tensor_count: 100,
+        kv_count: 10,
+        architecture: "llama",
+        context_length: .Some(8192),
+        embedding_length: .Some(4096),
+        block_count: .Some(32),
+        head_count: .Some(32),
+        head_count_kv: .Some(8),
+        total_tensor_bytes: 4_000_000_000,
+    }
+    let def_a = modelvault.gguf.default_assumptions(exact_sum)
+    assert def_a.context_len == 8192
+    assert def_a.context_from_metadata
+    assert def_a.kv_dtype_bytes == 2
+
+    let est_f16 = modelvault.gguf.estimate_memory(exact_sum, def_a)
+    assert est_f16.kv_cache_exact
+    assert est_f16.weights_bytes == 4_000_000_000
+    assert est_f16.kv_cache_bytes == 1_073_741_824
+    assert est_f16.runtime_overhead_bytes == 268_435_456 + 400_000_000
+    assert est_f16.total_bytes == est_f16.weights_bytes + est_f16.kv_cache_bytes + est_f16.runtime_overhead_bytes
+
+    // Q8_0 KV cache (kv_dtype_bytes=1) halves KV cache
+    let q8_a = modelvault.model.MemoryAssumptions {
+        context_len: 4096,
+        context_from_metadata: false,
+        kv_dtype_bytes: 1,
+    }
+    let est_q8 = modelvault.gguf.estimate_memory(exact_sum, q8_a)
+    assert est_q8.kv_cache_exact
+    assert est_q8.kv_cache_bytes == 1_073_741_824 / 4
+
+    // 2. Fallback heuristic when attention head metadata is missing
+    let sparse_sum = modelvault.model.GgufSummary {
+        version: 3,
+        tensor_count: 10,
+        kv_count: 1,
+        total_tensor_bytes: 8_000_000_000,
+    }
+    let fb_a = modelvault.gguf.default_assumptions(sparse_sum)
+    assert fb_a.context_len == 4096
+    assert !fb_a.context_from_metadata
+    let est_fb = modelvault.gguf.estimate_memory(sparse_sum, fb_a)
+    assert !est_fb.kv_cache_exact
+    assert est_fb.kv_cache_bytes == 1_000_000_000
+}
+
+test "M2 property test: Tape random GGUF byte mutations never trap (VM)" (seed: u64, mut t: std.Tape) {
+    let base = build_synthetic_gguf(3, 8, 7, 64, 2)
+    let raw = std.bytes.Bytes.with_capacity(base.len())
+    raw.push_bytes(base.view_of())
+
+    // Apply 1..=6 random byte/slice mutations driven by Tape
+    let n_muts = 1 + t.pick(6)
+    let end_limit = raw.len()
+    for _m in 0..n_muts {
+        let mode = t.pick(4)
+        if mode == 0 && end_limit > 0 {
+            let pos = t.pick(end_limit)
+            let val = t.pick(256).to_u8()
+            raw.set(pos, val)
+        } else if mode == 1 && end_limit > 8 {
+            // Corrupt a 4-byte LE field with extreme values
+            let pos = t.pick(end_limit - 4)
+            let extreme = t.pick(3)
+            if extreme == 0 {
+                raw.put_u32_le(pos, 0)
+            } else if extreme == 1 {
+                raw.put_u32_le(pos, std.u32.MAX)
+            } else {
+                raw.put_u32_le(pos, 99)
+            }
+        } else if mode == 2 && end_limit > 1 {
+            // Truncate to a random length
+            end_limit = t.pick(end_limit)
+        } else if end_limit > 16 {
+            // Mutate magic or version
+            let pos = t.pick(8)
+            raw.set(pos, t.pick(256).to_u8())
+        }
+    }
+
+    let res = try modelvault.gguf.parse_gguf_bytes(raw.view_range(0, end_limit), "fuzz_${seed}.gguf", true)
+    let valid_outcome = match res {
+        .Ok(_) => true
+        .Err(e) => match e {
+            .MalformedGguf { .. } => true
+            .UnsupportedGguf { .. } => true
+            _ => false
+        }
+    }
+    assert valid_outcome
+}

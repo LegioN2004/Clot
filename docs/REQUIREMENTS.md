@@ -83,5 +83,5 @@
 | `R4.6` | Architectural Decision Records | `docs/DECISIONS.md` | Complete |
 | `R4.7` | Phase 0 Blood research report | `docs/BLOOD-RESEARCH.md` | Complete |
 | `R4.8` | Educational Blood & systems guide | `docs/LEARNING.md` | Complete |
-| `R4.9` | Structured progress/benchmark log & final QA handoff | `docs/PROGRESS.md`, `docs/HANDOFF.md` | Finalized after benchmark suite & final gate pass |
+| `R4.9` | Structured progress/benchmark log & final QA handoff | `docs/PROGRESS.md`, `docs/HANDOFF.md` | Complete (updated for QA remediation re-verification) |
 | `R4.10` | Per-file commits on `agent/dev` | `git log` on `agent/dev` | Enforced per deliverable |

@@ -229,10 +229,12 @@ test "M3 stale temp file detection and safe cleanup" {
         std.sys.Fs.write_atomic("$dir/.index.json.blood-tmp-1234", b"partial-1")?
         std.sys.Fs.write_atomic("$dir/index.json.tmp", b"partial-2")?
         std.sys.Fs.write_atomic("$dir/index.json.tmp-99", b"partial-3")?
-        std.sys.Fs.write_atomic("$dir/tmp-interrupted.json", b"partial-4")?
-        // Create unrelated file and lock file that MUST NOT be removed
+        std.sys.Fs.write_atomic("$dir/modelvault-tmp-interrupted.json", b"partial-4")?
+        // Create unrelated files and lock file that MUST NOT be removed
         std.sys.Fs.write_atomic("$dir/config.json", b"{}")?
         std.sys.Fs.write_atomic("$dir/index.json.lock", b"")?
+        std.sys.Fs.write_atomic("$dir/other.tmp", b"unrelated-1")?
+        std.sys.Fs.write_atomic("$dir/tmp-unrelated.json", b"unrelated-2")?
 
         let found = modelvault.index.find_stale_temp_files(idx_path)
         assert found.len() == 4
@@ -241,10 +243,12 @@ test "M3 stale temp file detection and safe cleanup" {
         assert removed.len() == 4
         assert modelvault.index.find_stale_temp_files(idx_path).is_empty()
 
-        // Valid index, lock file, and sibling config.json remain intact
+        // Valid index, lock file, and unrelated sibling files remain intact
         assert std.sys.Fs.exists(idx_path)?
         assert std.sys.Fs.exists("$dir/config.json")?
         assert std.sys.Fs.exists("$dir/index.json.lock")?
+        assert std.sys.Fs.exists("$dir/other.tmp")?
+        assert std.sys.Fs.exists("$dir/tmp-unrelated.json")?
         assert (modelvault.index.load_index(idx_path)?).entries.len() == 1
     }
 }

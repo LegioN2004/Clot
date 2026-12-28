@@ -260,7 +260,11 @@ pub fn bench_sha256_1mb(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_gguf_parse_header(mut b: std.perf.Bencher) -> u64 {
     let buf = bench_make_gguf_v3_buffer()
     let view = buf.view_of()
-    b.set_bytes_per_iter(buf.len())
+    let header_bytes = match try modelvault.gguf.parse_gguf_bytes(view, "bench.gguf", false) {
+        .Ok(p) => p.summary.data_offset
+        .Err(_) => buf.len()
+    }
+    b.set_bytes_per_iter(header_bytes)
     let acc: u64 = 0
     while b.step() {
         let res = try modelvault.gguf.parse_gguf_bytes(view, "bench.gguf", true)

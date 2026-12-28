@@ -50,7 +50,7 @@ priv fn read_at_exact(
         let got = std.sys.Fs.read_at(fd, cur_off, remaining, mut buf) catch {
             std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
         }
-        if got == 0 {
+        if got == 0 || got > remaining {
             fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
         }
         cur_off += got

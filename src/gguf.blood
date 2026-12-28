@@ -818,6 +818,9 @@ priv fn parse_gguf_core(
                 bytes: tensor_bytes,
             })
         }
+        if r.pos - meta_end > MAX_TENSOR_TABLE_BYTES {
+            fail malformed(path, r.pos, "tensor table exceeds MAX_TENSOR_TABLE_BYTES ($MAX_TENSOR_TABLE_BYTES)")
+        }
     }
 
     // 6. Compute aligned data_offset and verify tensor payload bounds against file_size

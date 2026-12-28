@@ -64,9 +64,26 @@ pub fn resolve_config_path(override_path: Option<str>) -> str needs { std.sys.En
 }
 
 /// Load `VaultConfig` from `path`, returning default `VaultConfig {}` if the file
-/// does not exist. Fails with `InvalidConfig` if present but malformed or unsupported.
+/// does not exist. Fails with `InvalidConfig` if present but non-regular, malformed,
+/// missing `schema_version`, or unsupported.
 pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
     let norm = std.path.normalize(path)
+    let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm))
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => {
+            if e.kind is .NotFound {
+                return modelvault.model.VaultConfig {}
+            }
+            fail modelvault.model.ModelVaultError.from_io(e, norm)
+        }
+    }
+    if !(st.kind is .File) {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "config path '$norm' is not a regular file",
+        }
+    }
+
     let text = std.sys.Fs.read_text(norm) catch {
         std.sys.IoError { kind, path: ep } => {
             if kind is .NotFound {
@@ -84,6 +101,15 @@ pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs {
     if text.trim_view().is_empty() {
         fail modelvault.model.ModelVaultError.InvalidConfig {
             message: "config file '$norm' is empty",
+        }
+    }
+
+    let cur = std.json.Cursor.new(text)
+    let _ = cur.field("schema_version") catch {
+        jb => {
+            fail modelvault.model.ModelVaultError.InvalidConfig {
+                message: "config file '$norm' missing or invalid schema_version (${jb.format()})",
+            }
         }
     }
 
@@ -188,20 +214,56 @@ pub fn try_load_index(path: str) -> Option<modelvault.model.VaultIndex> needs { 
 }
 
 priv fn is_lock_unsupported(e: std.sys.IoError) -> bool {
-    if e.kind is .Invalid { return true }
     if e.kind is .Other { code } {
         return code == std.os.ENOTSUP || code == std.os.ENOSYS
     }
     false
 }
 
+/// Acquire the exclusive sibling advisory lock `<index_path>.lock`, returning
+/// `.None` only when the FS layer returns `ENOTSUP` or `ENOSYS`.
+pub fn acquire_index_lock(
+    index_path: str,
+) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let norm = std.path.normalize(index_path)
+    let parent = parent_dir_of(norm)
+    if parent != "." && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, parent)
+        }
+    }
+    let lock_res = try std.sys.Fs.lock_path(norm, std.sys.Fs.Lock.Kind.Exclusive)
+    match lock_res {
+        .Ok(lk) => .Some(move lk)
+        .Err(e) => {
+            if is_lock_unsupported(e) {
+                .None
+            } else {
+                fail modelvault.model.ModelVaultError.from_io(e, norm)
+            }
+        }
+    }
+}
+
+/// Release an optional lock returned by `acquire_index_lock`.
+pub fn release_index_lock(move lock_opt: Option<std.sys.Fs.Lock>) needs { std.sys.Fs } {
+    match lock_opt {
+        .Some(lk) => std.sys.Fs.Lock.release(move lk)
+        .None => {}
+    }
+}
+
 /// Save `VaultIndex` atomically and durably:
 /// 1. Ensure parent directory exists via `Fs.make_dir_all`.
 /// 2. Encode pretty JSON via `std.json.encode_pretty`.
-/// 3. Acquire sibling advisory lock `<index>.lock` via `Fs.with_lock` (falling back
-///    cleanly only if the FS layer returns `ENOTSUP`, `ENOSYS`, or `Invalid`).
+/// 3. When `acquire_lock` is true (default), acquire sibling advisory lock `<index>.lock`
+///    via `Fs.lock_path` (falling back cleanly only if the FS layer returns `ENOTSUP` or `ENOSYS`).
 /// 4. Persist via `Fs.write_durable(index_path, bytes, std.os.SyncMode.Ordered)`.
-pub fn save_index(path: str, idx: modelvault.model.VaultIndex) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn save_index(
+    path: str,
+    idx: modelvault.model.VaultIndex,
+    acquire_lock: bool = true,
+) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
     let norm = std.path.normalize(path)
     if idx.schema_version != SCHEMA_VERSION {
         fail modelvault.model.ModelVaultError.IndexCorrupt {
@@ -209,6 +271,12 @@ pub fn save_index(path: str, idx: modelvault.model.VaultIndex) needs { std.sys.F
             reason: "refusing to save index with unsupported schema_version ${idx.schema_version}",
         }
     }
+    let lock_opt: Option<std.sys.Fs.Lock> = if acquire_lock {
+        acquire_index_lock(norm)?
+    } else {
+        .None
+    }
+    defer release_index_lock(move lock_opt)
 
     let parent = parent_dir_of(norm)
     if parent != "." && !parent.is_empty() {
@@ -222,30 +290,8 @@ pub fn save_index(path: str, idx: modelvault.model.VaultIndex) needs { std.sys.F
     out.push_str(pretty)
     out.push_byte('\n')
 
-    let lock_path = "${norm}.lock"
-    let need_fallback = false
-    let lock_res = try std.sys.Fs.with_lock(lock_path, std.os.FlockMode.Exclusive) { =>
-        try std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered)
-    }
-    match lock_res {
-        .Ok(inner_res) => {
-            if inner_res is .Err(we) {
-                fail modelvault.model.ModelVaultError.from_io(we, norm)
-            }
-        }
-        .Err(e) => {
-            if is_lock_unsupported(e) {
-                need_fallback = true
-            } else {
-                fail modelvault.model.ModelVaultError.from_io(e, norm)
-            }
-        }
-    }
-
-    if need_fallback {
-        std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
-        }
+    std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
     }
 }
 
@@ -291,8 +337,29 @@ pub fn find_stale_temp_files(index_path: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// Safely remove any stale ModelVault index temp files beside `index_path`,
-/// returning the list of paths successfully removed.
-pub fn cleanup_stale_temp_files(index_path: str) -> Vec<str> needs { std.sys.Fs } {
+/// acquiring `<index>.lock` when `acquire_lock` is true (default).
+pub fn cleanup_stale_temp_files(
+    index_path: str,
+    acquire_lock: bool = true,
+) -> Vec<str> needs { std.sys.Fs } {
+    let lock_opt: Option<std.sys.Fs.Lock> = if acquire_lock {
+        let lock_res = try acquire_index_lock(index_path)
+        match lock_res {
+            .Ok(opt) => opt
+            .Err(modelvault.model.ModelVaultError.Io { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.Json { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.MalformedGguf { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.UnsupportedGguf { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.FileChangedMidScan { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.SymlinkLoop { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.IndexCorrupt { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.NotFound { .. }) => { return [] }
+        }
+    } else {
+        .None
+    }
+    defer release_index_lock(move lock_opt)
     let stale = find_stale_temp_files(index_path)
     let removed: Vec<str> = []
     for i in 0..stale.len() {

@@ -1,0 +1,738 @@
+namespace modelvault.tests
+
+priv fn qa_push_gguf_len(mut b: std.bytes.Bytes, version: u32, val: u64) {
+    if version == 1 {
+        b.push_u32_le(val.to_u32())
+    } else {
+        b.push_u64_le(val)
+    }
+}
+
+priv fn qa_push_gguf_str(mut b: std.bytes.Bytes, version: u32, s: str) {
+    qa_push_gguf_len(mut b, version, s.len())
+    b.push_str(s)
+}
+
+priv fn qa_push_gguf_kv_str(mut b: std.bytes.Bytes, version: u32, key: str, val: str) {
+    qa_push_gguf_str(mut b, version, key)
+    b.push_u32_le(8)
+    qa_push_gguf_str(mut b, version, val)
+}
+
+priv fn qa_push_gguf_kv_u32(mut b: std.bytes.Bytes, version: u32, key: str, val: u32) {
+    qa_push_gguf_str(mut b, version, key)
+    b.push_u32_le(4)
+    b.push_u32_le(val)
+}
+
+priv fn qa_push_gguf_tensor(
+    mut b: std.bytes.Bytes,
+    version: u32,
+    name: str,
+    dims: [u64],
+    ggml_type: u32,
+    offset: u64,
+) {
+    qa_push_gguf_str(mut b, version, name)
+    b.push_u32_le(dims.len().to_u32())
+    for i in 0..dims.len() {
+        qa_push_gguf_len(mut b, version, dims[i])
+    }
+    b.push_u32_le(ggml_type)
+    b.push_u64_le(offset)
+}
+
+priv fn qa_pad_align(mut b: std.bytes.Bytes, align: u64) {
+    let rem = b.len() % align
+    if rem != 0 {
+        let pad = align - rem
+        for _i in 0..pad {
+            b.push_byte(0)
+        }
+    }
+}
+
+priv fn qa_repeat_ascii(ch: u8, count: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(count)
+    for _i in 0..count {
+        b.push_byte(ch)
+    }
+    b.into_str_lossy()
+}
+
+priv fn qa_make_valid_small_gguf(arch: str, name: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(512)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(1)
+    b.push_u64_le(6)
+
+    qa_push_gguf_kv_str(mut b, 3, "general.architecture", arch)
+    qa_push_gguf_kv_str(mut b, 3, "general.name", name)
+    qa_push_gguf_kv_u32(mut b, 3, "${arch}.context_length", 4096)
+    qa_push_gguf_kv_u32(mut b, 3, "${arch}.embedding_length", 128)
+    qa_push_gguf_kv_u32(mut b, 3, "${arch}.block_count", 4)
+    qa_push_gguf_kv_u32(mut b, 3, "${arch}.attention.head_count", 4)
+
+    qa_push_gguf_tensor(mut b, 3, "blk.0.weight", [32], 0, 0)
+    qa_pad_align(mut b, 32)
+    for _i in 0..128u64 {
+        b.push_byte(0x2A)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa_run_cli(
+    args: Vec<str>,
+    fixed_space: modelvault.model.DiskSpace,
+) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space) } {
+        let code = modelvault.cli.run_args(args)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        (code, out, err)
+    }
+}
+
+priv fn qa_sha256_hex(bytes: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(bytes)
+    modelvault.model.to_hex_lower(h.finish())
+}
+
+priv fn qa_has_diag(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa_has_doctor_check(checks: [modelvault.model.DoctorCheck], name: str, status: str) -> bool {
+    for i in 0..checks.len() {
+        if checks[i].name == name && checks[i].status == status {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa_assert_malformed(res: Result<modelvault.gguf.GgufInspectResult, modelvault.model.ModelVaultError>) {
+    match res {
+        .Err(e) => match e {
+            .MalformedGguf { .. } => {}
+            _ => assert false
+        }
+        .Ok(_) => assert false
+    }
+}
+
+priv fn qa_assert_unsupported(res: Result<modelvault.gguf.GgufInspectResult, modelvault.model.ModelVaultError>) {
+    match res {
+        .Err(e) => match e {
+            .UnsupportedGguf { .. } => {}
+            _ => assert false
+        }
+        .Ok(_) => assert false
+    }
+}
+
+test "QA GGUF FileGgufSource crossing READ_WINDOW_BYTES (65536) and rejecting directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_gguf_win_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // 1. Directory rejection without hanging
+        let dir_path = tmp.join("not_a_file.gguf")?
+        std.sys.Fs.make_dir_all(dir_path)?
+        let dir_res = try modelvault.gguf.inspect_gguf_file(dir_path, false)
+        assert dir_res is .Err(e_dir) && e_dir is .Io { .. }
+
+        // 2. >80 KiB metadata crossing READ_WINDOW_BYTES (65_536) with long strings & nested arrays
+        let b = std.bytes.Bytes.with_capacity(131_072)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(2) // tensor_count = 2
+        b.push_u64_le(6) // kv_count = 6
+
+        // KV 1: non-target 20_000-byte string
+        qa_push_gguf_kv_str(mut b, 3, "custom.padding_a", qa_repeat_ascii('A', 20_000))
+
+        // KV 2: nested array of arrays of strings crossing toward 65_536 boundary
+        qa_push_gguf_str(mut b, 3, "custom.nested_blocks")
+        b.push_u32_le(9) // ARRAY
+        b.push_u32_le(9) // ARRAY
+        b.push_u64_le(10)
+        for i in 0..10u64 {
+            b.push_u32_le(8) // STRING
+            b.push_u64_le(2)
+            qa_push_gguf_str(mut b, 3, qa_repeat_ascii('B', 200))
+            qa_push_gguf_str(mut b, 3, "item_$i")
+        }
+
+        // KV 3: >65_536-byte general.name forcing multi-window scratch assembly in read_utf8_string
+        let long_name = qa_repeat_ascii('N', 70_000)
+        qa_push_gguf_kv_str(mut b, 3, "general.name", long_name)
+
+        // KV 4: general.architecture
+        qa_push_gguf_kv_str(mut b, 3, "general.architecture", "qwen2")
+
+        // KV 5: general.alignment = 64
+        qa_push_gguf_kv_u32(mut b, 3, "general.alignment", 64)
+
+        // KV 6: tokenizer.ggml.tokens array (256 tokens)
+        qa_push_gguf_str(mut b, 3, "tokenizer.ggml.tokens")
+        b.push_u32_le(9)
+        b.push_u32_le(8)
+        b.push_u64_le(256)
+        for i in 0..256u64 {
+            qa_push_gguf_str(mut b, 3, "tok_$i")
+        }
+
+        // Tensor table well past 80 KiB
+        qa_push_gguf_tensor(mut b, 3, "blk.0.attn.weight", [32, 2], 0, 0) // 64 F32 = 256B
+        qa_push_gguf_tensor(mut b, 3, "blk.0.norm.weight", [16], 0, 256)   // 16 F32 = 64B
+        qa_pad_align(mut b, 64)
+        for _i in 0..320u64 {
+            b.push_byte(0x55)
+        }
+
+        let raw_bytes = std.bytes.Bytes.into_vec(move b)
+        assert raw_bytes.len() > 85_000
+
+        let gpath = tmp.join("window_crossing.gguf")?
+        std.sys.Fs.write_atomic(gpath, raw_bytes.view_of())?
+
+        let streamed = modelvault.gguf.inspect_gguf_file(gpath, true)?
+        let in_mem = modelvault.gguf.parse_gguf_bytes(raw_bytes.view_of(), gpath, true)?
+
+        assert streamed == in_mem
+        assert streamed.summary.architecture == "qwen2"
+        assert streamed.summary.name == long_name
+        assert streamed.summary.alignment == 64
+        assert (streamed.summary.data_offset % 64) == 0
+        assert streamed.summary.data_offset > 85_000
+        assert streamed.summary.vocab_size == .Some(256)
+        assert streamed.tensors.len() == 2
+        assert streamed.tensors[0].name == "blk.0.attn.weight"
+        assert streamed.tensors[1].name == "blk.0.norm.weight"
+    }
+}
+
+test "QA adversarial GGUF: bad UTF-8, QuantKind.Unknown, dim=0, overflows, and alignment" {
+    // 1. Invalid UTF-8 in tensor name
+    {
+        let b = std.bytes.Bytes.with_capacity(128)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(1)
+        b.push_u64_le(0)
+        b.push_u64_le(4)
+        b.push_bytes([0x74, 0xFF, 0xFE, 0x30])
+        b.push_u32_le(1)
+        b.push_u64_le(32)
+        b.push_u32_le(0)
+        b.push_u64_le(0)
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b.view_of(), "bad_tname.gguf", false))
+    }
+
+    // 2. Invalid UTF-8 in non-target scalar metadata string
+    {
+        let b = std.bytes.Bytes.with_capacity(128)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(0)
+        b.push_u64_le(1)
+        qa_push_gguf_str(mut b, 3, "custom.bad_str")
+        b.push_u32_le(8)
+        b.push_u64_le(3)
+        b.push_bytes([0x61, 0xFF, 0x80])
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b.view_of(), "bad_sval.gguf", false))
+    }
+
+    // 3. QuantKind.Unknown (999)
+    {
+        let b = std.bytes.Bytes.with_capacity(128)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(1)
+        b.push_u64_le(0)
+        qa_push_gguf_tensor(mut b, 3, "u", [32], 999, 0)
+        qa_assert_unsupported(try modelvault.gguf.parse_gguf_bytes(b.view_of(), "unk_q.gguf", false))
+    }
+
+    // 4. dim == 0
+    {
+        let b = std.bytes.Bytes.with_capacity(128)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(1)
+        b.push_u64_le(0)
+        qa_push_gguf_tensor(mut b, 3, "zero_dim", [0], 0, 0)
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b.view_of(), "dim0.gguf", false))
+    }
+
+    // 5. Arithmetic overflow in tensor dims (elements overflow)
+    {
+        let b = std.bytes.Bytes.with_capacity(128)
+        b.push_str("GGUF")
+        b.push_u32_le(3)
+        b.push_u64_le(1)
+        b.push_u64_le(0)
+        qa_push_gguf_tensor(mut b, 3, "ovf_dim", [std.u64.MAX / 2, 4], 0, 0)
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b.view_of(), "ovf_dim.gguf", false))
+    }
+
+    // 6. Arithmetic overflow in tensor_offset + tensor_bytes AND data_offset + max_tensor_end
+    {
+        let b1 = std.bytes.Bytes.with_capacity(128)
+        b1.push_str("GGUF")
+        b1.push_u32_le(3)
+        b1.push_u64_le(1)
+        b1.push_u64_le(0)
+        qa_push_gguf_tensor(mut b1, 3, "ovf_off1", [4], 0, std.u64.MAX - 4)
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b1.view_of(), "ovf_off1.gguf", false))
+
+        let b2 = std.bytes.Bytes.with_capacity(128)
+        b2.push_str("GGUF")
+        b2.push_u32_le(3)
+        b2.push_u64_le(1)
+        b2.push_u64_le(0)
+        // 1 F32 = 4 bytes; tensor_end = u64.MAX - 12; data_offset >= 64 -> data_offset + tensor_end overflows!
+        qa_push_gguf_tensor(mut b2, 3, "ovf_off2", [1], 0, std.u64.MAX - 16)
+        qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b2.view_of(), "ovf_off2.gguf", false))
+    }
+
+    // 7. general.alignment: 64 valid, 0 and 3 invalid
+    {
+        let b_ok = std.bytes.Bytes.with_capacity(128)
+        b_ok.push_str("GGUF")
+        b_ok.push_u32_le(3)
+        b_ok.push_u64_le(0)
+        b_ok.push_u64_le(1)
+        qa_push_gguf_kv_u32(mut b_ok, 3, "general.alignment", 64)
+        let r_ok = modelvault.gguf.parse_gguf_bytes(b_ok.view_of(), "align64.gguf", false)?
+        assert r_ok.summary.alignment == 64
+        assert (r_ok.summary.data_offset % 64) == 0
+
+        for bad_align in [0u32, 3u32] {
+            let b_bad = std.bytes.Bytes.with_capacity(128)
+            b_bad.push_str("GGUF")
+            b_bad.push_u32_le(3)
+            b_bad.push_u64_le(0)
+            b_bad.push_u64_le(1)
+            qa_push_gguf_kv_u32(mut b_bad, 3, "general.alignment", bad_align)
+            qa_assert_malformed(try modelvault.gguf.parse_gguf_bytes(b_bad.view_of(), "bad_align.gguf", false))
+        }
+    }
+}
+
+test "QA estimate_memory head_count=0 fallback and estimate_memory_with_file_size" {
+    let sum_h0 = modelvault.model.GgufSummary {
+        version: 3,
+        tensor_count: 10,
+        kv_count: 4,
+        architecture: "llama",
+        embedding_length: .Some(4096),
+        block_count: .Some(32),
+        head_count: .Some(0),
+        data_offset: 512,
+        total_tensor_bytes: 4_000_000_000,
+    }
+    let assump = modelvault.model.MemoryAssumptions { context_len: 4096, kv_dtype_bytes: 2 }
+    let est_h0 = modelvault.gguf.estimate_memory(sum_h0, assump)
+    assert !est_h0.kv_cache_exact
+    let expected_weights = 4_000_000_512u64
+    assert est_h0.weights_bytes == expected_weights
+    assert est_h0.kv_cache_bytes == expected_weights / 8
+
+    // file_size == expected_size -> matches estimate_memory
+    let est_eq = modelvault.gguf.estimate_memory_with_file_size(sum_h0, expected_weights, assump)
+    assert est_eq == est_h0
+
+    // file_size > expected_size -> uses file_size
+    let est_larger = modelvault.gguf.estimate_memory_with_file_size(sum_h0, 4_800_000_000, assump)
+    assert est_larger.weights_bytes == 4_800_000_000
+
+    // file_size < total_tensor_bytes -> clamps to max(total_tensor_bytes, file_size) = total_tensor_bytes
+    let est_smaller = modelvault.gguf.estimate_memory_with_file_size(sum_h0, 2_000_000_000, assump)
+    assert est_smaller.weights_bytes == 4_000_000_000
+}
+
+test "QA discovery env precedence, traversal rejection, non-UTF-8 Ollama/HF, and extensionless GGUF" {
+    // 1. Env var precedence and VaultConfig override on MemFs + Env.Test
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/vh")
+        std.sys.Env.Test.set("OLLAMA_MODELS", "/env_ollama")
+        std.sys.Env.Test.set("HF_HOME", "/env_hf_home")
+        std.sys.Env.Test.set("HUGGINGFACE_HUB_CACHE", "/env_hf_hub")
+
+        let roots_env = modelvault.discover.resolve_roots(modelvault.discover.DiscoveryOptions {})
+        let saw_ol = false
+        let saw_hf_hub = false
+        for i in 0..roots_env.len() {
+            if roots_env[i].engine == modelvault.model.EngineKind.Ollama && roots_env[i].path == "/env_ollama" {
+                saw_ol = true
+            }
+            if roots_env[i].engine == modelvault.model.EngineKind.HuggingFace && roots_env[i].path == "/env_hf_hub" {
+                saw_hf_hub = true
+            }
+        }
+        assert saw_ol
+        assert saw_hf_hub
+
+        // Unset HUGGINGFACE_HUB_CACHE -> falls back to $HF_HOME/hub
+        std.sys.Env.Test.unset("HUGGINGFACE_HUB_CACHE")
+        let roots_hf_home = modelvault.discover.resolve_roots(modelvault.discover.DiscoveryOptions {})
+        let saw_hf_home = false
+        for i in 0..roots_hf_home.len() {
+            if roots_hf_home[i].engine == modelvault.model.EngineKind.HuggingFace && roots_hf_home[i].path == "/env_hf_home/hub" {
+                saw_hf_home = true
+            }
+        }
+        assert saw_hf_home
+
+        // VaultConfig overrides env vars
+        let cfg = modelvault.model.VaultConfig {
+            ollama_dir: .Some("/cfg_ollama"),
+            hf_cache_dir: .Some("/cfg_hf"),
+        }
+        let roots_cfg = modelvault.discover.resolve_roots(modelvault.discover.DiscoveryOptions { config: cfg })
+        let saw_cfg_ol = false
+        let saw_cfg_hf = false
+        for i in 0..roots_cfg.len() {
+            if roots_cfg[i].engine == modelvault.model.EngineKind.Ollama {
+                assert roots_cfg[i].path == "/cfg_ollama"
+                saw_cfg_ol = true
+            }
+            if roots_cfg[i].engine == modelvault.model.EngineKind.HuggingFace {
+                assert roots_cfg[i].path == "/cfg_hf"
+                saw_cfg_hf = true
+            }
+        }
+        assert saw_cfg_ol && saw_cfg_hf
+    }
+
+    // 2. Ollama path-traversal digest rejected; non-UTF-8 entries in Ollama/HF; extensionless single-file GGUF
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa_disc_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+
+            let ol_dir = tmp.join("ollama")?
+            let hf_dir = tmp.join("hf_cache")?
+            let custom_dir = tmp.join("explicit")?
+            std.sys.Fs.make_dir_all("$ol_dir/manifests/library/evil")?
+            std.sys.Fs.make_dir_all("$ol_dir/blobs")?
+            std.sys.Fs.make_dir_all("$hf_dir/models--org--demo/snapshots")?
+            std.sys.Fs.make_dir_all(custom_dir)?
+
+            // Path-traversal digest in Ollama manifest
+            let trav_manifest = """
+            {
+              "schemaVersion": 2,
+              "layers": [
+                { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:../../etc/passwd" }
+              ]
+            }
+            """
+            std.sys.write_text("$ol_dir/manifests/library/evil/latest", trav_manifest)?
+
+            // Non-UTF-8 file in Ollama manifests dir and HF root/snapshots dir
+            let bad_name: [u8; 6] = [0x62, 0x61, 0x64, 0xFF, 0xFE, 0x31]
+            let ol_bad = std.path.OsPath.from_str("$ol_dir/manifests").join(bad_name)
+            let ol_fd = std.sys.Fs.open_mode_os(ol_bad, std.sys.OpenHow.CreateNew, 420u32)?
+            std.sys.Fs.close(move ol_fd)?
+
+            let hf_bad_root = std.path.OsPath.from_str(hf_dir).join(bad_name)
+            let hf_fd1 = std.sys.Fs.open_mode_os(hf_bad_root, std.sys.OpenHow.CreateNew, 420u32)?
+            std.sys.Fs.close(move hf_fd1)?
+
+            let hf_bad_snap = std.path.OsPath.from_str("$hf_dir/models--org--demo/snapshots").join(bad_name)
+            let hf_fd2 = std.sys.Fs.open_mode_os(hf_bad_snap, std.sys.OpenHow.CreateNew, 420u32)?
+            std.sys.Fs.close(move hf_fd2)?
+
+            // Extensionless valid GGUF file in custom_dir
+            let extless = std.path.join(custom_dir, "weights_no_extension")
+            let gguf_bytes = qa_make_valid_small_gguf("llama", "extless-model")
+            std.sys.Fs.write_atomic(extless, gguf_bytes.view_of())?
+
+            // Valid model in env-configured Ollama to ensure --path suppresses default env roots
+            let good_sha = qa_sha256_hex(gguf_bytes.view_of())
+            std.sys.Fs.write_atomic("$ol_dir/blobs/sha256-$good_sha", gguf_bytes.view_of())?
+            let good_manifest = """
+            {
+              "schemaVersion": 2,
+              "layers": [
+                { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$good_sha" }
+              ]
+            }
+            """
+            std.sys.Fs.make_dir_all("$ol_dir/manifests/library/good")?
+            std.sys.write_text("$ol_dir/manifests/library/good/latest", good_manifest)?
+
+            std.sys.Env.Test.set("HOME", tmp.path())
+            std.sys.Env.Test.set("OLLAMA_MODELS", ol_dir)
+            std.sys.Env.Test.set("HUGGINGFACE_HUB_CACHE", hf_dir)
+
+            // Direct discovery over Ollama + HF checks traversal rejection and non-UTF-8 diagnostics
+            let ol_hf_res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    ollama_dir: .Some(ol_dir),
+                    hf_cache_dir: .Some(hf_dir),
+                },
+                use_env_defaults: false,
+            })
+            assert ol_hf_res.entries.len() == 1 // only library/good; traversal manifest rejected
+            assert qa_has_diag(ol_hf_res.diagnostics.view_of(), "malformed_ollama_manifest")
+            assert qa_has_diag(ol_hf_res.diagnostics.view_of(), "non_utf8_filename")
+
+            // CLI scan --no-index --path <extless> suppresses env roots and detects extensionless GGUF
+            let sp = modelvault.model.DiskSpace {
+                available: true,
+                total_bytes: 10_000_000_000,
+                free_bytes: 5_000_000_000,
+                available_bytes: 5_000_000_000,
+            }
+            let (c_ext, out_ext, _) = qa_run_cli(
+                ["--json", "--quiet", "scan", "--no-index", "--path", extless],
+                sp,
+            )?
+            assert c_ext == 0
+            let s_ext = std.json.decode<modelvault.ops.ScanResult>(out_ext)?
+            assert s_ext.models_found == 1
+            assert s_ext.scanned_roots.len() == 1
+            assert s_ext.scanned_roots[0].engine == modelvault.model.EngineKind.Custom
+        }
+    }
+}
+
+test "QA CLI E2E: flags, corrupt index/config, doctor warnings, verify mismatches, list sort, JSON escaping" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa_cli_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+
+            std.sys.Env.Test.set("HOME", tmp.path())
+            std.sys.Env.Test.set("XDG_STATE_HOME", tmp.join("xdg_state")?)
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", tmp.join("xdg_cfg")?)
+
+            let models_dir = tmp.join("models")?
+            std.sys.Fs.make_dir_all(models_dir)?
+            let valid_gguf = std.path.join(models_dir, "alpha.gguf")
+            std.sys.Fs.write_atomic(valid_gguf, qa_make_valid_small_gguf("llama", "alpha").view_of())?
+
+            let idx_path = tmp.join("state/index.json")?
+            let cfg_path = tmp.join("cfg/config.json")?
+            std.sys.Fs.make_dir_all(tmp.join("state")?)?
+            std.sys.Fs.make_dir_all(tmp.join("cfg")?)?
+
+            // 1. Negative numeric flags -> exit 2
+            let neg_cases: Vec<Vec<str>> = [
+                ["scan", "--concurrency", "-1"],
+                ["duplicates", "--concurrency", "-1"],
+                ["storage", "--concurrency", "-1"],
+                ["inspect", valid_gguf.clone(), "--ctx", "-1"],
+                ["inspect", valid_gguf.clone(), "--kv-bits", "-1"],
+                ["inspect", valid_gguf.clone(), "--batch", "-1"],
+                ["list", "--min-size", "-1"],
+                ["doctor", "--min-free-bytes", "-1"],
+            ]
+            for nc in neg_cases {
+                let (c_neg, _, _) = qa_run_cli(nc, sp)?
+                assert c_neg == 2
+            }
+
+            // 2. scan without --rebuild fails exit 1 on corrupt index.json and preserves corrupt file
+            std.sys.write_text(idx_path, "{corrupt-do-not-overwrite")?
+            let (c_corrupt_scan, _, err_corrupt_scan) = qa_run_cli(
+                ["--index", idx_path.clone(), "scan", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c_corrupt_scan == 1
+            assert err_corrupt_scan.contains("rebuild")
+            assert std.sys.Fs.read_text(idx_path)? == "{corrupt-do-not-overwrite"
+
+            // Recover with --rebuild
+            let (c_rec, _, _) = qa_run_cli(
+                ["--index", idx_path.clone(), "--quiet", "scan", "--rebuild", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c_rec == 0
+
+            // 3. Invalid operational flags -> exit 1
+            let op_err_cases: Vec<Vec<str>> = [
+                ["inspect", valid_gguf.clone(), "--kv-bits", "4"],
+                ["inspect", valid_gguf.clone(), "--ctx", "0"],
+                ["inspect", valid_gguf.clone(), "--batch", "0"],
+                ["--index", idx_path.clone(), "list", "--engine", "bad"],
+                ["--index", idx_path.clone(), "list", "--format", "bad"],
+                ["--index", idx_path.clone(), "list", "--sort", "bad"],
+            ]
+            for oc in op_err_cases {
+                let (c_op, _, _) = qa_run_cli(oc, sp)?
+                assert c_op == 1
+            }
+
+            // 4. doctor warn (exit 0) on stale_temp_files and traversal warnings, error (exit 1) on corrupt config.json
+            let doc_root = tmp.join("doc_root")?
+            std.sys.Fs.make_dir_all(doc_root)?
+            std.sys.write_text(
+                cfg_path,
+                std.json.encode_pretty(modelvault.model.VaultConfig { custom_dirs: [doc_root.clone()] }),
+            )?
+            let stale_tmp = tmp.join("state/.index.json.blood-tmp-99")?
+            std.sys.Fs.write_atomic(stale_tmp, b"partial")?
+            let (c_doc_stale, out_doc_stale, _) = qa_run_cli(
+                ["--config", cfg_path.clone(), "--index", idx_path.clone(), "--json", "doctor"],
+                sp,
+            )?
+            assert c_doc_stale == 0
+            let d_stale = std.json.decode<modelvault.ops.DoctorResult>(out_doc_stale)?
+            assert d_stale.status == "warn"
+            assert qa_has_doctor_check(d_stale.checks.view_of(), "stale_temp_files", "warn")
+
+            std.sys.Fs.remove(stale_tmp)?
+            std.sys.Fs.symlink(tmp.join("does_not_exist")?, std.path.join(doc_root, "broken.gguf"))?
+            let (c_doc_trav, out_doc_trav, _) = qa_run_cli(
+                ["--config", cfg_path.clone(), "--index", idx_path.clone(), "--json", "doctor"],
+                sp,
+            )?
+            assert c_doc_trav == 0
+            let d_trav = std.json.decode<modelvault.ops.DoctorResult>(out_doc_trav)?
+            assert d_trav.status == "warn"
+            assert qa_has_doctor_check(d_trav.checks.view_of(), "traversal:broken_symlink", "warn")
+
+            std.sys.write_text(cfg_path, "{bad-config")?
+            let (c_doc_cfg, out_doc_cfg, _) = qa_run_cli(
+                ["--config", cfg_path.clone(), "--index", idx_path.clone(), "--json", "doctor"],
+                sp,
+            )?
+            assert c_doc_cfg == 1
+            let d_cfg = std.json.decode<modelvault.ops.DoctorResult>(out_doc_cfg)?
+            assert d_cfg.status == "error"
+            assert qa_has_doctor_check(d_cfg.checks.view_of(), "config", "error")
+
+            // 5. verify failing exit 1 on Ollama/HF expected_sha256 mismatch and corrupted GGUF header
+            let mismatch_ol = tmp.join("mismatch_ol")?
+            let mismatch_hf = tmp.join("mismatch_hf")?
+            let bad_gguf_dir = tmp.join("bad_gguf_dir")?
+            std.sys.Fs.make_dir_all("$mismatch_ol/manifests/library/m")?
+            std.sys.Fs.make_dir_all("$mismatch_ol/blobs")?
+            std.sys.Fs.make_dir_all("$mismatch_hf/models--org--m/blobs")?
+            std.sys.Fs.make_dir_all("$mismatch_hf/models--org--m/snapshots/main")?
+            std.sys.Fs.make_dir_all(bad_gguf_dir)?
+
+            let wrong_sha_ol = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            std.sys.Fs.write_atomic("$mismatch_ol/blobs/sha256-$wrong_sha_ol", b"actual-ollama-bytes-mismatch")?
+            std.sys.write_text(
+                "$mismatch_ol/manifests/library/m/latest",
+                "{\"schemaVersion\": 2, \"layers\": [{\"mediaType\": \"application/vnd.ollama.image.model\", \"digest\": \"sha256:$wrong_sha_ol\"}]}",
+            )?
+
+            let wrong_sha_hf = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            std.sys.Fs.write_atomic("$mismatch_hf/models--org--m/blobs/$wrong_sha_hf", b"actual-hf-bytes-mismatch")?
+            std.sys.Fs.symlink("../../blobs/$wrong_sha_hf", "$mismatch_hf/models--org--m/snapshots/main/model.safetensors")?
+
+            let bad_gguf_path = std.path.join(bad_gguf_dir, "corrupt_hdr.gguf")
+            std.sys.Fs.write_atomic(bad_gguf_path, b"NOT_GGUF_HEADER_AT_ALL")?
+
+            let verify_cfg_path = tmp.join("cfg/verify_cfg.json")?
+            std.sys.write_text(
+                verify_cfg_path,
+                std.json.encode_pretty(modelvault.model.VaultConfig {
+                    custom_dirs: [bad_gguf_dir],
+                    ollama_dir: .Some(mismatch_ol),
+                    hf_cache_dir: .Some(mismatch_hf),
+                }),
+            )?
+            let verify_idx_path = tmp.join("state/verify_idx.json")?
+            let (c_scan_v, _, _) = qa_run_cli(
+                ["--config", verify_cfg_path, "--index", verify_idx_path.clone(), "--quiet", "scan", "--rebuild"],
+                sp,
+            )?
+            assert c_scan_v == 0
+
+            let (c_ver_bad, out_ver_bad, _) = qa_run_cli(
+                ["--index", verify_idx_path, "--json", "verify"],
+                sp,
+            )?
+            assert c_ver_bad == 1
+            let vr_bad = std.json.decode<modelvault.ops.VerifyResult>(out_ver_bad)?
+            assert vr_bad.checked == 3
+            assert vr_bad.hash_mismatch == 2
+            assert vr_bad.gguf_invalid == 1
+            assert vr_bad.failures.len() == 3
+
+            // 6. list --min-size --sort name --sort modified
+            let list_dir = tmp.join("list_dir")?
+            std.sys.Fs.make_dir_all(list_dir)?
+            let lf_small = std.path.join(list_dir, "charlie.safetensors")
+            let lf_mid = std.path.join(list_dir, "alpha.safetensors")
+            let lf_big = std.path.join(list_dir, "bravo.safetensors")
+            std.sys.Fs.write_atomic(lf_small, std.bytes.of_str(qa_repeat_ascii('s', 100)).view_of())?
+            std.sys.Fs.write_atomic(lf_mid, std.bytes.of_str(qa_repeat_ascii('m', 500)).view_of())?
+            std.sys.Fs.write_atomic(lf_big, std.bytes.of_str(qa_repeat_ascii('b', 1000)).view_of())?
+
+            let t1 = std.time.Timestamp { ns: 1_700_000_001_000_000_000 }
+            let t2 = std.time.Timestamp { ns: 1_700_000_002_000_000_000 }
+            let t3 = std.time.Timestamp { ns: 1_700_000_003_000_000_000 }
+            std.sys.Fs.set_times(lf_small, std.sys.FileTime.At { value: t3 }, std.sys.FileTime.At { value: t3 })?
+            std.sys.Fs.set_times(lf_mid, std.sys.FileTime.At { value: t1 }, std.sys.FileTime.At { value: t1 })?
+            std.sys.Fs.set_times(lf_big, std.sys.FileTime.At { value: t2 }, std.sys.FileTime.At { value: t2 })?
+
+            let list_idx = tmp.join("state/list_idx.json")?
+            let (c_scan_l, _, _) = qa_run_cli(
+                ["--index", list_idx.clone(), "--quiet", "scan", "--rebuild", "--path", list_dir],
+                sp,
+            )?
+            assert c_scan_l == 0
+
+            let (c_ln, out_ln, _) = qa_run_cli(
+                ["--index", list_idx.clone(), "--json", "list", "--min-size", "400", "--sort", "name"],
+                sp,
+            )?
+            assert c_ln == 0
+            let lr_name = std.json.decode<modelvault.ops.ListResult>(out_ln)?
+            assert lr_name.count == 2
+            assert lr_name.entries[0].model_name == "alpha"
+            assert lr_name.entries[1].model_name == "bravo"
+
+            let (c_lm, out_lm, _) = qa_run_cli(
+                ["--index", list_idx, "--json", "list", "--sort", "modified"],
+                sp,
+            )?
+            assert c_lm == 0
+            let lr_mod = std.json.decode<modelvault.ops.ListResult>(out_lm)?
+            assert lr_mod.count == 3
+            assert lr_mod.entries[0].model_name == "charlie"
+            assert lr_mod.entries[1].model_name == "bravo"
+            assert lr_mod.entries[2].model_name == "alpha"
+
+            // 7. scan --no-index --json with quotes, backslashes, and non-ASCII filenames (RFC 8259 valid JSON)
+            let esc_dir = tmp.join("esc_dir")?
+            std.sys.Fs.make_dir_all(esc_dir)?
+            std.sys.Fs.write_atomic(std.path.join(esc_dir, "quote\"model.gguf"), b"q")?
+            std.sys.Fs.write_atomic(std.path.join(esc_dir, "back\\slash.gguf"), b"b")?
+            std.sys.Fs.write_atomic(std.path.join(esc_dir, "café_模型.gguf"), b"u")?
+
+            let (c_esc, out_esc, err_esc) = qa_run_cli(
+                ["--json", "--quiet", "scan", "--no-index", "--path", esc_dir],
+                sp,
+            )?
+            assert c_esc == 0
+            assert err_esc.is_empty()
+            let esc_res = std.json.decode<modelvault.ops.ScanResult>(out_esc)?
+            assert esc_res.models_found == 3
+            assert esc_res.scanned_roots.len() == 1
+        }
+    }
+}

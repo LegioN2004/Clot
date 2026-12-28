@@ -841,3 +841,188 @@ All previously reported `v0.1.0` fixes confirmed on macOS `15.8.3` also passed i
 - **`OBS-1` (`QA-026` — `storage.disks[]` vs `doctor` `disk_space`):** `storage --json` deduplicates `disks[]` by `st.dev` (`1` disk across all 5 engine roots on `/tmp`), whereas `doctor --json` still reports `6` `disk_space` checks (index directory + 5 engine roots) deduplicated only by string path via `push_unique_str` at `src/ops.blood:1739–1743`.
 - **SHA-256 Parity & `verify --all`:** `10/10` Linux entries matched Python `hashlib.sha256` (`mismatches=0`, matching macOS `28/28` `/usr/bin/shasum -a 256` parity); `verify --all --json` exited `1` on malformed GGUF (`checked: 10, ok: 9, gguf_invalid: 1`, `"reason": "gguf_invalid"`) and exited `1` on a tampered HF blob (`checked: 1, ok: 0, hash_mismatch: 1`, `"reason": "hash_mismatch"`).
 - **Read-Only Safety Boundary:** Pre/post snapshots of `(type, st_ino, st_size, st_mtime_ns, sha256/readlink)` across all `16` fixture files across all `7` CLI subcommands (`scan`, `list`, `duplicates`, `storage`, `inspect`, `verify`, `doctor`) confirmed `snapshot_unchanged: True (files=16)`.
+
+---
+
+## 10. Re-Verification Audit (`agent/dev` @ `63a14b2`, `1b37248..63a14b2` Fix Series)
+
+**Reviewed Range:** `1b37248..63a14b2` (`7` single-file remediation/test commits atop `1b37248`, HEAD `63a14b229b7a958eb2a4eab0318b0b188dca0ba9`).  
+**Verification Environment:** Isolated detached worktree `/tmp/mv-gate1-1RHMdr` (`63a14b229b7a958eb2a4eab0318b0b188dca0ba9`) on Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64` (`tmpfs`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8`) + disposable adversarial probe workspace `/tmp/mv-chal-q_rgdjko`.  
+**Isolation:** All probes ran with isolated `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `--config`, and `--index`; `/workspace/modelvault` (`agent/dev`), `main`, `/workspace/modelvault-qa` (`agent/qa` source/tests), and real user model directories were never modified.
+
+### 10.1 Git & GitHub Activity (`1b37248..63a14b2`)
+
+Since `1b37248`, `origin/agent/dev` received **7 single-file commits** addressing `REG-1`, `REG-2`, `OBS-2`, `OBS-3`, and APFS non-UTF-8 test portability:
+
+| Commit | File (`diffstat`) | Summary |
+|---|---|---|
+| `5c9976a` | `src/model.blood` (`+1/-0`) | `feat(model): add gguf_invalid flag to ModelEntry for malformed GGUF tracking` (`gguf_invalid: bool = false`, preserving `SCHEMA_VERSION == 1`) |
+| `22aff3d` | `src/dedup.blood` (`+64/-22`) | `feat(dedup): extract build_physical_groups and add logical_entry_indices` (aligns logical-byte & model-count aggregation across regular, hard-link, and symlink-only groups) |
+| `f1a788d` | `src/discover.blood` (`+28/-10`) | `fix(discover): resolve symlinked roots for HF sha256, consolidation, OBS-2, and gguf_invalid` (`extract_hf_blob_sha256` resolves `blobs_dir`; `add_consolidated_entry` resolves regular `norm_canon`; `promote_regular_over_symlink` updates `model_name`; `maybe_enrich_gguf` sets `gguf_invalid`) |
+| `36fdd1c` | `src/ops.blood` (`+56/-6`) | `fix(ops): align storage aggregation, malformed list markers, and scan inode counts` (`run_storage` uses `logical_entry_indices`; `run_list` backfills `gguf_invalid` & `[malformed]`; `ScanResult.unique_inodes_hashed`) |
+| `e38bc3d` | `tests/hash_dedup_tests.blood` (`+126/-4`) | `test(hash_dedup): make non-UTF-8 test APFS-portable and test logical_entry_indices` (adds unconditional `MockNonUtf8ListFs` test, APFS `EINVAL`/`EILSEQ` handling on `Host`, and `logical_entry_indices` parity tests) |
+| `fdd27fe` | `tests/discover_tests.blood` (`+155/-0`) | `test(discover): add symlinked-root REG-1/REG-2/OBS-2 and malformed GGUF tests` |
+| `63a14b2` | `tests/cli_e2e_tests.blood` (`+329/-0`) | `test(cli): add symlinked-root parity and malformed GGUF E2E regression tests` |
+
+- **GitHub Status:** `origin` retains the same 2 branches (`agent/dev` at `63a14b2`, `agent/qa` at `75726ff`). Issue #1 and PR #2 remain **Closed** (`4` comments total, none posted after `2026-12-28T15:10:37Z`).
+
+### 10.2 Updated Release Verdict (`63a14b2`)
+
+**Verdict: PASS — Approve `v0.1.0` Read-Only Release** *(conditional only on external macOS `15.8.3` confirmation of `63a14b2` + real Ollama `0.40.17` smoke check)*
+
+- Both prior `v0.1.0` blockers from §9 (**`REG-1` HIGH** and **`REG-2` MEDIUM**) are **Verified Fixed** across both the 10-entry Linux repro (`3837` B) and the 26-entry / `2,144,198,788`-B fixture spec under `sym_root -> real_root`, nested 2-hop symlinks (`sym2 -> sym1 -> real`), and symlinked `blobs/` directories, while preserving `QA-020` escape confinement and `QA-005` hard-link separation.
+- **`OBS-2`** (`LlamaCpp -> Custom` backing-file `model_name`), **`OBS-3`** (`gguf_invalid` / `[malformed]` in `list` and cold-scan `unique_inodes_hashed`), and **APFS non-UTF-8 test portability** (`tests/hash_dedup_tests.blood`) are verified fixed/addressed in their primary paths.
+- The read-only `v0.1.0` safety boundary remains **100% intact** (`snapshot_unchanged: True` across `38` fixture items over all `7` CLI subcommands).
+- **Non-Blocking Follow-Up Backlog (`v0.1.x` / `v0.2.0`):** `5` new findings (`QA-030` Medium, `QA-031`–`QA-033` Low, `PERF-1` Info/Low) plus still-open `OBS-1` (Low) and `agent/qa` test-suite sync (`tests/qa_gguf_cli_tests.blood:443–455`, `Random.Fixed`, `MutateOnRead` `max_len`).
+
+### 10.3 Mandatory Post-Fix Symlinked-Root & Open-Item Verification
+
+#### Symlinked-Root Parity (`real_root` vs `sym_root -> real_root`)
+
+| Check / Subcommand | 10-Entry Repro (`real_root` vs `sym_root`) | 26-Entry / `2,144,198,788`-B Spec (`real26` vs `sym26`) | Status |
+|---|---|---|---|
+| `scan --hash --sha256 --rebuild --json` (`models_found` / `total_bytes`) | `10` / `3837` vs `10` / `3837` | `26` / `2144198788` vs `26` / `2144198788` | **PASS** |
+| `scan` `hashed_count` / `unique_inodes_hashed` | `10` / `9` vs `10` / `9` | `26` / `25` vs `26` / `25` | **PASS** |
+| `scan` stderr (`unique physical inodes`) | `hashing 9 file(s)` vs `hashing 9 file(s)` | `hashing 25 file(s)` vs `hashing 25 file(s)` | **PASS** |
+| `list --json` (`count` / `total_bytes`) | `10` / `3837` vs `10` / `3837` | `26` / `2144198788` vs `26` / `2144198788` | **PASS** |
+| `storage --json` (`logical_bytes` == `by_format[0]` == `sum(by_engine)`) | `3837 == 3837 == 3837` (both) | `2144198788 == 2144198788 == 2144198788` (both) | **PASS** |
+| `storage --live --json` (`logical_bytes` / `by_format[0]`) | `3837` / `3837` (both) | Parity verified | **PASS** |
+| `duplicates --json` (`total_duplicate_files`, groups) | `2` (`1` dup, `1` HL) vs `2` (`1` dup, `1` HL) | `20` vs `20` | **PASS** |
+| `duplicates --live --json` (`total_duplicate_files` / `hl_groups`) | `2` / `1` vs `2` / `1` | Parity verified | **PASS** |
+| HF `expected_sha256` non-null matching `sha256` | Both (`org/qwen3-gguf` `2fecd672...`, `org/smollm2-gguf` `f0a4e93f...`) | Both HF models non-null | **PASS** |
+| `SmolLM2-135M-Instruct-Q8_0` consolidation | `is_symlink: false`, `engine: "Custom"`, `extra_engines: ["LlamaCpp"]`, `model_name: "SmolLM2-135M-Instruct-Q8_0"` | Same consolidated state (`sym26`) | **PASS** |
+
+- **Additional `REG-1` / `REG-2` Edge Cases Verified Under `sym_root` and Nested 2-Hop `sym2 -> sym1 -> real`:**
+  - **`QA-020` Escape Confinement:** HF snapshot symlink pointing outside `<repo>/blobs/` (`../../../../outside/<64-hex>`) under `sym_root` returned `"expected_sha256": null` while sibling valid HF entries remained populated (`list --live --engine huggingface`).
+  - **Symlinked `blobs/` Directory (`models--org--symblobs/blobs -> ../../ext_blobs`):** Valid `snapshots/main/m.gguf -> ../../blobs/<hex>` populated `"expected_sha256": "f2b1737f986ee5230f9145450958c5e840f20f4161170ea85c0b57b05a01e34f"`, while escape symlink `esc.gguf -> ../../../../outside/<64-hex>` remained `"expected_sha256": null`.
+  - **Hard-Link + Symlink Triples (`Custom`-first & `LlamaCpp`-first):** Under both discovery orderings on `sym2`, `a_hl_1.gguf` consolidated with the symlink (`is_symlink: false`, `extra_engines: ["LlamaCpp"]`), `b_hl_2.gguf` stayed separate (`is_symlink: false`), and `hard_linked_groups` accurately grouped `[a_hl_1.gguf, b_hl_2.gguf]`. *(See `QA-033` for the double-symlink-to-hardlinks edge case.)*
+  - **Symlink-Only Physical Groups & Broken Symlinks:** Two symlinks to an unscanned external target consolidated into `1` symlink entry (`is_symlink: true`) with `storage.logical_bytes == by_format[0].logical_bytes == sum(by_engine) == 1536` (`unique_physical_bytes: 1216`); broken symlinks were excluded from entries and emitted `Warning` diagnostic `broken_symlink`.
+
+#### Open-Item Status Table (`1b37248` -> `63a14b2`)
+
+| Item | Prior Status (`1b37248`) | Status at `63a14b2` | Verification Evidence |
+|---|---|---|---|
+| **`REG-1`** (HIGH) | Open (Blocker) | **Verified Fixed** | `src/discover.blood:844–850` resolves `blobs_dir` via `Fs.resolve`; 10-entry, 26-entry, 2-hop `sym2`, symlinked `blobs/`, and `QA-020` escape checks all pass. |
+| **`REG-2`** (MEDIUM) | Open (Blocker) | **Verified Fixed** | `src/discover.blood:358–410`, `src/dedup.blood:95–163`, `src/ops.blood:1180–1190` align regular/symlink canonicalization and `storage` aggregation (`10 == 10`, `26 == 26`, `--live` parity, `3837 == 3837`, `2144198788 == 2144198788`). |
+| **`OBS-2`** (Low) | Partial (`linked_q8_from_custom`) | **Fixed (Primary) / Asymmetry Remains (`QA-031`)** | `LlamaCpp -> Custom` promotes `"SmolLM2-135M-Instruct-Q8_0"` (`src/discover.blood:321–323`); cross-adapter `HuggingFace`/`LmStudio -> Custom` asymmetry logged as `QA-031`. |
+| **`OBS-3`** (Low) | Open (`[malformed]`, inode count) | **Fixed (Primary) / Warm & Legacy Gaps (`QA-030`, `QA-032`)** | `gguf_invalid: true` + `[malformed]` verified on fresh & raw legacy v1 indices (distinct from unparsed GGUF); cold `unique_inodes_hashed` verified (`9` / `25`). Cached re-scan mismatch logged as `QA-030` and incremental `scan --path` diagnostic drop as `QA-032`. |
+| **APFS Non-UTF-8 Test** | Failed on APFS (`35/36`) | **Fixed in `dev` (`e38bc3d`) / Open in `agent/qa`** | `tests/hash_dedup_tests.blood:512–580` adds unconditional `MockNonUtf8ListFs` coverage (`M4`) and tolerates `EINVAL`/`EILSEQ`/`.MacOs` on `Host` (`M1`); `tests/qa_gguf_cli_tests.blood:443–455` on `agent/qa` still requires the same update for APFS. |
+
+### 10.4 Gate, Test, Build & Benchmark Verification (`63a14b2`)
+
+#### Compiler, Lint, Test & Build Gates (`63a14b2`)
+
+| Gate | Command | Result | Details / Counts |
+|---|---|---|---|
+| **Toolchain Pin** | `blood --version` | **PASS** | `blood 0.0.25 (store vintage #e480e909)` (`clang version 21.1.8`) |
+| **Type & Effect Check** | `blood check` | **PASS** | `ok: check` (exit `0`) |
+| **Linter** | `blood lint` | **PASS** | Exit `0`; `0` errors, `0` warnings, `7` pre-existing `advice` (`6` `lex_stutter_type`, `1` `large_copy_struct`) |
+| **Full Test Suite** | `blood test` | **PASS** | `picked=42 executed=42 passed=42 failed=0 skipped=0 refused=0` (includes `non-UTF-8` `2/2`, `M4` `7/7`, VM `3/3`) |
+| **VM Property Suite** | `blood test --engine vm -k "(VM)"` | **PASS** | `picked=3 executed=3 passed=3 failed=0` (`cases=8` each for `M1`, `M2`, `M3`) |
+| **Phase 0 Suite** | `(cd phase0 && blood check && blood lint && blood test)` | **PASS** | `ok: check` \| `ok: 0 lint findings` \| `picked=19 executed=19 passed=19 failed=0` (incl. `T4/18` VM `cases=8`) |
+| **Release Binary** | `blood build modelvault.main --release --opt 3 -o target/modelvault` | **PASS** | `2,095,496` B (`2.00 MiB`); `./target/modelvault --version` -> `0.1.0` |
+
+#### Microbenchmarks (`blood bench`, `-O3`) vs `1b37248` & `docs/PROGRESS.md`
+
+| Kernel | `63a14b2` Median (`p95`) | `63a14b2` Throughput | `63a14b2` RSS | `1b37248` Median / Throughput | `docs/PROGRESS.md` (§3 / §6) |
+|---|---|---|---|---|---|
+| `bench_blake3_1mb` | `570,038 ns/iter` (`923,252`) | `1,839.5 MB/s` | `3.0 MiB` | `569,618 ns` (`1,840.8 MB/s`) | `587,385 ns` (`1,785.2 MB/s`) |
+| `bench_gguf_parse_header` | `18,657 ns/iter` (`28,019`) | `528.3 MB/s` | `2.2 MiB` | `18,927 ns` (`520.7 MB/s`) | `18,839 ns` (`523.2 MB/s`) |
+| `bench_index_json_100` | `1,161,913 ns/iter` (`1,428,943`) | `195.0 MB/s` | `2.8 MiB` | `1,112,787 ns` (`201.0 MB/s`) | `1,120,181 ns` (`194.5 MB/s`) |
+| `bench_index_json_1000` | `11,674,455 ns/iter` (`15,378,390`) | `194.1 MB/s` | `8.8 MiB` | `11,295,930 ns` (`198.0 MB/s`) | `10,771,771 ns` (`202.3 MB/s`) |
+| `bench_sha256_1mb` | `650,481 ns/iter` (`848,507`) | `1,612.0 MB/s` | `2.9 MiB` | `631,746 ns` (`1,659.8 MB/s`) | `633,961 ns` (`1,654.0 MB/s`) |
+| `bench_xxh64_1mb` | `85,961 ns/iter` (`132,428`) | `12,198.2 MB/s` | `2.9 MiB` | `85,831 ns` (`12,216.7 MB/s`) | `85,873 ns` (`12,210.8 MB/s`) |
+
+#### End-to-End 8-Metric Suite (`./scripts/bench.sh`, `2026-12-28T16:30:41Z`) vs `1b37248` & `docs/PROGRESS.md`
+
+| Metric | Sub-Metric | `63a14b2` Measured | `1b37248` Measured | `docs/PROGRESS.md` (§4 / §6) |
+|---|---|---|---|---|
+| **1. Directory Scan** | `1,000` files cold / warm | `34.29 ms` (`29,164.0/s`) / `28.02 ms` (`35,684.0/s`) | `19.80 ms` (`50,515.9/s`) / `19.51 ms` (`51,243.2/s`) | `22.44 ms` / `16.39 ms` |
+| | `5,000` files cold / warm | **`130.22 ms`** (`38,397.7/s`) / **`134.72 ms`** (`37,113.9/s`) | `74.58 ms` (`67,040.8/s`) / `71.89 ms` (`69,547.4/s`) | `72.41 ms` / `77.99 ms` |
+| | `5,000`-file Max RSS | `14,516 KiB` (`14.18 MiB`) | `12,684 KiB` (`12.39 MiB`) | `13,988 KiB` (`13.66 MiB`) |
+| **2. Streaming Hash (`256 MiB`)** | `scan --hash --no-index` | `330.57 ms` (`774.42 MiB/s`) | `324.59 ms` (`788.69 MiB/s`) | `319.31 ms` (`801.74 MiB/s`) |
+| | `duplicates --live` (`2x128 MiB`) | `209.62 ms` (`1,221.25 MiB/s`) | `187.30 ms` (`1,366.79 MiB/s`) | `181.78 ms` (`1,408.33 MiB/s`) |
+| **3. Peak RSS** | `512 MiB` streaming hash | `646.44 ms` (`792.03 MiB/s`), `4,664 KiB` (`4.55 MiB`) | `653.23 ms`, `4,588 KiB` (`4.48 MiB`) | `616.28 ms`, `4,468 KiB` (`4.36 MiB`) |
+| | `5,000` files scan (no hash) | `131.68 ms`, `12,768 KiB` (`12.47 MiB`) | `69.15 ms`, `14,744 KiB` (`14.40 MiB`) | `76.61 ms`, `14,144 KiB` (`13.81 MiB`) |
+| **4. Indexing** | `100` entries | `9.15 ms` write / `3.98 ms` load / `116,122 B` | `7.32 ms` / `4.23 ms` / `113,222 B` | `7.55 ms` / `3.07 ms` / `111,772 B` |
+| | `1,000` entries | `37.94 ms` write / `19.80 ms` load / `1,158,807 B` | `27.43 ms` / `21.44 ms` / `1,128,807 B` | `27.21 ms` / `20.30 ms` / `1,114,307 B` |
+| | `5,000` entries | **`150.38 ms`** write / `73.38 ms` load / `5,800,029 B` | `89.57 ms` / `73.49 ms` / `5,651,679 B` | `89.16 ms` / `78.85 ms` / `5,580,567 B` |
+| **5. Large File (`2 GiB` GGUF)** | `inspect --json` | `3.58 ms`, Max RSS `3,692 KiB` (`3.61 MiB`) | `3.57 ms`, Max RSS `3,744 KiB` (`3.66 MiB`) | `3.34 ms`, `3,556 KiB` (`3.47 MiB`) |
+| **6. Concurrency (`16x32 MiB`)** | `--concurrency 1` / `4` / `auto` | `759.97 ms` (`1.00x`) / `299.62 ms` (`2.54x`) / `258.68 ms` (`2.94x`) | `730.85 ms` (`1.00x`) / `280.66 ms` (`2.60x`) / `240.62 ms` (`3.04x`) | `640.76 ms` / `279.55 ms` / `225.60 ms` |
+| **7. Binary Size** | `--dev` / `--release` / `--opt 3` / stripped | `6,045,984 B` (`5.77 MiB`) / `2,095,496 B` (`2.00 MiB`, all release) | `5,973,528 B` / `2,075,016 B` | `5,756,368 B` / `1,948,040 B` (§4) |
+| **8. Startup (`20` runs)** | `--version` / `list --json (10)` | med `1.63 ms` (`1.34`–`2.20`) / med `2.26 ms` (`1.66`–`3.05`) | med `1.44 ms` / med `2.00 ms` | med `1.75 ms` / med `1.90 ms` |
+
+- **Scan Latency Note (`PERF-1`):** `5,000`-file directory scan latency increased from `74.58 ms` cold / `71.89 ms` warm (`1b37248`) to `130.22 ms` cold / `134.72 ms` warm (`63a14b2`, `+75%`/`+87%`), and `5,000`-entry `scan+write_durable` rose from `89.57 ms` to `150.38 ms` (`~11–12 us/entry` + `~29 B/entry` for `"gguf_invalid": false`). This is directly caused by `f1a788d` invoking `std.sys.Fs.resolve` per regular file inside `add_consolidated_entry`.
+
+#### `agent/qa` (`75726ff`) Test Suite Compatibility Against `63a14b2`
+
+- **As-Is (`blood test -k "QA "`):** `picked=19 executed=15 passed=15 failed=0 skipped=0 refused=4` (`3` definitions in `tests/qa_fs_concurrency_tests.blood:213, 411` and `tests/qa_gguf_cli_tests.blood:90` lack the `std.sys.Random` / `Random.Fixed` effect added to `find_duplicates` and `cli.run_args` after `bd89c66`).
+- **With `std.sys.Random.Fixed` Wired in a Disposable Copy:** `blood check` -> `ok: check`; `blood test -k "QA "` -> `picked=19 passed=18 failed=1 refused=0`. The single failure (`tests/qa_fs_concurrency_tests.blood:398` in `QA read_at_exact short-read resilience and MutateOnRead on >192 KiB prefilter`) is the expected `QA-003` `MutateOnRead` clamping delta (`src/fs.blood:572–575, 689` clamps `65_540` injected bytes to `max_len = 65_536`).
+- **APFS Note:** `tests/qa_gguf_cli_tests.blood:443–455` passed on Linux `tmpfs`, but still calls `open_mode_os` unconditionally with raw `0xFF`/`0xFE` filename bytes on `Host` and remains non-portable on macOS APFS until updated to match `e38bc3d`.
+
+### 10.5 New & Remaining Findings (`QA-030`–`QA-033`, `PERF-1`, `OBS-1`)
+
+#### `QA-030` — `ScanResult.unique_inodes_hashed` vs `hashed_count` Mismatch on Warm/Cached & Partial-Hit `scan --hash`
+- **Reviewed Commit:** `63a14b2` (`36fdd1c`)
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/ops.blood` (`run_scan_body`, lines `502–503, 554–556, 592–596, 702`)
+- **Reproduction Steps:** Scan a directory containing `ok.gguf`, hard-linked `ok_hl.gguf` (shared inode), and `malformed.gguf` (`3` logical entries, `2` unique physical inodes) twice with `modelvault scan --hash --sha256`, then add `new_one.gguf` and scan a third time.
+- **Expected Behavior:** `hashed_count` and `unique_inodes_hashed` refer to a consistent population (either both count entries/inodes hashed on disk in the current run, or both count entries/inodes with valid hashes, with cached counts separated explicitly).
+- **Actual Behavior:** Cached hits increment `hashed_count += 1` (`src/ops.blood:554–556`) while `unique_inodes_hashed` is only incremented inside the disk-hashing block (`592–596`):
+  - Cold (`--rebuild`): `hashed_count: 3, unique_inodes_hashed: 2` (`Hashed: 3 (2 unique on disk)`)
+  - Warm / cached second run: **`hashed_count: 3, unique_inodes_hashed: 0`** (`Hashed: 3 (0 unique on disk)`)
+  - Partial cache hit (+1 new file `new_one.gguf`): **`hashed_count: 4, unique_inodes_hashed: 1`** (`Hashed: 4 (1 unique on disk)`)
+- **Proposed Fix:** Track unique physical inodes for cached-hit entries as well (or separate `newly_hashed_count` / `cached_hash_count` so `hashed_count` and `unique_inodes_hashed` always measure the same set).
+- **Verification Status:** Open (Reproduced empirically & by code audit).
+
+#### `QA-031` — `promote_regular_over_symlink` Cross-Adapter `model_name` Asymmetry
+- **Reviewed Commit:** `63a14b2` (`f1a788d`)
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`merge_entry`, lines `266–268`; `promote_regular_over_symlink`, lines `321–323`; `resolve_roots`, lines `440–508`)
+- **Reproduction Steps:** Configure both `huggingface`/`lmstudio` and `custom_dirs` (or `--path`) so a `HuggingFace` (`org/x`) or `LmStudio` (`org/lms-repo`) symlink resolves to a regular `.gguf` file also discovered under `custom_dirs` (which runs later in `resolve_roots` order: `Ollama -> LmStudio -> HuggingFace -> LlamaCpp -> Custom`).
+- **Expected Behavior:** Promoting the regular backing file preserves structured repository `model_name` values (`HuggingFace`, `LmStudio`, `Ollama`), replacing filename-derived names only when `existing.engine` is filename-derived (`LlamaCpp` / `Custom`).
+- **Actual Behavior:** `promote_regular_over_symlink` unconditionally replaces `existing.model_name` when `!incoming.model_name.is_empty()` (`src/discover.blood:321–323`), clobbering `"org/x"` with `"5385cf8b..."` / `"arbitrary_backing_name"` and `"org/lms-repo"` with `"lms_backing"` (while `merge_entry` at `266–268` keeps `existing.model_name` when `Custom` runs first).
+- **Proposed Fix:** Restrict `existing.model_name = incoming.model_name.clone()` in `promote_regular_over_symlink` to cases where `existing.model_name.is_empty()` or `existing.engine` is filename-derived (`LlamaCpp`, `Custom`).
+- **Verification Status:** Open (Reproduced empirically & by code audit).
+
+#### `QA-032` — Incremental `scan --path` Drops Legacy v1 `malformed_gguf` Diagnostics (+ Dead `run_duplicates` Loop & Test Gap)
+- **Reviewed Commit:** `63a14b2` (`36fdd1c`, `63a14b2`)
+- **Severity:** Low
+- **Affected Files & Functions:** `src/ops.blood` (`run_scan_body`, lines `500, 629–658`; `run_duplicates`, lines `897–916`); `tests/cli_e2e_tests.blood:868–909`
+- **Reproduction Steps:** On a legacy pre-`5c9976a` v1 JSON index (omitting `"gguf_invalid"` on entries, containing `"malformed_gguf"` in `diagnostics`), run `modelvault scan --path <other_dir>` (without `--rebuild`) followed by `modelvault list --json`.
+- **Expected Behavior:** Preserved entries outside the newly scanned `--path` retain their `malformed_gguf` diagnostic / `gguf_invalid: true` state.
+- **Actual Behavior:** `run_scan_body` copies `prev_idx.entries` outside `disc.roots` (`src/ops.blood:629–658`, where deserialized `gguf_invalid` defaults to `false`) without backfilling `gguf_invalid` from `prev_idx.diagnostics`, and overwrites `diagnostics` with only the new scan's diagnostics (`[]`). Empirically, `malformed.gguf` flipped back to `gguf_invalid: false` and lost `[malformed]` in human `list`. *(Additionally, `run_duplicates` at `src/ops.blood:897–916` runs the same `malformed_gguf` backfill loop even though `DuplicatesResult` / `DuplicateMember` never consumes `gguf_invalid`, and `tests/cli_e2e_tests.blood:868–909` tests legacy backfill via `save_index` which already emits `"gguf_invalid": false` rather than a raw v1 JSON string omitting the field.)*
+- **Proposed Fix:** Backfill `gguf_invalid` from `prev_idx.diagnostics` (and preserve `prev_idx.diagnostics` for unrescanned roots) before merging `prev_idx.entries` in `run_scan_body`; remove the dead `gguf_invalid` loop in `run_duplicates`; test raw pre-`5c9976a` JSON omitting `"gguf_invalid"`.
+- **Verification Status:** Open (Reproduced empirically & by code audit).
+
+#### `QA-033` — Double-Symlink-to-Hardlinks (`s1 -> hl1`, `s2 -> hl2`) Omits `extra_engines` on `hl2`
+- **Reviewed Commit:** `63a14b2` (`f1a788d`)
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines `374–381`)
+- **Reproduction Steps:** Create hard-linked `custom/hl1.gguf` and `custom/hl2.gguf`, plus two earlier-adapter symlinks `llamacpp/s1.gguf -> ../custom/hl1.gguf` and `llamacpp/s2.gguf -> ../custom/hl2.gguf`.
+- **Expected Behavior:** Both `hl1.gguf` and `hl2.gguf` reflect `extra_engines: ["LlamaCpp"]` (since distinct `LlamaCpp` symlinks target each hard link), while `HardLinkedGroup` keeps `hl1.gguf` and `hl2.gguf` separate.
+- **Actual Behavior:** `HardLinkedGroup` accurately keeps `hl1.gguf` and `hl2.gguf` separate, **but** `by_symlink_inode` (`src/discover.blood:374–381`) matches `s2.gguf` to `s1.gguf`'s target inode before `Custom` is scanned and returns early without inserting `by_canon[real/custom/hl2.gguf]`, leaving `hl1.gguf` with `extra_engines: ["LlamaCpp"]` and `hl2.gguf` with `extra_engines: []`.
+- **Proposed Fix:** Record `s2.gguf`'s canonical target path in `by_canon` (or consolidate symlink-to-regular targets by canonical path rather than shared inode across distinct target paths) so `hl2.gguf` receives `extra_engines: ["LlamaCpp"]`.
+- **Verification Status:** Open (Reproduced empirically & by code audit).
+
+#### `PERF-1` — `Fs.resolve` Per Regular File in `add_consolidated_entry` Increases 5,000-File Scan Latency by +75%–87%
+- **Reviewed Commit:** `63a14b2` (`f1a788d`)
+- **Severity:** Info / Low *(Performance)*
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines `358–362`); `docs/PROGRESS.md`
+- **Observation:** Calling `std.sys.Fs.resolve(entry.path)` (`realpath(3)`) for every regular model file incurs `O(N * path_depth)` syscalls, raising `./scripts/bench.sh` `5,000`-file scan latency from `74.58 ms` cold / `71.89 ms` warm (`1b37248`) to `130.22 ms` / `134.72 ms` (`63a14b2`) and `5,000`-entry `scan+write_durable` from `89.57 ms` to `150.38 ms` (see §10.4).
+- **Recommendation:** If optimizing in `v0.1.x`, cache `Fs.resolve(parent_dir)` per directory (since regular files cannot themselves be symlinks, `join(resolved_parent, filename)` avoids redundant per-file `realpath` walks) and refresh `docs/PROGRESS.md` scan baselines.
+- **Verification Status:** Open (Measured via `./scripts/bench.sh`).
+
+#### `OBS-1` (Still Open) — `doctor` `disk_space` Path-Only Deduplication vs `storage.disks[]` `st.dev`
+- **Reviewed Commit:** `63a14b2` (`src/ops.blood:1789–1793` vs `1127–1148`)
+- **Severity:** Low
+- **Verification Status:** Confirmed still open at `63a14b2`: `doctor --json` emits `6` `disk_space` checks while `storage --json` deduplicates `disks[]` to `1` disk on `tmpfs`.
+
+### 10.6 Regression & Read-Only Safety Boundary (`63a14b2`)
+
+- **`BUG-4` (Qwen3 KV Cache):** `inspect .../qwen3-4b.gguf --ctx 40960 --json` (`rc=0`) reports `kv_cache_bytes: 4697620480` (`4,697,620,480`) and `kv_cache_exact: true`.
+- **SHA-256 Parity:** `10/10` entries in `list --json` matched Python `hashlib.sha256` (`0` mismatches).
+- **`verify --all --json` & Tampered HF Blob:**
+  - 10-entry fixture with `malformed.gguf`: exits `1`, `checked: 10, ok: 9, gguf_invalid: 1`.
+  - After tampering 6 bytes inside HF `qwen3-4b.gguf` blob: `verify .../qwen3-4b.gguf --json` exits `1`, `modified: 1, hash_mismatch: 1`, reporting both BLAKE3 mismatch and `"SHA-256 mismatch against expected digest"`.
+- **Read-Only Safety Boundary:** Pre/post `(type, st_ino, st_size, st_mtime_ns, sha256/readlink)` snapshots across all `38` fixture items before and after all `7` CLI subcommands (`scan`, `list`, `duplicates`, `storage`, `inspect`, `verify`, `doctor`) confirmed `snapshot_unchanged: True (items=38)`.

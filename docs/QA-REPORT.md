@@ -564,3 +564,75 @@ To close test coverage gaps without touching `src/*.blood` or dev's `tests/*.blo
 
 ### Suitability Verdict
 Blood `0.0.25` is **remarkably well-suited for verifiable, crash-consistent, single-binary local systems tools** (especially where `FaultFs`, `SimFs`, `MemFs`, linear `Fd`/`AtomicFile`, and `sim_fs_cut_sweep` replace fragile OS mocking) — **provided** teams respect its pre-alpha status, audit `std.Map` HashDoS surfaces (`std.SecureMap`), maintain read-only/durable-write safety boundaries, and avoid claiming production cryptographic guarantees until Blood reaches `1.0`.
+
+---
+
+## 8. Re-Verification Audit (`agent/dev` @ `52566df`, Baseline `a598ccb`)
+
+**Reviewed Commits:** `bd89c66..52566df` (19 single-file remediation commits atop `bd89c66`; `docs/HANDOFF.md` at `52566df`, baseline `a598ccb`).  
+**Verification Method:** Full diff audit of all changed `src/*.blood`, `tests/*.blood`, and `docs/*.md` files; isolated detached worktree `/tmp/modelvault-verify-52566df`; `blood check`, `blood lint`, `blood test` (`36/36`), `blood bench -k bench_gguf_parse_header`, release binary build (`2,070,920` B exact match with `docs/PROGRESS.md`), **18/18 live adversarial CLI assertions**, and our 13 independent QA tests (adapted with `std.sys.Random.Fixed` due to `QA-012` `std.SecureMap` effect propagation).
+
+### 8.1 Re-Verification Release Verdict: **PASS — Approve `v0.1.0` Read-Only Release (Conditional on macOS Real-Ollama `0.40.17` Smoke Check)**
+
+- `v0.1.0` read-only safety boundary remains **100% intact** (`snapshot_unchanged=True`, zero user model mutations).
+- **27 of 28** prior findings (`QA-001`–`QA-028`) are **Verified Fixed**; **`QA-024`** is **Mitigated via Explicit Labeling** (`recoverable_bytes_mode: "logical_upper_bound"`, pending native APFS/FIEMAP support in `v0.2.0` or platform FFI).
+- All **6** pre-implementation `v0.2.0` protocol flaws in `docs/ARCHITECTURE.md` §7 are **Verified Resolved**.
+- **1 new Low test-layer finding (`QA-029`)** and 3 minor nits were discovered during diff audit (non-blocking for `v0.1.0`).
+
+### 8.2 Gate & Benchmark Cross-Check at `52566df`
+
+| Check | Result | Evidence |
+|---|---|---|
+| `blood check` | **PASS** | `ok: check` |
+| `blood lint` | **PASS** | Exit `0`; `0` errors/warnings; `7` pre-existing `advice` items |
+| `blood test` (dev + VM) | **PASS** | `picked=36 executed=36 passed=36 failed=0` (incl. `3/3` VM `Tape` property tests, `cases=8` each) |
+| Release Binary Size | **PASS** | `2,070,920` B (`1.98 MiB`), exact match with `docs/PROGRESS.md` |
+| `bench_gguf_parse_header` (`-O3`) | **PASS** | `median=18,633 ns/iter`, `p95=19,369 ns/iter`, `529.0 MB/s`, `2.0 MiB` peak RSS (vs `docs/PROGRESS.md` `18,839 ns/iter`, `523.2 MB/s`, `2.1 MiB` RSS) |
+| Live Adversarial CLI Battery | **PASS** | **18/18** assertions passed (see §8.3) |
+| Independent QA Suite (`Random.Fixed`) | **PASS (expected delta)** | `18/19` passed; 1 assertion in `QA read_at_exact short-read resilience and MutateOnRead on >192 KiB prefilter` failed specifically because `QA-003` now clamps `MutateOnRead` to `max_bytes=65536` instead of returning `65540` bytes |
+
+### 8.3 Finding-by-Finding Status at `52566df`
+
+| ID | Status at `52566df` | Verification Evidence |
+|---|---|---|
+| `QA-001` | **Verified Fixed** | Code audit (`src/index.blood`, `src/ops.blood`); live 4-way concurrent scan -> `rcs=[0,0,0,0], entries=60, leftover=[]`; `IndexCorrupt` -> `rc=1, stale_tmp_exists=True` |
+| `QA-002` | **Verified Fixed** | Code audit (`digest_matches_entry` in `src/dedup.blood:79-87,276-284` & `src/ops.blood:333-338,571-580`) |
+| `QA-003` | **Verified Fixed** *(see `QA-029`)* | Code audit (`src/fs.blood:561-850`: all 14 methods intercepted, `fd->path` tracking, pre-read fault check, `read_text` `MutateOnRead`, `max_len` clamping, `continue` on `after_calls > 0`); QA test confirmed `max_len=65536` clamping |
+| `QA-004` | **Verified Fixed** | Live `doctor --path ./-h` -> `status: ok`; `storage --live --path ./-h` -> `available: True, total_bytes: 2147483648`; code audit of `parse_df_pk_line` (`checked_mul(1024)`, `Capacity%` anchor, `256` steps) |
+| `QA-005` | **Verified Fixed** | Live symlink+hardlink -> `list_count=2`, `hard_linked_groups=[{nlink: 2, paths: [a.gguf, b.gguf]}]` |
+| `QA-006` | **Verified Fixed** | Live same-engine symlink -> `hl=[], logical=512, saved=0`; live dir & cross-FS symlinks -> `hl=[], logical=1024, phys=1024` |
+| `QA-007` | **Verified Fixed** | Live `verify --all` -> `mod=1, hm=1, gg=1, len(fail)=4`; `target + --all` -> `rc=1`; `""` -> `rc=1`; extless GGUF -> `gguf_invalid=1` |
+| `QA-008` | **Verified Fixed** *(minor UX nit)* | Live `verify blake3:<hex>` -> `checked=2, ok=1, rc=1`; uppercase -> `rc=0`; `"blake3:"` -> `rc=1 (InvalidConfig)` *(with no index yet, reports `NotFound` before syntax check)* |
+| `QA-009` | **Verified Fixed** | Code audit (`src/index.blood:69-129,216-221`: `.File` + `Cursor.field("schema_version")`; `is_lock_unsupported` narrowed to `ENOTSUP \|\| ENOSYS`) + dev `index_crash_tests.blood` |
+| `QA-010` | **Verified Fixed** | Live `--index ""`, `--config ""`, `--path ""` all exit `1` |
+| `QA-011` | **Verified Fixed** | Code audit (`src/fs.blood:104-107,130-133,180-182,251-298`) + dev `hash_dedup_tests.blood` |
+| `QA-012` | **Verified Fixed** *(minor notes)* | Untrusted-key maps in `dedup`, `discover`, `ops` switched to `std.SecureMap` *(note: `visited_dirs` in `src/fs.blood:177` keyed on `(dev, ino)` remains `Set.new()`, and `new_secure_map` falls back to a fixed `SipKey` only on OS `Errno`)* |
+| `QA-013` | **Verified Fixed** *(minor nit)* | Live `alignment=1<<63` -> `rc=1`; overlapping tensors -> `rc=1` *(nit: `MAX_TENSOR_TABLE_BYTES` checked at loop top in `src/gguf.blood:743`, allowing final tensor entry overshoot)* |
+| `QA-014` | **Verified Fixed** | Live `head_count_kv=0` -> `kv_cache_exact: False, kv_bytes: 64` |
+| `QA-015` | **Verified Fixed** | Code audit (`pending_arch` cap `1024`; `got > len - total_read` in `src/hash.blood:98,175`) + dev tests |
+| `QA-016` | **Verified Fixed** | Live `doctor --path <file>` -> `status: ok` |
+| `QA-017` | **Verified Fixed** | Code audit (`add_consolidated_entry` returns `bool`) + dev `discover_tests.blood` |
+| `QA-018` | **Verified Fixed** | Live `doctor` `runtime_capabilities`: `"experimental pre-alpha modelvault 0.1.0 (Blood 0.0.25) ... unaudited BLAKE3/SHA256"` |
+| `QA-019` | **Verified Fixed** | Code audit (iterative `glob_match` scoped by `/` vs filename in `src/discover.blood:90-132`) |
+| `QA-020` | **Verified Fixed** | Code audit (`norm_target_fwd.starts_with(prefix_fwd)` in `src/discover.blood:827-836`) |
+| `QA-021` | **Verified Fixed** | Code audit (`saturating_add`/`saturating_mul`, deterministic `hard_linked_groups` tie-break, `normalize_hex_64`) |
+| `QA-022` | **Verified Fixed** *(1 doc nit)* | `bench_gguf_parse_header` measures `data_offset` (`529.0 MB/s`); `ROADMAP`/`REQUIREMENTS`/`PROGRESS` updated *(nit: `docs/ARCHITECTURE.md:121` table still says `Walks manifests/**` instead of `manifests/** and manifests-v2/**`)* |
+| `QA-023` | **Verified Fixed (Linux)** | Live synthetic `manifests-v2/ollama.com/library/smollm2/135m` -> `models=1, files_found=1, diags=[]` *(recommend quick macOS Sequoia re-test against real Ollama `0.40.17`)* |
+| `QA-024` | **Mitigated (Labeling)** | Live `duplicates` & `storage` JSON emit `recoverable_bytes_mode: "logical_upper_bound"` and human formatters label `(logical upper bound)`. Native APFS/FIEMAP clone detection deferred to `v0.2.0` / platform FFI |
+| `QA-025` | **Verified Fixed** | Live Qwen3 header (`key_length=128, value_length=128, ctx=40960`) -> `kv_cache_bytes=4697620480, kv_cache_exact=True` |
+| `QA-026` | **Verified Fixed** | Live 2 roots on `/tmp` -> `disks=1` |
+| `QA-027` | **Verified Fixed** | Live cross-engine symlink -> `engine=Custom, extra=['LlamaCpp'], is_sym=False, path=.../real_model.gguf` |
+| `QA-028` | **Verified Fixed** | Live hard-linked pair -> `hashed_count=2, stderr='...hashing 1 file(s)...', snapshot_unchanged=True` |
+| `ARCH §7` | **Verified Fixed** | Doc audit confirms all 6 `v0.2.0` protocol fixes (pre-rename stability gate, `link_os` non-overwrite, post-sync re-read digest, two-phase multi-shard `move`, symlink/`nlink>1` rules, pre-mutation rollback WAL) |
+
+### 8.4 New Non-Blocking Finding at `52566df`
+
+#### `QA-029` — `FaultFs` Calls `check_fault` Twice on Successful Streaming Reads (`read_some` / `read_some_max` / `read_at`)
+- **Reviewed Commit:** `52566df` (`791bf42`)
+- **Severity:** Low *(Test-layer fidelity only; zero production impact)*
+- **Affected Files & Functions:** `src/fs.blood` (`check_fault`, lines 495–523; `read_some`, lines 631–642; `read_some_max`, lines 644–655; `read_at`, lines 657–668)
+- **Reproduction Steps:** Configure a `FaultRule { op: FaultOp.Read, kind: FaultKind.Io, after_calls: 1, remaining: 1 }` and call `read_some_max` once.
+- **Expected Behavior:** The first read succeeds (decrementing `after_calls` `1 -> 0` and incrementing `call_count`/`intercepted_ops` by `1`), and the *second* read fails `Io`.
+- **Actual Behavior:** `maybe_fail` calls `check_fault(..., allow_mutate: false)` (decrementing `after_calls` `1 -> 0`), the underlying read runs, and then `apply_mutate_if_any` calls `check_fault(..., allow_mutate: true)` — matching the **same non-mutate rule** (`after_calls == 0`), consuming `remaining`, and failing the **first** read after already reading bytes. It also double-counts `call_count`/`intercepted_ops` per read.
+- **Proposed Fix:** Restrict `apply_mutate_if_any` to match *only* `.MutateOnRead { .. }` rules (and skip incrementing `call_count`/`intercepted_ops` on the post-read mutate hook).
+- **Verification Status:** Open (Verified by code audit).

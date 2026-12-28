@@ -27,6 +27,12 @@ struct PhysicalGroup {
     member_indices: Vec<u64>
 }
 
+struct Step1State {
+    phys_groups: Vec<PhysicalGroup>
+    total_logical_bytes: u64
+    unique_physical_bytes: u64
+}
+
 struct VerifiedCandidate {
     phys_idx: u64
     size_bytes: u64
@@ -86,35 +92,15 @@ priv fn digest_matches_entry(
         && d.identity.key() == entry.identity.key()
 }
 
-/// Detect hard-linked groups and byte-identical duplicate groups across `entries`.
-/// Pipeline:
-/// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup` only for
-///    regular non-symlink entries sharing an inode with `nlink >= 2`).
-/// 2. Group unique physical files (`size_bytes > 0`) by exact size.
-/// 3. Prefilter size-colliding files via `compute_prefilter_xxh64`.
-/// 4. Validate live `stat_follow_os` before reusing indexed `blake3`, or compute streaming
-///    `Blake3` in parallel with per-file `FileChangedMidScan` recovery.
-/// 5. Group verified files by `(size_bytes, blake3)` and compute `(k - 1) * size_bytes`.
-pub fn find_duplicates(
+priv fn build_physical_groups(
     entries: [modelvault.model.ModelEntry],
-    concurrency: u64,
-) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks, std.sys.Random } {
-    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
-    let hard_linked_groups: Vec<modelvault.model.HardLinkedGroup> = []
-    let duplicate_groups: Vec<modelvault.model.DuplicateGroup> = []
-
+) -> Step1State needs { std.sys.Random } {
     let seen_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
     let phys_map: std.SecureMap<str, u64> = modelvault.model.new_secure_map()
     let phys_groups: Vec<PhysicalGroup> = []
-
     let total_logical_bytes: u64 = 0
     let unique_physical_bytes: u64 = 0
-    let hard_linked_saved_bytes: u64 = 0
-    let skipped_changed_files: u64 = 0
-    let files_prefiltered: u64 = 0
-    let files_hashed: u64 = 0
 
-    // Step 1: Hard-link identity collapse (and avoid double-counting symlink aliases)
     for idx in 0..entries.len() {
         let entry = entries[idx]
         if seen_paths.contains(entry.path) {
@@ -144,6 +130,62 @@ pub fn find_duplicates(
             unique_physical_bytes = unique_physical_bytes.saturating_add(entry.size_bytes)
         }
     }
+
+    Step1State {
+        phys_groups,
+        total_logical_bytes,
+        unique_physical_bytes,
+    }
+}
+
+/// Return entry indices contributing to logical storage bytes, matching `find_duplicates` Step 1:
+/// each unique-path regular entry (including hard links) plus one `rep_idx` per symlink-only
+/// physical group (`reg_paths.is_empty()`).
+pub fn logical_entry_indices(
+    entries: [modelvault.model.ModelEntry],
+) -> Vec<u64> needs { std.sys.Random } {
+    let step1 = build_physical_groups(entries)
+    let indices: Vec<u64> = []
+    for pg in step1.phys_groups {
+        let has_regular = false
+        for mi in pg.member_indices {
+            if !entries[mi].is_symlink {
+                has_regular = true
+                indices.push(mi)
+            }
+        }
+        if !has_regular {
+            indices.push(pg.rep_idx)
+        }
+    }
+    indices.sort()
+    indices
+}
+
+/// Detect hard-linked groups and byte-identical duplicate groups across `entries`.
+/// Pipeline:
+/// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup` only for
+///    regular non-symlink entries sharing an inode with `nlink >= 2`).
+/// 2. Group unique physical files (`size_bytes > 0`) by exact size.
+/// 3. Prefilter size-colliding files via `compute_prefilter_xxh64`.
+/// 4. Validate live `stat_follow_os` before reusing indexed `blake3`, or compute streaming
+///    `Blake3` in parallel with per-file `FileChangedMidScan` recovery.
+/// 5. Group verified files by `(size_bytes, blake3)` and compute `(k - 1) * size_bytes`.
+pub fn find_duplicates(
+    entries: [modelvault.model.ModelEntry],
+    concurrency: u64,
+) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks, std.sys.Random } {
+    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
+    let hard_linked_groups: Vec<modelvault.model.HardLinkedGroup> = []
+    let duplicate_groups: Vec<modelvault.model.DuplicateGroup> = []
+
+    // Step 1: Hard-link identity collapse (and avoid double-counting symlink aliases)
+    let Step1State { phys_groups, total_logical_bytes, unique_physical_bytes } = build_physical_groups(entries)
+
+    let hard_linked_saved_bytes: u64 = 0
+    let skipped_changed_files: u64 = 0
+    let files_prefiltered: u64 = 0
+    let files_hashed: u64 = 0
 
     // Add logical bytes for symlink-only physical groups (no regular backing entry seen)
     // and record true HardLinkedGroups (non-symlink entries sharing an inode with nlink >= 2).

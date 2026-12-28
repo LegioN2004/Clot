@@ -172,7 +172,7 @@ priv fn run_cli_captured(
     args: Vec<str>,
     fixed_space: modelvault.model.DiskSpace,
 ) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space) } {
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed } {
         let code = modelvault.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?
@@ -493,6 +493,129 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             assert c_rebuild == 0
             let rebuild_res = std.json.decode<modelvault.ops.ScanResult>(out_rebuild)?
             assert rebuild_res.models_found == 4
+        }
+    }
+}
+
+test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & disclaimers, storage dev dedup, scan merge & inode dedup" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_cli_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let root_a = std.path.join(root, "root_a")
+        let root_b = std.path.join(root, "root_b")
+        let idx_p = std.path.join(root, "index.json")
+        std.sys.Fs.make_dir_all(root_a)?
+        std.sys.Fs.make_dir_all(root_b)?
+
+        let gguf = make_test_gguf("llama", "qa-model", 4096)
+        let f_a1 = std.path.join(root_a, "m1.gguf")
+        let f_a2 = std.path.join(root_a, "m1_hl.gguf")
+        let f_b = std.path.join(root_b, "m2_copy.gguf")
+        std.sys.Fs.write_atomic(f_a1, gguf.view_of())?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(f_a1), std.path.OsPath.from_str(f_a2))?
+        std.sys.Fs.write_atomic(f_b, gguf.view_of())?
+
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            // QA-010: empty --index, --config, and --path rejected (exit 1)
+            let (c_ei, _, _) = run_cli_captured(["--index", "", "list"], sp)?
+            assert c_ei == 1
+            let (c_ec, _, _) = run_cli_captured(["--config", "", "list"], sp)?
+            assert c_ec == 1
+            let (c_ep, _, _) = run_cli_captured(["scan", "--path", ""], sp)?
+            assert c_ep == 1
+
+            // QA-001 (merge non-overlapping --path) & QA-028 (inode hash dedup)
+            let (c_sa, out_sa, err_sa) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "scan", "--hash", "--sha256", "--path", root_a.clone()],
+                sp,
+            )?
+            assert c_sa == 0
+            let sa = std.json.decode<modelvault.ops.ScanResult>(out_sa)?
+            assert sa.models_found == 2
+            assert err_sa.contains("hashing 1 file(s)")
+
+            let (c_sb, _, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "--quiet", "scan", "--hash", "--sha256", "--path", root_b.clone()],
+                sp,
+            )?
+            assert c_sb == 0
+            let idx_merged = modelvault.index.load_index(idx_p)?
+            assert idx_merged.entries.len() == 3
+
+            // QA-026: storage deduplicates disks[] on same st.dev & QA-024 mode label
+            let (c_st, out_st, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "storage"],
+                sp,
+            )?
+            assert c_st == 0
+            let st_res = std.json.decode<modelvault.ops.StorageResult>(out_st)?
+            assert st_res.disks.len() == 1
+            assert st_res.recoverable_bytes_mode == "logical_upper_bound"
+
+            // QA-016 & QA-018: doctor --path <regular file> is ok & mentions pre-alpha / unaudited
+            let (c_doc, out_doc, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "doctor", "--path", f_a1.clone()],
+                sp,
+            )?
+            assert c_doc == 0
+            let doc_res = std.json.decode<modelvault.ops.DoctorResult>(out_doc)?
+            assert doc_res.status == "ok"
+            assert out_doc.contains("pre-alpha")
+            assert out_doc.contains("unaudited")
+
+            // QA-008: inspect blake3:<UPPERCASE> works, blake3: fails
+            let b3_hex = idx_merged.entries[0].blake3.clone() ?? ""
+            let (c_bad_b3, _, _) = run_cli_captured(["--index", idx_p.clone(), "inspect", "blake3:"], sp)?
+            assert c_bad_b3 == 1
+            let upper_b3 = std.bytes.Bytes.with_capacity(b3_hex.len())
+            for i in 0..b3_hex.len() {
+                let ch = b3_hex.byte(i)
+                let up: u8 = if ch >= 'a' && ch <= 'f' { ch - 32 } else { ch }
+                upper_b3.push_byte(up)
+            }
+            let (c_up_b3, _, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "inspect", "blake3:${upper_b3.into_str_lossy()}"],
+                sp,
+            )?
+            assert c_up_b3 == 0
+
+            // QA-007 & QA-008: corrupt f_b (size + magic + hashes) -> verify blake3:<hex> catches ALL matching entries
+            // and summary counters match failures independently
+            std.sys.Fs.write_atomic(f_b, b"BAD!corrupted-and-resized-payload")?
+            let (c_vb3, out_vb3, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "verify", "blake3:$b3_hex"],
+                sp,
+            )?
+            assert c_vb3 == 1
+            let vb3 = std.json.decode<modelvault.ops.VerifyResult>(out_vb3)?
+            assert vb3.checked == 3
+            assert vb3.modified == 1
+            assert vb3.hash_mismatch == 1
+            assert vb3.gguf_invalid == 1
+
+            // QA-007: reject target + --all and empty target
+            let (c_vboth, _, _) = run_cli_captured(["--index", idx_p.clone(), "verify", f_a1, "--all"], sp)?
+            assert c_vboth == 1
+            let (c_vempty, _, _) = run_cli_captured(["--index", idx_p.clone(), "verify", ""], sp)?
+            assert c_vempty == 1
+
+            // QA-001: corrupt index preserves stale temp file instead of deleting before failing IndexCorrupt
+            let stale_p = std.path.join(root, ".index.json.blood-tmp-4242-1")
+            std.sys.write_text(stale_p, "keep-during-corrupt")?
+            std.sys.write_text(idx_p, "{corrupt")?
+            let (c_sc, _, _) = run_cli_captured(
+                ["--index", idx_p, "scan", "--path", root_a],
+                sp,
+            )?
+            assert c_sc == 1
+            assert std.sys.Fs.exists(stale_p)?
         }
     }
 }

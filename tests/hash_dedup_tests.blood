@@ -163,6 +163,34 @@ test "M1 negative control: identical XXH64 prefilter windows rejected by full BL
     }
 }
 
+priv layer MockNonUtf8ListFs(move target_dir: str): std.sys.Fs needs { std.sys.Fs } {
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        let listing = std.sys.Fs.list_lossless(dir)?
+        if std.path.normalize(dir) == std.path.normalize(target_dir) {
+            let bad_name: Vec<u8> = [0x62u8, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]
+            listing.invalid.push(move bad_name)
+        }
+        listing
+    }
+
+    ..
+}
+
+test "M4 unconditional MemFs non-UTF-8 directory entry emits non_utf8_filename" {
+    provide { std.sys.MemFs } {
+        let dir = "/nonutf8"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("/nonutf8/good.gguf", b"GGUF-valid-utf8")?
+
+        let walk = provide { MockNonUtf8ListFs(move dir) } {
+            modelvault.fs.walk_tree("/nonutf8", modelvault.fs.WalkOptions {})
+        }
+        assert walk.entries.len() == 1
+        assert walk.entries[0].path == "/nonutf8/good.gguf"
+        assert has_diag_code(walk.diagnostics.view_of(), "non_utf8_filename")
+    }
+}
+
 test "M1 broken symlinks, symlink loops (mutual and ancestor), DAG dedup, and non-UTF-8" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("mv_sym_")?
@@ -193,18 +221,36 @@ test "M1 broken symlinks, symlink loops (mutual and ancestor), DAG dedup, and no
         let anc_loop = std.path.join(real_dir, "back_to_root")
         std.sys.Fs.symlink(root, anc_loop)?
 
-        // Non-UTF-8 filename
+        // Non-UTF-8 filename (gracefully skip Host assertion on filesystems like APFS that reject 0xFF)
         let bad_leaf: [u8; 9] = [0x62, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]
         let bad_path = std.path.OsPath.from_str(real_dir).join(bad_leaf)
-        let bad_fd = std.sys.Fs.open_mode_os(bad_path, std.sys.OpenHow.CreateNew, 420u32)?
-        std.sys.Fs.close(move bad_fd)?
+        let host_non_utf8_created = match try std.sys.Fs.open_mode_os(bad_path, std.sys.OpenHow.CreateNew, 420u32) {
+            .Ok(bad_fd) => {
+                std.sys.Fs.close(move bad_fd)?
+                true
+            }
+            .Err(e) => {
+                let is_rejected = match e.kind {
+                    .Invalid => true
+                    .Other { code } => code == std.os.EINVAL || std.os.target() is .MacOs
+                    _ => false
+                }
+                if is_rejected {
+                    false
+                } else {
+                    fail e
+                }
+            }
+        }
 
         let walk = modelvault.fs.walk_tree(root, modelvault.fs.WalkOptions {})
         // real_file visited exactly once (DAG dedup prevented duplicate visit via dag_alias)
         assert walk.entries.len() == 1
         assert has_diag_code(walk.diagnostics.view_of(), "broken_symlink")
         assert has_diag_code(walk.diagnostics.view_of(), "symlink_loop")
-        assert has_diag_code(walk.diagnostics.view_of(), "non_utf8_filename")
+        if host_non_utf8_created {
+            assert has_diag_code(walk.diagnostics.view_of(), "non_utf8_filename")
+        }
 
         // Ensure DAG alias alone without ancestor loop produces zero symlink_loop diagnostics
         let dag_only_root = std.path.join(root, "dag_only")
@@ -607,5 +653,81 @@ test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and
         assert rep.hard_linked_saved_bytes == 0
         assert rep.total_logical_bytes == 31
         assert rep.unique_physical_bytes == 31
+    }
+}
+
+priv fn find_entry_by_path(entries: [modelvault.model.ModelEntry], target: str) -> modelvault.model.ModelEntry {
+    for i in 0..entries.len() {
+        if entries[i].path == target {
+            return entries[i].clone()
+        }
+    }
+    assert false
+    entries[0].clone()
+}
+
+test "M4 logical_entry_indices parity excludes unconsolidated symlink alias and keeps symlink-only and hard links" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_logical_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let scan_dir = std.path.join(root, "scanned")
+        let ext_dir = std.path.join(root, "external")
+        std.sys.Fs.make_dir_all(scan_dir)?
+        std.sys.Fs.make_dir_all(ext_dir)?
+
+        let reg_path = std.path.join(scan_dir, "reg.gguf")
+        let hl_path = std.path.join(scan_dir, "reg_hl.gguf")
+        let alias_path = std.path.join(scan_dir, "sym_alias.gguf")
+        let ext_target = std.path.join(ext_dir, "only_target.gguf")
+        let sym_only_1 = std.path.join(scan_dir, "sym_only_1.gguf")
+        let sym_only_2 = std.path.join(scan_dir, "sym_only_2.gguf")
+
+        std.sys.Fs.write_atomic(reg_path, b"REG-BACKING-20-BYTES")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(reg_path), std.path.OsPath.from_str(hl_path))?
+        std.sys.Fs.symlink(reg_path, alias_path)?
+        std.sys.Fs.write_atomic(ext_target, b"EXT-ONLY-17-BYTES")?
+        std.sys.Fs.symlink(ext_target, sym_only_1)?
+        std.sys.Fs.symlink(ext_target, sym_only_2)?
+
+        let walk = modelvault.fs.walk_tree(scan_dir, modelvault.fs.WalkOptions {})
+        let walked = entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        assert walked.len() == 5
+
+        // Order 1: regular backing file before unconsolidated symlink alias
+        let ord_reg_first: Vec<modelvault.model.ModelEntry> = [
+            find_entry_by_path(walked.view_of(), reg_path),
+            find_entry_by_path(walked.view_of(), hl_path),
+            find_entry_by_path(walked.view_of(), alias_path),
+            find_entry_by_path(walked.view_of(), sym_only_1),
+            find_entry_by_path(walked.view_of(), sym_only_2),
+        ]
+        let idx1 = modelvault.dedup.logical_entry_indices(ord_reg_first.view_of())
+        let rep1 = modelvault.dedup.find_duplicates(ord_reg_first.view_of(), 1)
+        assert idx1 == [0u64, 1u64, 3u64]
+        let sum1: u64 = 0
+        for idx in idx1 {
+            sum1 += ord_reg_first[idx].size_bytes
+        }
+        assert sum1 == rep1.total_logical_bytes
+        assert sum1 == 20 + 20 + 17
+
+        // Order 2: unconsolidated symlink alias before regular backing file
+        let ord_sym_first: Vec<modelvault.model.ModelEntry> = [
+            find_entry_by_path(walked.view_of(), alias_path),
+            find_entry_by_path(walked.view_of(), reg_path),
+            find_entry_by_path(walked.view_of(), hl_path),
+            find_entry_by_path(walked.view_of(), sym_only_1),
+        ]
+        let idx2 = modelvault.dedup.logical_entry_indices(ord_sym_first.view_of())
+        let rep2 = modelvault.dedup.find_duplicates(ord_sym_first.view_of(), 1)
+        assert idx2 == [1u64, 2u64, 3u64]
+        let sum2: u64 = 0
+        for idx in idx2 {
+            sum2 += ord_sym_first[idx].size_bytes
+        }
+        assert sum2 == rep2.total_logical_bytes
+        assert sum2 == 20 + 20 + 17
     }
 }

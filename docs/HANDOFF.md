@@ -10,13 +10,11 @@
 
 - **Repository:** `/workspace/modelvault`
 - **Branch:** `agent/dev` (never `main`)
-- **Verified Code, Test, Benchmark & Docs Baseline Commit:** `a598ccbef5d7397148ea6bad309f35880b2eaaaa` (`a598ccb`)
-  - Remediates `origin/agent/qa` @ `246c801` (`QA-001`–`QA-028` + `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocols) in 19 per-file commits:
-    - `src/`: `7ae5ada` (`model`), `791bf42` (`fs`), `bf8a9ef` (`hash`), `ee3aa1a` (`dedup`), `351e439` (`gguf`), `c477024` (`discover`), `0901f2c` (`index`), `b467bfa` (`ops`), `9a39fe1` (`cli`)
-    - `tests/`: `f5b9ba9` (`hash_dedup_tests`), `476c182` (`gguf_tests`), `66d6365` (`discover_tests`), `39a7308` (`index_crash_tests`), `7caa6d3` (`cli_e2e_tests`), `f50360b` (`bench_tests`)
-    - `docs/`: `405a821` (`ARCHITECTURE.md`), `c7ba255` (`ROADMAP.md`), `0ba5ae8` (`REQUIREMENTS.md`), `a598ccb` (`PROGRESS.md`)
-  - Prior initial baseline: `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, wrapping `e502856`).
-- **Handoff Commit:** This document (`docs/HANDOFF.md`) is committed directly atop `a598ccb` as `HEAD` on `agent/dev`. QA can verify via `git log -n 2 --oneline` and `git show HEAD --stat` that only `docs/HANDOFF.md` follows `a598ccb`.
+- **Verified Code, Test, Benchmark & Docs Baseline Commit:** `c8d96c01ba7b4bcae71509421027b90e8f1214b6` (`c8d96c0`)
+  - Includes follow-up closure of `origin/agent/qa` @ `540e24a` (`QA-029` + 3 minor nits) in 6 per-file commits: `45fc79b` (`src/fs.blood`), `1c15487` (`src/gguf.blood`), `f55c342` (`src/ops.blood`), `0316de8` (`tests/hash_dedup_tests.blood`), `b3b5c11` (`docs/ARCHITECTURE.md`), `c8d96c0` (`docs/PROGRESS.md`).
+  - Prior QA remediation baseline (`QA-001`–`QA-028` + `docs/ARCHITECTURE.md` §7): `52566df` (wrapping `a598ccbef5d7397148ea6bad309f35880b2eaaaa`).
+  - Initial `v0.1.0` baseline: `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, wrapping `e502856`).
+- **Handoff Commit:** This document (`docs/HANDOFF.md`) is committed directly atop `c8d96c0` as `HEAD` on `agent/dev`. QA can verify via `git log -n 2 --oneline` and `git show HEAD --stat` that only `docs/HANDOFF.md` follows `c8d96c0`.
 - **Remote Push Status:** Pushed to `origin/agent/dev` (`https://github.com/legion2004/modelvault.git`).
 
 ---
@@ -114,4 +112,5 @@ blood bench
 - [ ] **Edge-Case & Fault Resilience (`R2`, `R3`):** Verify automated coverage and behavior for empty directories, duplicates + XXH64 negative control, hard-link identity collapse, broken symlinks, mutual & ancestor symlink loops vs valid DAGs, non-UTF-8 entries, `FaultFs` permission errors, `FileChangedMidScan` (`MutateOnRead` + live rewrite), adversarial/truncated/big-endian GGUF inputs, sparse 2 GiB header-only GGUF read, `IndexCorrupt` & stale temp cleanup, `FaultFs`/`SimFsFaults` (`ENOSPC`, `EIO`, `short_write_at`), `sim_fs_cut_sweep`, and `Tape` VM property tests.
 - [ ] **CLI & Machine-Readable Output (`R2`):** Verify all 7 subcommands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`), global flags before/after subcommands, RFC 8259 `--json` on `stdout` only, and exit codes (`0` success, `1` operational/verify/`doctor` error, `2` CLI usage error).
 - [ ] **Baseline Benchmarks & Documentation (`R3`, `R4`):** Cross-check `docs/PROGRESS.md` against `blood bench` and `./scripts/bench.sh` outputs, and review `docs/ARCHITECTURE.md` §7 + `docs/ROADMAP.md` §2 to confirm `share` and `move` remain deferred until after external QA sign-off.
-- [ ] **Re-Verification of `QA-001`–`QA-028` (`origin/agent/qa` @ `246c801`):** Re-run the 13 independent tests (`tests/qa_fs_concurrency_tests.blood`, `tests/qa_gguf_cli_tests.blood`) plus macOS/Linux repros for `QA-023` (`manifests-v2/`), `QA-006` (same-engine & dir symlinks), `QA-024` (`recoverable_bytes_mode: "logical_upper_bound"`), `QA-025` (Qwen3 `key_length`/`value_length`), `QA-001` (locked RMW & stale temp cleanup), `QA-003` (`FaultFs`), `QA-004` (`df -Pk --`), and `docs/ARCHITECTURE.md` §7.
+- [ ] **Re-Verification of `QA-001`–`QA-028` (`origin/agent/qa` @ `246c801`):** Passed on Linux at `52566df` per `origin/agent/qa` @ `540e24a` (27/28 verified fixed, `QA-024` mitigated via `logical_upper_bound`, 6/6 `ARCHITECTURE.md` §7 protocols resolved). Remaining external check: smoke-test `agent/dev` `HEAD` against real Ollama `0.40.17` on macOS Sequoia (`QA-023`).
+- [ ] **Follow-Up Closure (`QA-029` & 3 Nits):** Re-check `check_mutate_fault` (`src/fs.blood`), post-entry `MAX_TENSOR_TABLE_BYTES` (`src/gguf.blood`), pre-load `blake3:` syntax validation (`src/ops.blood`), and `docs/ARCHITECTURE.md` Ollama row.

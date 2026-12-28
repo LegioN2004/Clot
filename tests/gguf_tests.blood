@@ -515,3 +515,103 @@ test "M2 property test: Tape random GGUF byte mutations never trap (VM)" (seed: 
     }
     assert valid_outcome
 }
+
+test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and estimator guards" {
+    // 1. QA-013: huge general.alignment (1 << 63) must be rejected
+    let align_buf = std.bytes.Bytes.with_capacity(128)
+    align_buf.push_str("GGUF")
+    align_buf.push_u32_le(3)
+    align_buf.push_u64_le(0)
+    align_buf.push_u64_le(1)
+    push_gguf_str(mut align_buf, 3, "general.alignment")
+    align_buf.push_u32_le(10) // UINT64
+    align_buf.push_u64_le(1u64 << 63)
+    let align_res = try modelvault.gguf.parse_gguf_bytes(align_buf.view_of(), "huge_align.gguf", false)
+    assert align_res.is_err()
+
+    // 2. QA-013: overlapping tensor offsets (4 x 64 B all at offset 0) must be rejected
+    let ov_buf = std.bytes.Bytes.with_capacity(256)
+    ov_buf.push_str("GGUF")
+    ov_buf.push_u32_le(3)
+    ov_buf.push_u64_le(4)
+    ov_buf.push_u64_le(0)
+    for i in 0..4u64 {
+        push_gguf_str(mut ov_buf, 3, "t_$i")
+        ov_buf.push_u32_le(1)
+        ov_buf.push_u64_le(16)
+        ov_buf.push_u32_le(0) // F32 (64 B)
+        ov_buf.push_u64_le(0) // overlapping offset 0!
+    }
+    while (ov_buf.len() % 32) != 0 { ov_buf.push_byte(0) }
+    for _p in 0..64 { ov_buf.push_byte(1) }
+    let ov_res = try modelvault.gguf.parse_gguf_bytes(ov_buf.view_of(), "overlap.gguf", false)
+    assert ov_res.is_err()
+
+    // 3. QA-025: Qwen3 explicit key_length=128 & value_length=128 -> exact 4,697,620,480 B KV cache
+    let q3 = std.bytes.Bytes.with_capacity(512)
+    q3.push_str("GGUF")
+    q3.push_u32_le(3)
+    q3.push_u64_le(0)
+    q3.push_u64_le(8)
+    push_gguf_str(mut q3, 3, "general.architecture")
+    q3.push_u32_le(8)
+    push_gguf_str(mut q3, 3, "qwen3")
+    let q3_keys: [str; 7] = [
+        "qwen3.block_count",
+        "qwen3.context_length",
+        "qwen3.embedding_length",
+        "qwen3.attention.head_count",
+        "qwen3.attention.head_count_kv",
+        "qwen3.attention.key_length",
+        "qwen3.attention.value_length",
+    ]
+    let q3_vals: [u32; 7] = [28, 40960, 1024, 16, 8, 128, 128]
+    for i in 0..7 {
+        push_gguf_str(mut q3, 3, q3_keys[i])
+        q3.push_u32_le(4)
+        q3.push_u32_le(q3_vals[i])
+    }
+    let q3_parsed = modelvault.gguf.parse_gguf_bytes(q3.view_of(), "qwen3.gguf", false)?
+    assert q3_parsed.summary.key_length == .Some(128)
+    assert q3_parsed.summary.value_length == .Some(128)
+    let q3_est = modelvault.gguf.estimate_memory(q3_parsed.summary, modelvault.gguf.default_assumptions(q3_parsed.summary))
+    assert q3_est.kv_cache_exact
+    assert q3_est.kv_cache_bytes == 4_697_620_480
+
+    // 4. QA-014: zero head_count_kv falls back to heuristic (not exact=true with 0 bytes)
+    let zero_kv_summary = modelvault.model.GgufSummary {
+        version: 3,
+        tensor_count: 1,
+        kv_count: 4,
+        architecture: "llama",
+        block_count: .Some(32),
+        embedding_length: .Some(4096),
+        head_count: .Some(32),
+        head_count_kv: .Some(0),
+        data_offset: 64,
+        total_tensor_bytes: 1_048_576,
+    }
+    let zero_est = modelvault.gguf.estimate_memory(zero_kv_summary, modelvault.model.MemoryAssumptions {})
+    assert !zero_est.kv_cache_exact
+    assert zero_est.kv_cache_bytes > 0
+
+    // 5. QA-015: >32 pre-architecture suffix keys do not drop llama.context_length
+    let pre = std.bytes.Bytes.with_capacity(2048)
+    pre.push_str("GGUF")
+    pre.push_u32_le(3)
+    pre.push_u64_le(0)
+    pre.push_u64_le(38)
+    for i in 0..36u64 {
+        push_gguf_str(mut pre, 3, "clip${i}.context_length")
+        pre.push_u32_le(4)
+        pre.push_u32_le(512)
+    }
+    push_gguf_str(mut pre, 3, "llama.context_length")
+    pre.push_u32_le(4)
+    pre.push_u32_le(8192)
+    push_gguf_str(mut pre, 3, "general.architecture")
+    pre.push_u32_le(8)
+    push_gguf_str(mut pre, 3, "llama")
+    let pre_parsed = modelvault.gguf.parse_gguf_bytes(pre.view_of(), "pre_arch.gguf", false)?
+    assert pre_parsed.summary.context_length == .Some(8192)
+}

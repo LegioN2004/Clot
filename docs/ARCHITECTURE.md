@@ -118,7 +118,7 @@ Blood `v0.0.25` does not guarantee tail-call elimination, so `walk_tree` replace
 
 | Adapter | Root Resolution | Discovery & Metadata Extraction |
 |---|---|---|
-| **Ollama** | `config.ollama_dir` -> `OLLAMA_MODELS` -> `$HOME/.ollama/models` | Walks `manifests/**`, parses JSON via `std.json.Cursor` for layer `mediaType == "application/vnd.ollama.image.model"`, resolves `blobs/sha256-<hex>`, sets `expected_sha256`, probes GGUF magic (`probe_gguf_magic`), and emits `Info` diagnostics for unreferenced `blobs/sha256-*`. |
+| **Ollama** | `config.ollama_dir` -> `OLLAMA_MODELS` -> `$HOME/.ollama/models` | Walks `manifests/**` and `manifests-v2/**` (Ollama `0.40.17+`), parses JSON via `std.json.Cursor` for layer `mediaType == "application/vnd.ollama.image.model"`, resolves `blobs/sha256-<hex>`, sets `expected_sha256`, probes GGUF magic (`probe_gguf_magic`), and emits `Info` diagnostics for unreferenced `blobs/sha256-*`. |
 | **LM Studio** | `config.lmstudio_dir` -> `LMSTUDIO_MODELS_DIR` -> `$HOME/.lmstudio/models` (or `.cache/lm-studio/models`) | Walks `.gguf`, `.safetensors`, `.bin`/`.pt`/`.pth`, `.mlx`, extracting `<publisher>/<repo>` as `model_name`. |
 | **Hugging Face** | `config.hf_cache_dir` -> `HF_HOME/hub` -> `HUGGINGFACE_HUB_CACHE` -> `$HOME/.cache/huggingface/hub` | Walks `models--<org>--<repo>/snapshots/<rev>/**`, resolves relative snapshot symlinks (`../../blobs/<hash>`), extracts `expected_sha256` when the blob leaf is 64-hex. |
 | **llama.cpp** | `config.llamacpp_dir` -> `LLAMA_CACHE` -> `$HOME/.cache/llama.cpp` | Walks `.gguf` files, recognizing split shards (`*-NNNNN-of-MMMMM.gguf`) and multimodal projectors (`mmproj-*.gguf`). |

@@ -619,3 +619,332 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
         }
     }
 }
+
+priv fn write_symlink_test_cfg(root_p: str, cfg_p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cfg = modelvault.model.VaultConfig {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        hf_cache_dir: .Some(std.path.join(root_p, "hf_cache")),
+        llamacpp_dir: .Some(std.path.join(root_p, "llamacpp")),
+        custom_dirs: [std.path.join(root_p, "custom")],
+    }
+    std.sys.write_text(cfg_p, std.json.encode_pretty(cfg))?
+}
+
+test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF sha256, and OBS-2" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 200_000_000_000,
+        free_bytes: 100_000_000_000,
+        available_bytes: 80_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_m4_sym_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let base = tmp.path()
+
+            std.sys.Env.Test.set("HOME", base)
+            std.sys.Env.Test.set("XDG_STATE_HOME", std.path.join(base, "xdg_state"))
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", std.path.join(base, "xdg_cfg"))
+
+            let real_root = std.path.join(base, "real_root")
+            let sym_root = std.path.join(base, "sym_root")
+            std.sys.Fs.make_dir_all(real_root)?
+            std.sys.Fs.symlink(real_root, sym_root)?
+
+            // 1. Two HF models (valid blobs under repo/blobs)
+            let hf_gguf_a = make_test_gguf("llama", "hf-model-a", 2048)
+            let hf_sha_a = sha256_hex_of(hf_gguf_a.view_of())
+            let hf_gguf_b = make_test_gguf("qwen2", "hf-model-b", 4096)
+            let hf_sha_b = sha256_hex_of(hf_gguf_b.view_of())
+
+            let hf_real = std.path.join(real_root, "hf_cache")
+            std.sys.Fs.make_dir_all(std.path.join(hf_real, "models--org--a/blobs"))?
+            std.sys.Fs.make_dir_all(std.path.join(hf_real, "models--org--a/snapshots/main"))?
+            std.sys.Fs.make_dir_all(std.path.join(hf_real, "models--org--b/blobs"))?
+            std.sys.Fs.make_dir_all(std.path.join(hf_real, "models--org--b/snapshots/v1"))?
+            std.sys.Fs.write_atomic(std.path.join(hf_real, "models--org--a/blobs/$hf_sha_a"), hf_gguf_a.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(hf_real, "models--org--b/blobs/$hf_sha_b"), hf_gguf_b.view_of())?
+            std.sys.Fs.symlink("../../blobs/$hf_sha_a", std.path.join(hf_real, "models--org--a/snapshots/main/a.gguf"))?
+            std.sys.Fs.symlink("../../blobs/$hf_sha_b", std.path.join(hf_real, "models--org--b/snapshots/v1/b.gguf"))?
+
+            // 2. Custom + LlamaCpp:
+            //    - regular-first same-engine symlink (anchor_q4 + symlink_q4)
+            //    - symlink-first cross-engine (linked_q8_from_custom -> SmolLM2-135M-Instruct-Q8_0)
+            //    - hard-linked regular siblings (hl_1 + hl_2)
+            let custom_real = std.path.join(real_root, "custom")
+            let quants_real = std.path.join(custom_real, "quants")
+            let llama_real = std.path.join(real_root, "llamacpp")
+            std.sys.Fs.make_dir_all(quants_real)?
+            std.sys.Fs.make_dir_all(llama_real)?
+
+            let anchor_bytes = make_test_gguf("llama", "anchor", 1024)
+            std.sys.Fs.write_atomic(std.path.join(custom_real, "anchor_q4.gguf"), anchor_bytes.view_of())?
+            std.sys.Fs.symlink("anchor_q4.gguf", std.path.join(custom_real, "symlink_q4.gguf"))?
+
+            let smol_bytes = make_test_gguf("qwen2", "smol-q8", 2048)
+            std.sys.Fs.write_atomic(std.path.join(quants_real, "SmolLM2-135M-Instruct-Q8_0.gguf"), smol_bytes.view_of())?
+            std.sys.Fs.symlink(
+                "../custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf",
+                std.path.join(llama_real, "linked_q8_from_custom.gguf"),
+            )?
+
+            let hl_bytes = make_test_gguf("phi3", "hardlinked-phi", 2048)
+            let hl_1 = std.path.join(custom_real, "hl_1.gguf")
+            let hl_2 = std.path.join(custom_real, "hl_2.gguf")
+            std.sys.Fs.write_atomic(hl_1, hl_bytes.view_of())?
+            std.sys.Fs.link_os(std.path.OsPath.from_str(hl_1), std.path.OsPath.from_str(hl_2))?
+
+            let sym_cfg_path = std.path.join(base, "sym_config.json")
+            let sym_idx_path = std.path.join(base, "sym_index.json")
+            let real_cfg_path = std.path.join(base, "real_config.json")
+            let real_idx_path = std.path.join(base, "real_index.json")
+            write_symlink_test_cfg(sym_root, sym_cfg_path)?
+            write_symlink_test_cfg(real_root, real_cfg_path)?
+
+            // Scan both symlinked root and resolved real_root
+            let (c_sym_scan, out_sym_scan, err_sym_scan) = run_cli_captured(
+                ["--config", sym_cfg_path.clone(), "--index", sym_idx_path.clone(), "--json", "scan", "--hash"],
+                sp,
+            )?
+            assert c_sym_scan == 0
+            assert err_sym_scan.contains("unique physical inodes")
+            let sym_scan = std.json.decode<modelvault.ops.ScanResult>(out_sym_scan)?
+            assert sym_scan.models_found == 6
+            assert sym_scan.hashed_count == 6
+            assert sym_scan.unique_inodes_hashed == 5
+            assert sym_scan.unique_inodes_hashed > 0
+            assert sym_scan.unique_inodes_hashed < sym_scan.hashed_count
+
+            // Human scan output clarifies logical vs unique on disk
+            let (c_sym_h, out_sym_h, _) = run_cli_captured(
+                ["--config", sym_cfg_path.clone(), "--index", sym_idx_path.clone(), "--quiet", "scan", "--no-index", "--hash"],
+                sp,
+            )?
+            assert c_sym_h == 0
+            assert out_sym_h.contains("Hashed: 6 (5 unique on disk)")
+
+            let (c_real_scan, out_real_scan, _) = run_cli_captured(
+                ["--config", real_cfg_path, "--index", real_idx_path.clone(), "--json", "--quiet", "scan", "--hash"],
+                sp,
+            )?
+            assert c_real_scan == 0
+            let real_scan = std.json.decode<modelvault.ops.ScanResult>(out_real_scan)?
+            assert real_scan.models_found == sym_scan.models_found
+            assert real_scan.total_bytes == sym_scan.total_bytes
+
+            // list --json parity
+            let (c_sym_list, out_sym_list, _) = run_cli_captured(
+                ["--index", sym_idx_path.clone(), "--json", "list"],
+                sp,
+            )?
+            assert c_sym_list == 0
+            let sym_list = std.json.decode<modelvault.ops.ListResult>(out_sym_list)?
+
+            let (c_real_list, out_real_list, _) = run_cli_captured(
+                ["--index", real_idx_path.clone(), "--json", "list"],
+                sp,
+            )?
+            assert c_real_list == 0
+            let real_list = std.json.decode<modelvault.ops.ListResult>(out_real_list)?
+            assert sym_list.count == 6
+            assert sym_list.count == real_list.count
+            assert sym_list.total_bytes == real_list.total_bytes
+
+            let hf_sha_ok_count: u64 = 0
+            let saw_smol = false
+            for i in 0..sym_list.entries.len() {
+                let e_v = sym_list.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.engine == modelvault.model.EngineKind.HuggingFace {
+                    assert item.expected_sha256.is_some()
+                    hf_sha_ok_count += 1
+                } else if item.path.ends_with("/SmolLM2-135M-Instruct-Q8_0.gguf") {
+                    assert !item.is_symlink
+                    assert item.engine == modelvault.model.EngineKind.Custom
+                    assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+                    assert item.model_name == "SmolLM2-135M-Instruct-Q8_0"
+                    saw_smol = true
+                }
+            }
+            assert hf_sha_ok_count == 2
+            assert saw_smol
+
+            // duplicates --json
+            let (c_sym_dup, out_sym_dup, _) = run_cli_captured(
+                ["--index", sym_idx_path.clone(), "--json", "duplicates"],
+                sp,
+            )?
+            assert c_sym_dup == 0
+            let sym_dup = std.json.decode<modelvault.ops.DuplicatesResult>(out_sym_dup)?
+            assert sym_dup.hard_linked_groups.len() == 1
+            assert sym_dup.duplicate_groups.is_empty()
+
+            // storage --json parity + by_format / by_engine alignment
+            let (c_sym_stor, out_sym_stor, _) = run_cli_captured(
+                ["--index", sym_idx_path, "--json", "storage"],
+                sp,
+            )?
+            assert c_sym_stor == 0
+            let sym_stor = std.json.decode<modelvault.ops.StorageResult>(out_sym_stor)?
+
+            let (c_real_stor, out_real_stor, _) = run_cli_captured(
+                ["--index", real_idx_path, "--json", "storage"],
+                sp,
+            )?
+            assert c_real_stor == 0
+            let real_stor = std.json.decode<modelvault.ops.StorageResult>(out_real_stor)?
+
+            assert sym_stor.logical_bytes == real_stor.logical_bytes
+            assert sym_stor.unique_physical_bytes == real_stor.unique_physical_bytes
+            assert sym_stor.by_format.len() == 1
+            assert sym_stor.logical_bytes == sym_stor.by_format[0].logical_bytes
+
+            let engine_sum: u64 = 0
+            for i in 0..sym_stor.by_engine.len() {
+                engine_sum += sym_stor.by_engine[i].logical_bytes
+            }
+            assert engine_sum == sym_stor.logical_bytes
+        }
+    }
+}
+
+test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from unparsed GGUF" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_m4_mal_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let models_dir = std.path.join(root, "models")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(models_dir)?
+
+            let good_bytes = make_test_gguf("llama", "good-llama", 4096)
+            std.sys.Fs.write_atomic(std.path.join(models_dir, "good.gguf"), good_bytes.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(models_dir, "bad.gguf"), b"NOT-A-GGUF-HEADER-BAD-PAYLOAD")?
+
+            let (c_scan, out_scan, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c_scan == 0
+            let scan_res = std.json.decode<modelvault.ops.ScanResult>(out_scan)?
+            assert scan_res.models_found == 2
+
+            let (c_list_j, out_list_j, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "list"],
+                sp,
+            )?
+            assert c_list_j == 0
+            let list_j = std.json.decode<modelvault.ops.ListResult>(out_list_j)?
+            assert list_j.count == 2
+            for i in 0..list_j.entries.len() {
+                let e_v = list_j.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.path.ends_with("/bad.gguf") {
+                    assert item.gguf_invalid
+                    assert item.gguf.is_none()
+                } else {
+                    assert !item.gguf_invalid
+                    assert item.gguf.is_some()
+                }
+            }
+
+            let (c_list_h, out_list_h, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "list"],
+                sp,
+            )?
+            assert c_list_h == 0
+            assert out_list_h.contains("gguf [malformed]")
+            assert out_list_h.contains("bad.gguf")
+
+            // Non-malformed legacy index entry with gguf: .None and no malformed_gguf diagnostic
+            // must keep gguf_invalid: false and NOT print [malformed], while legacy entry with
+            // malformed_gguf diagnostic gets retroactively marked.
+            let legacy_idx_path = std.path.join(root, "legacy_index.json")
+            let unparsed_path = std.path.join(models_dir, "unparsed_legacy.gguf")
+            let legacy_bad_path = std.path.join(models_dir, "legacy_bad.gguf")
+            let id_zero = modelvault.model.FileIdentity { dev: 1, inode_low: 100, inode_high: 0, nlink: 1 }
+            let id_bad = modelvault.model.FileIdentity { dev: 1, inode_low: 101, inode_high: 0, nlink: 1 }
+            let legacy_idx = modelvault.model.VaultIndex {
+                schema_version: 1,
+                entries: [
+                    modelvault.model.ModelEntry {
+                        id: unparsed_path.clone(),
+                        path: unparsed_path,
+                        size_bytes: 64,
+                        identity: id_zero,
+                        engine: modelvault.model.EngineKind.Custom,
+                        format: modelvault.model.ModelFormat.Gguf,
+                        model_name: "unparsed_legacy",
+                    },
+                    modelvault.model.ModelEntry {
+                        id: legacy_bad_path.clone(),
+                        path: legacy_bad_path.clone(),
+                        size_bytes: 29,
+                        identity: id_bad,
+                        engine: modelvault.model.EngineKind.Custom,
+                        format: modelvault.model.ModelFormat.Gguf,
+                        model_name: "legacy_bad",
+                    },
+                ],
+                diagnostics: [
+                    modelvault.model.ScanDiagnostic {
+                        severity: modelvault.model.DiagnosticSeverity.Warning,
+                        code: "malformed_gguf",
+                        path: legacy_bad_path,
+                        message: "bad magic",
+                    },
+                ],
+            }
+            modelvault.index.save_index(legacy_idx_path, legacy_idx, false) catch {
+                e => fail modelvault.model.ModelVaultError.InvalidConfig { message: e.message() }
+            }
+
+            let (c_leg_j, out_leg_j, _) = run_cli_captured(
+                ["--index", legacy_idx_path.clone(), "--json", "list"],
+                sp,
+            )?
+            assert c_leg_j == 0
+            let leg_j = std.json.decode<modelvault.ops.ListResult>(out_leg_j)?
+            assert leg_j.count == 2
+            for i in 0..leg_j.entries.len() {
+                let e_v = leg_j.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.model_name == "unparsed_legacy" {
+                    assert !item.gguf_invalid
+                } else if item.model_name == "legacy_bad" {
+                    assert item.gguf_invalid
+                }
+            }
+
+            let (c_leg_h, out_leg_h, _) = run_cli_captured(
+                ["--index", legacy_idx_path, "list"],
+                sp,
+            )?
+            assert c_leg_h == 0
+            let leg_lines = out_leg_h.lines()
+            let saw_unparsed_line = false
+            let saw_legacy_bad_line = false
+            for i in 0..leg_lines.len() {
+                let ln = leg_lines[i]
+                if ln.contains("unparsed_legacy") {
+                    assert !ln.contains("[malformed]")
+                    saw_unparsed_line = true
+                } else if ln.contains("legacy_bad") {
+                    assert ln.contains("[malformed]")
+                    saw_legacy_bad_line = true
+                }
+            }
+            assert saw_unparsed_line
+            assert saw_legacy_bad_line
+        }
+    }
+}

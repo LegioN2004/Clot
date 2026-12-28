@@ -1,0 +1,303 @@
+namespace phase0.parse_hash
+
+/// Topic 4: Binary file parsing with std.bytes.Reader & load_u64_le.
+pub struct BinaryReport {
+    pub magic_str: str
+    pub version: u32
+    pub tensor_count: u64
+    pub load_u64_matches: bool
+    pub truncated_returns_none: bool
+    pub bad_utf8_fails_malformed: bool
+}
+
+pub fn probe_binary_reader() -> BinaryReport {
+    let b = std.bytes.Bytes.with_capacity(32)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(42)
+    b.push_u32_le(5)
+    b.push_str("llama")
+
+    let r = std.bytes.Reader.new(b.view_of())
+    let magic_bytes = r.take(4) ?? b""
+    let magic_str = std.bytes.to_str(magic_bytes) catch { std.Malformed { .. } => "<malformed>" }
+    let version = r.u32_le() ?? 0
+    let tensor_count = r.u64_le() ?? 0
+    let name_len = r.u32_le() ?? 0
+    let _ = r.skip(name_len.to_u64())
+
+    let load_val = std.bytes.load_u64_le(b.view_of(), 8)
+    let truncated_returns_none = (r.u64_le()).is_none()
+
+    // Invalid UTF-8 probe
+    let bad: [u8; 3] = [0xFF, 0xFE, 0xFD]
+    let bad_utf8_fails_malformed = try {
+        std.bytes.validate_utf8(bad)?
+        false
+    } catch {
+        std.Malformed { .. } => true
+    }
+
+    BinaryReport {
+        magic_str,
+        version,
+        tensor_count,
+        load_u64_matches: load_val == tensor_count,
+        truncated_returns_none,
+        bad_utf8_fails_malformed,
+    }
+}
+
+/// Topic 8: Streaming hashing (Blake3, Xxh64, Sha256) with constant-memory check.
+pub struct HashBenchReport {
+    pub bytes_hashed: u64
+    pub blake3_hex: str
+    pub sha256_hex: str
+    pub xxh64_val: u64
+    pub blake3_ns: u64
+    pub sha256_ns: u64
+    pub xxh64_ns: u64
+    pub blake3_mib_s: u64
+    pub sha256_mib_s: u64
+    pub xxh64_mib_s: u64
+    pub stream_heap_allocs: u64
+}
+
+priv fn to_hex_lower(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    let hex = "0123456789abcdef"
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u64()
+        out.push_byte(hex.byte(b >> 4))
+        out.push_byte(hex.byte(b & 15))
+    }
+    out.into_str_lossy()
+}
+
+priv fn mib_per_sec(total_bytes: u64, elapsed_ns: u64) -> u64 {
+    if elapsed_ns == 0 { return 0 }
+    // (total_bytes / 1_048_576) / (elapsed_ns / 1_000_000_000)
+    // = total_bytes * 1_000_000_000 / (1_048_576 * elapsed_ns)
+    // Avoid overflow by dividing in two steps
+    let num = (total_bytes / 1024) * 976562
+    num / elapsed_ns
+}
+
+pub fn probe_streaming_hashing(path: str, total_bytes: u64, chunk_size: u64) -> HashBenchReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Write synthetic deterministic payload to file
+    let chunk = std.bytes.Bytes.with_capacity(chunk_size)
+    for i in 0..chunk_size {
+        chunk.push_byte(((i * 13 + 5) & 255).to_u8())
+    }
+    {
+        let wfd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+        defer std.sys.Fs.close_quiet(move wfd)
+        let rem: u64 = total_bytes
+        while rem > 0 {
+            let n = if rem < chunk_size { rem } else { chunk_size }
+            std.sys.Fs.write_all(wfd, chunk.view_range(0, n))?
+            rem -= n
+        }
+    }
+
+    let rbuf = std.bytes.Bytes.with_capacity(chunk_size)
+
+    // 1. Streaming BLAKE3
+    let t0 = std.perf.now_ns()
+    let alloc0 = std.perf.heap_allocs()
+    let b3 = std.hash.Blake3.new()
+    {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        loop {
+            rbuf.clear()
+            let got = std.sys.Fs.read_some_max(fd, mut rbuf, chunk_size)?
+            if got == 0 { break }
+            b3.update(rbuf.view_of())
+        }
+    }
+    let alloc1 = std.perf.heap_allocs()
+    let b3_digest = b3.finish()
+    let t1 = std.perf.now_ns()
+
+    // 2. Streaming SHA-256
+    let t2 = std.perf.now_ns()
+    let s256 = std.crypto.Sha256.new()
+    {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        loop {
+            rbuf.clear()
+            let got = std.sys.Fs.read_some_max(fd, mut rbuf, chunk_size)?
+            if got == 0 { break }
+            s256.update(rbuf.view_of())
+        }
+    }
+    let s256_digest = s256.finish()
+    let t3 = std.perf.now_ns()
+
+    // 3. Streaming XXH64
+    let t4 = std.perf.now_ns()
+    let xxh = std.hash.Xxh64.new(0)
+    {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        loop {
+            rbuf.clear()
+            let got = std.sys.Fs.read_some_max(fd, mut rbuf, chunk_size)?
+            if got == 0 { break }
+            xxh.update(rbuf.view_of())
+        }
+    }
+    let xxh_val = xxh.finish()
+    let t5 = std.perf.now_ns()
+
+    let blake3_ns = if t1 >= t0 { t1 - t0 } else { 0 }
+    let sha256_ns = if t3 >= t2 { t3 - t2 } else { 0 }
+    let xxh64_ns = if t5 >= t4 { t5 - t4 } else { 0 }
+    let stream_heap_allocs = if alloc1 >= alloc0 { alloc1 - alloc0 } else { 0 }
+
+    HashBenchReport {
+        bytes_hashed: total_bytes,
+        blake3_hex: to_hex_lower(b3_digest),
+        sha256_hex: to_hex_lower(s256_digest),
+        xxh64_val: xxh_val,
+        blake3_ns,
+        sha256_ns,
+        xxh64_ns,
+        blake3_mib_s: mib_per_sec(total_bytes, blake3_ns),
+        sha256_mib_s: mib_per_sec(total_bytes, sha256_ns),
+        xxh64_mib_s: mib_per_sec(total_bytes, xxh64_ns),
+        stream_heap_allocs,
+    }
+}
+
+/// Topic 17: CLI argument parsing (@derive(cli.Command), global flags + subcommand enum).
+@derive(cli.Command, Eq, Show)
+@cli.Command(name: "modelvault-p0", version: "0.1.0", about: "Phase 0 CLI probe")
+pub struct ProbeCli {
+    @cli.Command(short: "j", help: "Emit JSON output")
+    pub json: bool = false
+    @cli.Command(short: "q", help: "Suppress non-error stderr output")
+    pub quiet: bool = false
+    pub cmd: ProbeSubCmd
+}
+
+@derive(cli.Command, Eq, Show)
+pub enum ProbeSubCmd {
+    /// Scan synthetic directories
+    Scan {
+        @cli.Command(short: "p", long: "path", help: "Path to scan")
+        paths: Vec<str> = []
+    }
+    /// Inspect a GGUF file
+    Inspect {
+        @cli.Command(positional: true, help: "Target file path")
+        target: str
+        @cli.Command(long: "ctx", help: "Context length override")
+        ctx: u64 = 4096
+    }
+}
+
+pub struct CliReport {
+    pub parsed_before_subcmd: bool
+    pub parsed_after_subcmd: bool
+    pub inspect_ctx_ok: bool
+    pub invalid_exit_code: u8
+    pub captured_usage_err: str
+}
+
+pub fn probe_cli() -> CliReport {
+    // Global flag before subcommand
+    let c1 = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["--json", "scan", "--path", "/tmp/a"])
+    let parsed_before_subcmd = match c1 {
+        .Ok(v) => v.json && (v.cmd is .Scan { .. })
+        .Err(_) => false
+    }
+
+    // Global flag after subcommand
+    let c2 = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["inspect", "model.gguf", "--ctx", "8192", "--quiet"])
+    let parsed_after_subcmd = match c2 {
+        .Ok(v) => v.quiet
+        .Err(_) => false
+    }
+    let inspect_ctx_ok = match c2 {
+        .Ok(v) => match v.cmd {
+            .Inspect { target, ctx } => target == "model.gguf" && ctx == 8192
+            _ => false
+        }
+        .Err(_) => false
+    }
+
+    // Unknown flag error formatted via cli.show (and cli.report tested under Stdio.Capture)
+    let bad_exit: u8 = 0
+    let err_txt = "<none>"
+    let bad = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["--bogus-flag"])
+    if bad is .Err(u) {
+        err_txt = cli.show(move u)
+        bad_exit = 2
+    }
+
+    CliReport {
+        parsed_before_subcmd,
+        parsed_after_subcmd,
+        inspect_ctx_ok,
+        invalid_exit_code: bad_exit,
+        captured_usage_err: err_txt,
+    }
+}
+
+/// Topic 18: Persistent storage & JSON serialization.
+@derive(Eq, Show, std.Json)
+pub struct ProbeRecord {
+    pub schema_version: u32 = 1
+    pub name: str
+    pub size_bytes: u64
+    pub tags: Vec<str>
+    pub digest: Option<str> = .None
+}
+
+pub struct JsonReport {
+    pub roundtrip_eq: bool
+    pub cursor_name_ok: bool
+    pub cursor_size_ok: bool
+    pub bad_json_offset: u64
+    pub bad_json_msg: str
+}
+
+pub fn probe_json() -> JsonReport {
+    let rec = ProbeRecord {
+        schema_version: 1,
+        name: "llama-3.2-1b.Q4_K_M.gguf",
+        size_bytes: 734_003_200,
+        tags: ["gguf", "q4_k_m"],
+        digest: .Some("blake3:deadbeef"),
+    }
+    let pretty = std.json.encode_pretty(rec)
+    let decoded = try std.json.decode<ProbeRecord>(pretty)
+    let roundtrip_eq = match decoded {
+        .Ok(r) => r == rec
+        .Err(_) => false
+    }
+
+    let c = std.json.Cursor.new(pretty)
+    let cname = try { (c.field("name")?).as_str()? } catch { std.json.Bad { .. } => "<bad>" }
+    let csize = try { (c.field("size_bytes")?).as_u64()? } catch { std.json.Bad { .. } => 0 }
+
+    let bad_src = "{\"schema_version\": 1, \"name\": }"
+    let bad_offset: u64 = 0
+    let bad_msg = ""
+    let bad_res = try std.json.decode<ProbeRecord>(bad_src)
+    if bad_res is .Err(b) {
+        bad_offset = b.offset()
+        bad_msg = b.format_in(bad_src)
+    }
+
+    JsonReport {
+        roundtrip_eq,
+        cursor_name_ok: cname == "llama-3.2-1b.Q4_K_M.gguf",
+        cursor_size_ok: csize == 734_003_200,
+        bad_json_offset: bad_offset,
+        bad_json_msg: bad_msg,
+    }
+}

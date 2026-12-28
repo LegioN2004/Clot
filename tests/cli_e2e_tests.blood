@@ -1,0 +1,498 @@
+namespace modelvault.tests
+
+priv fn make_test_gguf(arch: str, name: str, ctx_len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(512)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(1) // tensor_count
+    b.push_u64_le(6) // kv_count
+
+    // 1. general.architecture (STRING = 8)
+    b.push_u64_le(20)
+    b.push_str("general.architecture")
+    b.push_u32_le(8)
+    b.push_u64_le(arch.len())
+    b.push_str(arch)
+
+    // 2. general.name (STRING = 8)
+    b.push_u64_le(12)
+    b.push_str("general.name")
+    b.push_u32_le(8)
+    b.push_u64_le(name.len())
+    b.push_str(name)
+
+    // 3. <arch>.context_length (UINT32 = 4)
+    let k_ctx = "${arch}.context_length"
+    b.push_u64_le(k_ctx.len())
+    b.push_str(k_ctx)
+    b.push_u32_le(4)
+    b.push_u32_le(ctx_len.to_u32())
+
+    // 4. <arch>.embedding_length (UINT32 = 4)
+    let k_emb = "${arch}.embedding_length"
+    b.push_u64_le(k_emb.len())
+    b.push_str(k_emb)
+    b.push_u32_le(4)
+    b.push_u32_le(128)
+
+    // 5. <arch>.block_count (UINT32 = 4)
+    let k_blk = "${arch}.block_count"
+    b.push_u64_le(k_blk.len())
+    b.push_str(k_blk)
+    b.push_u32_le(4)
+    b.push_u32_le(4)
+
+    // 6. <arch>.attention.head_count (UINT32 = 4)
+    let k_hd = "${arch}.attention.head_count"
+    b.push_u64_le(k_hd.len())
+    b.push_str(k_hd)
+    b.push_u32_le(4)
+    b.push_u32_le(4)
+
+    // Tensor: blk.0.attn_q.weight [64] Q4_0 at offset 0
+    let tname = "blk.0.attn_q.weight"
+    b.push_u64_le(tname.len())
+    b.push_str(tname)
+    b.push_u32_le(1)
+    b.push_u64_le(64)
+    b.push_u32_le(2) // Q4_0
+    b.push_u64_le(0)
+
+    while (b.len() % 32) != 0 {
+        b.push_byte(0)
+    }
+    // Q4_0: 64 elements = 2 blocks * 18 bytes = 36 bytes
+    for i in 0..36u64 {
+        b.push_byte(((i + 17) & 255).to_u8())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn sha256_hex_of(bytes: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(bytes)
+    modelvault.model.to_hex_lower(h.finish())
+}
+
+struct E2eFixture {
+    root: str
+    cfg_path: str
+    idx_path: str
+    ollama_blob_path: str
+    lms_gguf_path: str
+    hf_link_path: str
+    llamacpp_shard_path: str
+    custom_hardlink_path: str
+    gguf_len: u64
+    shard_len: u64
+    hf_len: u64
+}
+
+priv fn setup_synthetic_ecosystem(root: str) -> E2eFixture needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ollama_dir = "$root/ollama"
+    let lms_dir = "$root/lmstudio"
+    let hf_dir = "$root/hf_cache"
+    let llamacpp_dir = "$root/llamacpp"
+    let custom_dir = "$root/custom"
+
+    std.sys.Fs.make_dir_all("$ollama_dir/manifests/registry.ollama.ai/library/tiny")?
+    std.sys.Fs.make_dir_all("$ollama_dir/blobs")?
+    std.sys.Fs.make_dir_all("$lms_dir/test-org/tiny-gguf")?
+    std.sys.Fs.make_dir_all("$hf_dir/models--org--demo/blobs")?
+    std.sys.Fs.make_dir_all("$hf_dir/models--org--demo/snapshots/main")?
+    std.sys.Fs.make_dir_all(llamacpp_dir)?
+    std.sys.Fs.make_dir_all(custom_dir)?
+
+    // 1. Ollama GGUF blob + manifest (with accurate SHA-256)
+    let gguf_bytes = make_test_gguf("llama", "tiny-llama", 8192)
+    let gguf_sha = sha256_hex_of(gguf_bytes.view_of())
+    let ollama_blob_path = "$ollama_dir/blobs/sha256-$gguf_sha"
+    std.sys.Fs.write_atomic(ollama_blob_path, gguf_bytes.view_of())?
+    let manifest_json = """
+    {
+      "schemaVersion": 2,
+      "layers": [
+        { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$gguf_sha", "size": ${gguf_bytes.len()} }
+      ]
+    }
+    """
+    std.sys.write_text("$ollama_dir/manifests/registry.ollama.ai/library/tiny/q4", manifest_json)?
+
+    // 2. LM Studio GGUF (byte-identical duplicate of Ollama blob!)
+    let lms_gguf_path = "$lms_dir/test-org/tiny-gguf/tiny-q4.gguf"
+    std.sys.Fs.write_atomic(lms_gguf_path, gguf_bytes.view_of())?
+
+    // 3. Hugging Face cache symlink -> blob with accurate SHA-256 name
+    let hf_bytes = std.bytes.of_str("SAFETENSORS-SYNTHETIC-WEIGHTS-DATA-001")
+    let hf_sha = sha256_hex_of(hf_bytes.view_of())
+    std.sys.Fs.write_atomic("$hf_dir/models--org--demo/blobs/$hf_sha", hf_bytes.view_of())?
+    let hf_link_path = "$hf_dir/models--org--demo/snapshots/main/model.safetensors"
+    std.sys.Fs.symlink("../../blobs/$hf_sha", hf_link_path)?
+
+    // 4. llama.cpp shard + 5. custom hardlink to that same shard
+    let shard_bytes = std.bytes.of_str("LLAMACPP-SHARD-PAYLOAD-0001-UNIQUE")
+    let llamacpp_shard_path = "$llamacpp_dir/mixtral-00001-of-00002.gguf"
+    // Note: make shard a valid small GGUF so verify() validates GGUF header on it too!
+    let shard_gguf = make_test_gguf("mixtral", "mixtral-shard-1", 4096)
+    let _ = shard_bytes
+    std.sys.Fs.write_atomic(llamacpp_shard_path, shard_gguf.view_of())?
+    let custom_hardlink_path = "$custom_dir/mixtral-linked.gguf"
+    std.sys.Fs.link_os(std.path.OsPath.from_str(llamacpp_shard_path), std.path.OsPath.from_str(custom_hardlink_path))?
+
+    // Write VaultConfig JSON pointing solely to synthetic temp directories
+    let cfg = modelvault.model.VaultConfig {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        custom_dirs: [custom_dir],
+        ollama_dir: .Some(ollama_dir),
+        lmstudio_dir: .Some(lms_dir),
+        hf_cache_dir: .Some(hf_dir),
+        llamacpp_dir: .Some(llamacpp_dir),
+        ignore_patterns: ["*.tmp*"],
+    }
+    let cfg_path = "$root/config.json"
+    let idx_path = "$root/state/index.json"
+    std.sys.write_text(cfg_path, std.json.encode_pretty(cfg))?
+
+    E2eFixture {
+        root: root.clone(),
+        cfg_path,
+        idx_path,
+        ollama_blob_path,
+        lms_gguf_path,
+        hf_link_path,
+        llamacpp_shard_path,
+        custom_hardlink_path,
+        gguf_len: gguf_bytes.len(),
+        shard_len: shard_gguf.len(),
+        hf_len: hf_bytes.len(),
+    }
+}
+
+priv fn run_cli_captured(
+    args: Vec<str>,
+    fixed_space: modelvault.model.DiskSpace,
+) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space) } {
+        let code = modelvault.cli.run_args(args)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        (code, out, err)
+    }
+}
+
+test "M3 CLI usage errors, --version, --help, and global flags before/after subcommands" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let (c_ver, out_ver, _) = run_cli_captured(["--version"], sp)?
+        assert c_ver == 0
+        assert out_ver.contains("0.1.0")
+
+        let (c_help, out_help, _) = run_cli_captured(["--help"], sp)?
+        assert c_help == 0
+        assert out_help.contains("scan")
+        assert out_help.contains("list")
+        assert out_help.contains("duplicates")
+        assert out_help.contains("inspect")
+        assert out_help.contains("storage")
+        assert out_help.contains("verify")
+        assert out_help.contains("doctor")
+
+        // Exit 2 on CLI usage errors
+        let (c_empty, _, _) = run_cli_captured([], sp)?
+        assert c_empty == 2
+
+        let (c_bogus, _, err_bogus) = run_cli_captured(["--not-a-real-flag"], sp)?
+        assert c_bogus == 2
+        assert err_bogus.contains("not-a-real-flag")
+
+        let (c_missing_pos, _, _) = run_cli_captured(["inspect"], sp)?
+        assert c_missing_pos == 2
+
+        let (c_bad_sub, _, _) = run_cli_captured(["nope"], sp)?
+        assert c_bad_sub == 2
+
+        // Global flags before vs after subcommand (--json --quiet)
+        let (c_before, out_before, err_before) = run_cli_captured(
+            ["--json", "--quiet", "--index", "/none/idx.json", "--config", "/none/cfg.json", "doctor"],
+            sp,
+        )?
+        assert c_before == 0
+        assert err_before.is_empty()
+        let d_before = std.json.decode<modelvault.ops.DoctorResult>(out_before)?
+
+        let (c_after, out_after, err_after) = run_cli_captured(
+            ["doctor", "--index", "/none/idx.json", "--config", "/none/cfg.json", "--json", "--quiet"],
+            sp,
+        )?
+        assert c_after == 0
+        assert err_after.is_empty()
+        let d_after = std.json.decode<modelvault.ops.DoctorResult>(out_after)?
+        assert d_before.status == d_after.status
+    }
+}
+
+test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama.cpp, and custom dirs" {
+    let healthy_sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 200_000_000_000,
+        free_bytes: 100_000_000_000,
+        available_bytes: 80_000_000_000,
+    }
+    let low_sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 200_000_000_000,
+        free_bytes: 10_000_000,
+        available_bytes: 10_000_000,
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_e2e_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Isolate HOME/XDG in Env.Test so no host paths are ever touched
+        std.sys.Env.Test.set("HOME", tmp.path())
+        std.sys.Env.Test.set("XDG_STATE_HOME", std.path.join(tmp.path(), "xdg_state"))
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", std.path.join(tmp.path(), "xdg_cfg"))
+
+        let fx = setup_synthetic_ecosystem(tmp.path())?
+
+        // 0. Before scan: list/duplicates/storage/verify fail with exit 1 when index is missing
+        let (c_no_idx, out_no_idx, err_no_idx) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "list"],
+            healthy_sp,
+        )?
+        assert c_no_idx == 1
+        assert out_no_idx.is_empty()
+        assert err_no_idx.contains("modelvault scan")
+
+        // 1. scan --hash --sha256 --json (with --quiet suppressing stderr)
+        let (c_scan, out_scan, err_scan) = run_cli_captured(
+            ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "--json", "--quiet", "scan", "--hash", "--sha256"],
+            healthy_sp,
+        )?
+        assert c_scan == 0
+        assert err_scan.is_empty()
+        let scan_res = std.json.decode<modelvault.ops.ScanResult>(out_scan)?
+        assert scan_res.schema_version == 1
+        assert scan_res.models_found == 5
+        assert scan_res.hashed_count == 5
+        assert scan_res.skipped_changed_files == 0
+        assert scan_res.diagnostics.is_empty()
+        let scan_cur = std.json.Cursor.new(out_scan)
+        assert (scan_cur.field("models_found")?).as_u64()? == 5
+
+        // scan human output (without --quiet -> stderr progress emitted)
+        let (c_scan_h, out_scan_h, err_scan_h) = run_cli_captured(
+            ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "scan"],
+            healthy_sp,
+        )?
+        assert c_scan_h == 0
+        assert out_scan_h.contains("Scan complete: 5 model(s)")
+        assert !err_scan_h.is_empty()
+
+        // 2. list (JSON + filters + sort + human + --live)
+        let (c_list, out_list, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "list", "--engine", "lmstudio", "--format", "gguf", "--sort", "size"],
+            healthy_sp,
+        )?
+        assert c_list == 0
+        let list_res = std.json.decode<modelvault.ops.ListResult>(out_list)?
+        assert list_res.count == 1
+        assert list_res.total_bytes == fx.gguf_len
+        assert list_res.entries[0].path == fx.lms_gguf_path
+
+        let (c_list_all, out_list_all, _) = run_cli_captured(
+            ["list", "--index", fx.idx_path.clone(), "--sort", "engine"],
+            healthy_sp,
+        )?
+        assert c_list_all == 0
+        assert out_list_all.contains("Models (5,")
+
+        let (c_list_live, out_list_live, _) = run_cli_captured(
+            ["--json", "list", "--path", fx.lms_gguf_path.clone()],
+            healthy_sp,
+        )?
+        assert c_list_live == 0
+        assert (std.json.decode<modelvault.ops.ListResult>(out_list_live)?).count == 1
+
+        // 3. duplicates (JSON + human)
+        let (c_dup, out_dup, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "duplicates", "--json"],
+            healthy_sp,
+        )?
+        assert c_dup == 0
+        let dup_res = std.json.decode<modelvault.ops.DuplicatesResult>(out_dup)?
+        assert dup_res.duplicate_groups.len() == 1
+        assert dup_res.duplicate_groups[0].distinct_inodes == 2
+        assert dup_res.duplicate_groups[0].recoverable_bytes == fx.gguf_len
+        assert dup_res.hard_linked_groups.len() == 1
+        assert dup_res.total_duplicate_files == 2
+        assert dup_res.total_recoverable_bytes == fx.gguf_len
+        assert dup_res.skipped_changed_files == 0
+
+        let (c_dup_h, out_dup_h, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "duplicates"],
+            healthy_sp,
+        )?
+        assert c_dup_h == 0
+        assert out_dup_h.contains("Duplicates: 1 group(s)")
+        assert out_dup_h.contains("Hard-linked groups: 1")
+
+        // 4. inspect (by path with flags, by blake3:<hex> via index, human, and error cases)
+        let (c_insp, out_insp, _) = run_cli_captured(
+            ["--json", "inspect", fx.lms_gguf_path.clone(), "--ctx", "4096", "--kv-bits", "8", "--batch", "256", "--tensors"],
+            healthy_sp,
+        )?
+        assert c_insp == 0
+        let insp_res = std.json.decode<modelvault.ops.InspectResult>(out_insp)?
+        assert insp_res.gguf.architecture == "llama"
+        assert insp_res.gguf.name == "tiny-llama"
+        assert insp_res.memory_estimate.kv_cache_exact
+        assert insp_res.memory_estimate.assumptions.context_len == 4096
+        assert insp_res.memory_estimate.assumptions.kv_dtype_bytes == 1
+        assert insp_res.memory_estimate.assumptions.batch_size == 256
+        assert insp_res.tensors is .Some(ts) && ts.len() == 1
+
+        // Inspect by blake3:<hex> ID from index
+        let target_id = list_res.entries[0].id.clone()
+        let (c_insp_id, out_insp_id, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "inspect", target_id],
+            healthy_sp,
+        )?
+        assert c_insp_id == 0
+        let insp_id_res = std.json.decode<modelvault.ops.InspectResult>(out_insp_id)?
+        assert insp_id_res.gguf.architecture == "llama"
+        assert insp_id_res.tensors.is_none()
+
+        let (c_insp_h, out_insp_h, _) = run_cli_captured(
+            ["inspect", fx.lms_gguf_path.clone()],
+            healthy_sp,
+        )?
+        assert c_insp_h == 0
+        assert out_insp_h.contains("GGUF Inspect:")
+        assert out_insp_h.contains("Arch: llama")
+
+        // Inspect on non-GGUF safetensors file -> exit 1
+        let (c_insp_bad, _, _) = run_cli_captured(
+            ["inspect", fx.hf_link_path.clone()],
+            healthy_sp,
+        )?
+        assert c_insp_bad == 1
+
+        // 5. storage (with StorageInfo.Fixed integration)
+        let (c_stor, out_stor, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "storage"],
+            healthy_sp,
+        )?
+        assert c_stor == 0
+        let stor_res = std.json.decode<modelvault.ops.StorageResult>(out_stor)?
+        let expected_logical = fx.gguf_len * 2 + fx.hf_len + fx.shard_len * 2
+        let expected_phys = fx.gguf_len * 2 + fx.hf_len + fx.shard_len
+        assert stor_res.logical_bytes == expected_logical
+        assert stor_res.unique_physical_bytes == expected_phys
+        assert stor_res.hard_linked_saved_bytes == fx.shard_len
+        assert stor_res.recoverable_duplicate_bytes == fx.gguf_len
+        assert !stor_res.by_engine.is_empty()
+        assert !stor_res.by_format.is_empty()
+        assert !stor_res.disks.is_empty()
+        assert stor_res.disks[0].space == healthy_sp
+
+        let (c_stor_h, out_stor_h, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "storage"],
+            healthy_sp,
+        )?
+        assert c_stor_h == 0
+        assert out_stor_h.contains("Storage Summary:")
+
+        // 6. verify (healthy index, --quick, direct path, then tamper/missing -> exit 1)
+        let (c_ver_ok, out_ver_ok, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "verify", "--all"],
+            healthy_sp,
+        )?
+        assert c_ver_ok == 0
+        let ver_ok = std.json.decode<modelvault.ops.VerifyResult>(out_ver_ok)?
+        assert ver_ok.checked == 5
+        assert ver_ok.ok == 5
+        assert ver_ok.failures.is_empty()
+
+        let (c_ver_q, _, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "verify", "--quick"],
+            healthy_sp,
+        )?
+        assert c_ver_q == 0
+
+        let (c_ver_direct, _, _) = run_cli_captured(
+            ["verify", fx.lms_gguf_path.clone()],
+            healthy_sp,
+        )?
+        assert c_ver_direct == 0
+
+        // 7. doctor (healthy -> ok/0, low disk -> warn/0, corrupt index -> error/1, rebuild -> ok/0)
+        let (c_doc_ok, out_doc_ok, _) = run_cli_captured(
+            ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "--json", "doctor"],
+            healthy_sp,
+        )?
+        assert c_doc_ok == 0
+        let doc_ok = std.json.decode<modelvault.ops.DoctorResult>(out_doc_ok)?
+        assert doc_ok.status == "ok"
+        assert doc_ok.summary.error_count == 0
+
+        let (c_doc_low, out_doc_low, _) = run_cli_captured(
+            ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "--json", "doctor"],
+            low_sp,
+        )?
+        assert c_doc_low == 0
+        let doc_low = std.json.decode<modelvault.ops.DoctorResult>(out_doc_low)?
+        assert doc_low.status == "warn"
+
+        // Tamper LM Studio file (same length, different last byte) -> verify must fail with exit 1
+        {
+            let fd = std.sys.Fs.open(fx.lms_gguf_path, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, fx.gguf_len - 1, [0xEEu8])?
+        }
+        // Remove custom hardlink file -> verify reports missing
+        std.sys.Fs.remove(fx.custom_hardlink_path)?
+
+        let (c_ver_fail, out_ver_fail, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "--json", "verify"],
+            healthy_sp,
+        )?
+        assert c_ver_fail == 1
+        let ver_fail = std.json.decode<modelvault.ops.VerifyResult>(out_ver_fail)?
+        assert ver_fail.missing == 1
+        assert ver_fail.hash_mismatch >= 1 || ver_fail.modified >= 1
+        assert ver_fail.failures.len() >= 2
+
+        let (c_ver_fail_h, out_ver_fail_h, _) = run_cli_captured(
+            ["--index", fx.idx_path.clone(), "verify"],
+            healthy_sp,
+        )?
+        assert c_ver_fail_h == 1
+        assert out_ver_fail_h.contains("[FAIL:")
+
+        // Corrupt index -> doctor returns exit 1, then scan --rebuild recovers cleanly!
+        std.sys.Fs.write_atomic(fx.idx_path, b"{truncated-index")?
+        let (c_doc_err, out_doc_err, _) = run_cli_captured(
+            ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "--json", "doctor"],
+            healthy_sp,
+        )?
+        assert c_doc_err == 1
+        let doc_err = std.json.decode<modelvault.ops.DoctorResult>(out_doc_err)?
+        assert doc_err.status == "error"
+
+            let (c_rebuild, out_rebuild, _) = run_cli_captured(
+                ["--config", fx.cfg_path.clone(), "--index", fx.idx_path.clone(), "--json", "--quiet", "scan", "--rebuild"],
+                healthy_sp,
+            )?
+            assert c_rebuild == 0
+            let rebuild_res = std.json.decode<modelvault.ops.ScanResult>(out_rebuild)?
+            assert rebuild_res.models_found == 4
+        }
+    }
+}

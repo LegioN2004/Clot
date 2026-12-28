@@ -197,7 +197,7 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
         false
     } catch {
         modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
-        _ => false
+        other => fail other
     }
     assert is_fugg
 
@@ -208,7 +208,7 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     }
     assert is_bad_magic
 
@@ -223,7 +223,7 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
         false
     } catch {
         modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
-        _ => false
+        other => fail other
     }
     assert is_v99
 
@@ -236,7 +236,7 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
             false
         } catch {
             modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-            _ => false
+            other => fail other
         }
         assert is_trunc
     }
@@ -254,7 +254,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 
     // 2. string_len = u64.MAX
@@ -269,7 +269,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 
     // 3. Invalid UTF-8 in KV key / value
@@ -287,7 +287,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 
     // 4. n_dims = 0 and n_dims = 5
@@ -307,7 +307,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
             false
         } catch {
             modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-            _ => false
+            other => fail other
         })
     }
 
@@ -325,7 +325,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 
     // 6. Out-of-bounds tensor offset
@@ -342,7 +342,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 
     // 7. Nested array depth > MAX_NESTED_DEPTH (16)
@@ -365,7 +365,7 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         false
     } catch {
         modelvault.model.ModelVaultError.MalformedGguf { .. } => true
-        _ => false
+        other => fail other
     })
 }
 

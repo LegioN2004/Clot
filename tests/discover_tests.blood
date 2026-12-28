@@ -1,0 +1,360 @@
+namespace modelvault.tests
+
+priv fn make_minimal_gguf_header(arch: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(128)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(1) // 1 tensor
+    b.push_u64_le(1) // 1 KV
+    // KV: general.architecture = arch
+    b.push_u64_le(20)
+    b.push_str("general.architecture")
+    b.push_u32_le(8)
+    b.push_u64_le(arch.len())
+    b.push_str(arch)
+    // Tensor: w [32] F32 at offset 0
+    b.push_u64_le(1)
+    b.push_str("w")
+    b.push_u32_le(1)
+    b.push_u64_le(32)
+    b.push_u32_le(0) // F32
+    b.push_u64_le(0)
+    // Pad to 32-byte alignment
+    while (b.len() % 32) != 0 {
+        b.push_byte(0)
+    }
+    // 32 * 4 = 128 bytes of F32 payload
+    for _i in 0..128 {
+        b.push_byte(1)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn has_diag(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_engine(entry: modelvault.model.ModelEntry, target: modelvault.model.EngineKind) -> bool {
+    if entry.engine == target { return true }
+    for i in 0..entry.extra_engines.len() {
+        if entry.extra_engines[i] == target { return true }
+    }
+    false
+}
+
+test "M2 discover Ollama manifests, blobs, GGUF magic, missing blob, and malformed manifest" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let root = "/ollama_models"
+        std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/llama3.2")?
+        std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/broken")?
+        std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/badjson")?
+        std.sys.Fs.make_dir_all("$root/blobs")?
+
+        let hex_ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let hex_missing = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let hex_dangling = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+        let gguf_blob = make_minimal_gguf_header("llama")
+        std.sys.Fs.write_atomic("$root/blobs/sha256-$hex_ok", gguf_blob.view_of())?
+        std.sys.Fs.write_atomic("$root/blobs/sha256-$hex_dangling", b"dangling-blob-bytes")?
+
+        let manifest_ok = """
+        {
+          "schemaVersion": 2,
+          "layers": [
+            { "mediaType": "application/vnd.ollama.image.license", "digest": "sha256:$hex_dangling" },
+            { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$hex_ok", "size": 256 }
+          ]
+        }
+        """
+        std.sys.write_text("$root/manifests/registry.ollama.ai/library/llama3.2/8b", manifest_ok)?
+
+        let manifest_missing = """
+        {
+          "schemaVersion": 2,
+          "layers": [
+            { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$hex_missing" }
+          ]
+        }
+        """
+        std.sys.write_text("$root/manifests/registry.ollama.ai/library/broken/1b", manifest_missing)?
+        std.sys.write_text("$root/manifests/registry.ollama.ai/library/badjson/latest", "{not-valid-json")?
+
+        let cfg = modelvault.model.VaultConfig { ollama_dir: .Some(root) }
+        let opts = modelvault.discover.DiscoveryOptions {
+            config: cfg,
+            use_env_defaults: false,
+            parse_gguf: true,
+        }
+        let res = modelvault.discover.discover_models(opts)
+
+        assert res.entries.len() == 1
+        let e = res.entries.get_view(0)
+        let .Some(entry) = e else { assert false }
+        assert entry.engine == modelvault.model.EngineKind.Ollama
+        assert entry.format == modelvault.model.ModelFormat.Gguf
+        assert entry.model_name == "library/llama3.2"
+        assert entry.tag_or_revision == "8b"
+        assert entry.expected_sha256 == .Some(hex_ok)
+        assert entry.gguf is .Some(g) && g.architecture == "llama"
+        assert entry.memory_estimate.is_some()
+
+        assert has_diag(res.diagnostics.view_of(), "missing_ollama_blob")
+        assert has_diag(res.diagnostics.view_of(), "malformed_ollama_manifest")
+        assert has_diag(res.diagnostics.view_of(), "unreferenced_ollama_blob")
+    }
+}
+
+test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/lms/lmstudio-community/Qwen2.5-7B-GGUF")?
+        std.sys.Fs.make_dir_all("/lms/mlx-community/Phi-4-4bit")?
+        std.sys.Fs.write_atomic("/lms/lmstudio-community/Qwen2.5-7B-GGUF/qwen2.5-7b-q4_k_m.gguf", b"gguf-bytes")?
+        std.sys.Fs.write_atomic("/lms/lmstudio-community/Qwen2.5-7B-GGUF/config.json", b"{}")?
+        std.sys.Fs.write_atomic("/lms/mlx-community/Phi-4-4bit/weights.mlx", b"mlx-bytes")?
+
+        std.sys.Fs.make_dir_all("/llamacpp/mixtral")?
+        std.sys.Fs.write_atomic("/llamacpp/mixtral/mixtral-8x7b-00001-of-00003.gguf", b"shard1")?
+        std.sys.Fs.write_atomic("/llamacpp/mixtral/mixtral-8x7b-00002-of-00003.gguf", b"shard2")?
+        std.sys.Fs.write_atomic("/llamacpp/mmproj-llava-1.5-f16.gguf", b"mmproj")?
+        std.sys.Fs.write_atomic("/llamacpp/README.md", b"ignore-me")?
+
+        // Exercise Env.Test resolution without touching real host directories
+        std.sys.Env.Test.set("HOME", "/virtual_home")
+        std.sys.Env.Test.set("LMSTUDIO_MODELS_DIR", "/lms")
+        std.sys.Env.Test.set("LLAMA_CACHE", "/llamacpp")
+
+        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {})
+        assert res.entries.len() == 5
+
+        let saw_lms_qwen = false
+        let saw_lms_mlx = false
+        let saw_shard_1 = false
+        let saw_mmproj = false
+        for i in 0..res.entries.len() {
+            let e = res.entries.get_view(i)
+            let .Some(item) = e else { continue }
+            if item.engine == modelvault.model.EngineKind.LmStudio && item.model_name == "lmstudio-community/Qwen2.5-7B-GGUF" {
+                saw_lms_qwen = true
+            } else if item.engine == modelvault.model.EngineKind.LmStudio && item.format == modelvault.model.ModelFormat.Mlx {
+                saw_lms_mlx = true
+            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00003" && item.model_name == "mixtral-8x7b" {
+                saw_shard_1 = true
+            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "mmproj" && item.model_name == "llava-1.5-f16" {
+                saw_mmproj = true
+            }
+        }
+        assert saw_lms_qwen
+        assert saw_lms_mlx
+        assert saw_shard_1
+        assert saw_mmproj
+    }
+}
+
+test "M2 discover Hugging Face cache nested snapshots, blob symlinks, empty snapshots, and broken symlinks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_hf_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let hf_root = tmp.path()
+
+        let sha1 = "1111111111111111111111111111111111111111111111111111111111111111"
+        let sha2 = "2222222222222222222222222222222222222222222222222222222222222222"
+        let repo_dir = std.path.join(hf_root, "models--meta-llama--Llama-3.2-1B")
+        let blobs_dir = std.path.join(repo_dir, "blobs")
+        let snap_rev = std.path.join(repo_dir, "snapshots/main0123")
+        let nested_onnx = std.path.join(snap_rev, "onnx")
+        std.sys.Fs.make_dir_all(blobs_dir)?
+        std.sys.Fs.make_dir_all(nested_onnx)?
+
+        std.sys.Fs.write_atomic(std.path.join(blobs_dir, sha1), b"safetensors-weights")?
+        std.sys.Fs.write_atomic(std.path.join(blobs_dir, sha2), b"onnx-weights")?
+
+        // Relative symlinks just like real huggingface_hub cache
+        std.sys.Fs.symlink("../../blobs/$sha1", std.path.join(snap_rev, "model.safetensors"))?
+        std.sys.Fs.symlink("../../../blobs/$sha2", std.path.join(nested_onnx, "decoder.onnx"))?
+        // Broken symlink inside snapshot
+        std.sys.Fs.symlink("../../blobs/missing_blob", std.path.join(snap_rev, "broken.gguf"))?
+        // Non-weight JSON config inside snapshot (must be skipped)
+        std.sys.write_text(std.path.join(snap_rev, "config.json"), "{}")?
+
+        // Empty repo snapshots dir
+        std.sys.Fs.make_dir_all(std.path.join(hf_root, "models--empty--repo/snapshots"))?
+
+        let cfg = modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) }
+        let opts = modelvault.discover.DiscoveryOptions {
+            config: cfg,
+            use_env_defaults: false,
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(opts)
+        }
+
+        assert res.entries.len() == 2
+        assert has_diag(res.diagnostics.view_of(), "broken_symlink")
+
+        let saw_st = false
+        let saw_onnx = false
+        for i in 0..res.entries.len() {
+            let e = res.entries.get_view(i)
+            let .Some(item) = e else { continue }
+            assert item.engine == modelvault.model.EngineKind.HuggingFace
+            assert item.model_name == "meta-llama/Llama-3.2-1B"
+            assert item.tag_or_revision == "main0123"
+            assert item.is_symlink
+            assert item.resolved_path.is_some()
+            if item.format == modelvault.model.ModelFormat.Safetensors {
+                assert item.expected_sha256 == .Some(sha1.clone())
+                saw_st = true
+            } else if item.format == modelvault.model.ModelFormat.Onnx {
+                assert item.expected_sha256 == .Some(sha2.clone())
+                saw_onnx = true
+            }
+        }
+        assert saw_st
+        assert saw_onnx
+    }
+}
+
+test "M2 discover custom dirs, ignore patterns, empty dirs, permission denied, and symlink loops" {
+    // 1. Custom dirs + ignore patterns + empty dirs + FaultFs permission denied on MemFs
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.Fs.make_dir_all("/custom/ok")?
+        std.sys.Fs.make_dir_all("/custom/denied")?
+        std.sys.Fs.make_dir_all("/empty_custom")?
+
+        std.sys.Fs.write_atomic("/custom/ok/a.gguf", b"1")?
+        std.sys.Fs.write_atomic("/custom/ok/b.safetensors", b"2")?
+        std.sys.Fs.write_atomic("/custom/ok/c.pt", b"3")?
+        std.sys.Fs.write_atomic("/custom/ok/d.pth", b"4")?
+        std.sys.Fs.write_atomic("/custom/ok/e.ggjt", b"5")?
+        std.sys.Fs.write_atomic("/custom/ok/ignored.tmp.gguf", b"6")?
+        std.sys.Fs.write_atomic("/custom/ok/notes.txt", b"7")?
+        std.sys.Fs.write_atomic("/custom/denied/secret.gguf", b"8")?
+
+        let rule = modelvault.fs.FaultRule {
+            match_prefix: "/custom/denied",
+            op: modelvault.fs.FaultOp.List,
+            kind: modelvault.fs.FaultKind.Denied,
+            remaining: 1,
+        }
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule] })
+
+        let cfg = modelvault.model.VaultConfig {
+            custom_dirs: ["/custom", "/empty_custom", "/does_not_exist"],
+            ignore_patterns: ["*.tmp*"],
+        }
+        let opts = modelvault.discover.DiscoveryOptions {
+            config: cfg,
+            use_env_defaults: false,
+        }
+        let res = provide { modelvault.fs.FaultFs(move fst) } {
+            modelvault.discover.discover_models(opts)
+        }
+
+        assert res.entries.len() == 5
+        assert res.roots.len() == 3
+        assert res.roots[1].exists && res.roots[1].files_found == 0
+        assert !res.roots[2].exists
+        assert has_diag(res.diagnostics.view_of(), "permission_denied")
+    }
+
+    // 2. Symlink loop in discovery root via TempDir
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_dloop_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let sub = std.path.join(root, "sub")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.write_atomic(std.path.join(sub, "ok.gguf"), b"weights")?
+        std.sys.Fs.symlink(root, std.path.join(sub, "loop_back"))?
+
+        let opts = modelvault.discover.DiscoveryOptions {
+            extra_paths: [root],
+            use_env_defaults: false,
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(opts)
+        }
+        assert res.entries.len() == 1
+        assert has_diag(res.diagnostics.view_of(), "symlink_loop")
+    }
+}
+
+test "M2 discover consolidates cross-adapter overlaps without collapsing distinct hard links" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_overlap_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let shared_dir = std.path.join(root, "shared")
+        let lms_dir = std.path.join(root, "lms/pub/repo")
+        let hl_dir = std.path.join(root, "hardlinks")
+        std.sys.Fs.make_dir_all(shared_dir)?
+        std.sys.Fs.make_dir_all(lms_dir)?
+        std.sys.Fs.make_dir_all(hl_dir)?
+
+        let shared_gguf = std.path.join(shared_dir, "model.gguf")
+        std.sys.Fs.write_atomic(shared_gguf, b"SHARED-GGUF-PAYLOAD")?
+
+        let lms_gguf = std.path.join(lms_dir, "lms_model.gguf")
+        std.sys.Fs.write_atomic(lms_gguf, b"LMS-GGUF-PAYLOAD")?
+
+        // Symlink inside shared_dir pointing to lms_gguf (cross-adapter overlap via symlink!)
+        std.sys.Fs.symlink(lms_gguf, std.path.join(shared_dir, "alias_to_lms.gguf"))?
+
+        // Hard link to shared_gguf in hl_dir (distinct path, same inode -> must remain separate for HardLinkedGroup)
+        std.sys.Fs.link_os(
+            std.path.OsPath.from_str(shared_gguf),
+            std.path.OsPath.from_str(std.path.join(hl_dir, "hl_model.gguf")),
+        )?
+
+        let cfg = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(shared_dir.clone()),
+            lmstudio_dir: .Some(std.path.join(root, "lms")),
+            custom_dirs: [shared_dir, hl_dir],
+        }
+        let opts = modelvault.discover.DiscoveryOptions {
+            config: cfg,
+            use_env_defaults: false,
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(opts)
+        }
+
+        // Expect 3 entries total:
+        // 1) shared_gguf (LlamaCpp + Custom)
+        // 2) lms_gguf / alias_to_lms.gguf (LmStudio + LlamaCpp + Custom)
+        // 3) hl_model.gguf (Custom, distinct hard-link path)
+        assert res.entries.len() == 3
+
+        let found_shared = false
+        let found_lms = false
+        for i in 0..res.entries.len() {
+            let e = res.entries.get_view(i)
+            let .Some(item) = e else { continue }
+            if item.path == shared_gguf {
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                found_shared = true
+            } else if item.path == lms_gguf || item.resolved_path == .Some(lms_gguf.clone()) {
+                assert has_engine(item, modelvault.model.EngineKind.LmStudio)
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                found_lms = true
+            }
+        }
+        assert found_shared
+        assert found_lms
+
+        // Verify dedup sees the hard-linked pair (0 recoverable bytes) and no false duplicate!
+        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        assert drep.hard_linked_groups.len() == 1
+        assert drep.duplicate_groups.is_empty()
+        assert drep.total_recoverable_bytes == 0
+    }
+}

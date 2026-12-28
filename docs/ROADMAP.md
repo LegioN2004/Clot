@@ -21,8 +21,10 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Muta
 - [x] **Durable Index & CLI (`src/index.blood`, `src/ops.blood`, `src/cli.blood`, `src/main.blood`):**
   - Atomic durable JSON index (`Fs.with_lock` + `Fs.write_durable(..., SyncMode.Ordered)`) with `IndexCorrupt` detection and stale temp-file recovery.
   - All 7 read-only CLI commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) with RFC 8259 `--json` output and `0`/`1`/`2` exit codes.
-- [ ] **Final Benchmark & External QA Handoff Gate:**
+- [x] **Final Benchmark & External QA Handoff Gate:**
   - Complete 8-metric baseline benchmarks (`tests/bench_tests.blood` + `scripts/bench.sh`), record measurements in `docs/PROGRESS.md`, and finalize `docs/HANDOFF.md` for external QA & security review.
+- [x] **External QA Remediation Pass (`QA-001`–`QA-028`):**
+  - Remediate all Critical (`QA-023` Ollama `manifests-v2/`), High (`QA-001`–`QA-004`, `QA-006`, `QA-024`), Medium (`QA-005`, `QA-007`–`QA-015`, `QA-025`), and Low/Info (`QA-016`–`QA-022`, `QA-026`–`QA-028`) findings plus the 6 `v0.2.0` protocol clarifications in `docs/ARCHITECTURE.md` §7.
 
 ---
 
@@ -58,5 +60,5 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Muta
   - Incremental `scan --watch` / `verify --watch` event-driven index refresh (evaluating Blood `watch` capabilities once available offline or in `std`).
   - Split-shard GGUF aggregation in `inspect` (automatically summing multi-shard parameter counts and tensor payloads).
 - **Cross-Architecture & Platform Support:**
-  - Automated cross-compilation and native test CI for `aarch64-unknown-linux-gnu` (with arm64 sysroot/`lld`) and `aarch64-apple-darwin` (resolving `BLOOD_CPU=generic` / Apple SDK linker requirements documented in `docs/BLOOD-RESEARCH.md`).
+  - Automated cross-compilation and native test CI for `aarch64-unknown-linux-gnu` (with arm64 sysroot/`lld`) and `aarch64-apple-darwin` (verifying `BLOOD_CPU=generic` for Armv8.2 compatibility notes in `.agents/skills/blood/SKILL.md` and Apple SDK linker requirements in `docs/BLOOD-RESEARCH.md`).
   - Re-evaluate Blood compiler upgrades beyond `0.0.25` and `std.crypto` / `std.hash` audit status as Blood progresses toward 1.0.

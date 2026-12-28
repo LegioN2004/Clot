@@ -127,3 +127,17 @@ All findings from `origin/agent/qa:docs/QA-REPORT.md` (`QA-001`–`QA-028`) and 
 - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`2,070,920` bytes / `1.98 MiB`, `--version` -> `0.1.0`)
 - `blood bench -k bench_gguf_parse_header` -> PASS (`median=18,839 ns/iter`, `p95=21,119 ns/iter`, `523.2 MB/s` header/table, `2.1 MiB` peak RSS)
 - `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `19 passed, 0 failed`)
+
+---
+
+## 7. QA Re-Verification Sign-Off & `QA-029` / Minor Nit Closure (`origin/agent/qa` @ `540e24a`)
+
+Independent QA re-verification (`origin/agent/qa` @ `540e24a`) recorded **PASS — Approve `v0.1.0` Read-Only Release** (conditional on one real-Ollama `0.40.17` macOS Sequoia smoke check for `QA-023`): **27/28** findings verified fixed, `QA-024` mitigated via `recoverable_bytes_mode: "logical_upper_bound"`, and all **6** `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocol clarifications verified resolved.
+
+Follow-up closure of the remaining non-blocking items from `540e24a`:
+- **`QA-029` (`src/fs.blood`, `tests/hash_dedup_tests.blood`):** Added `check_mutate_fault` so `FaultFs.apply_mutate_if_any` matches strictly `.MutateOnRead` rules without double-decrementing `after_calls` on non-mutate `FaultOp.Read` rules or double-counting `call_count`/`intercepted_ops`. Added a regression test proving `after_calls: 1` passes the first `read_some_max` (counting 1 op) and fails `Io` on the second.
+- **Nit 1 (`docs/ARCHITECTURE.md`):** Updated Ollama table description to `manifests/** and manifests-v2/**`.
+- **Nit 2 (`src/ops.blood`):** Validated `blake3:<64-hex>` syntax in `run_inspect` and `run_verify` before calling `load_index`, ensuring malformed `blake3:` targets return `InvalidConfig` even when no index exists yet.
+- **Nit 3 (`src/gguf.blood`):** Checked `r.pos - meta_end > MAX_TENSOR_TABLE_BYTES` after each tensor entry (as well as loop top) to prevent final-entry overshoot.
+- **Verification (`QA-029` + nits):** `blood check` (`ok: check`), `blood lint` (`0` errors, `0` warnings, `7` pre-existing `advice`), `blood test` (`36 passed, 0 failed`), `blood test --engine vm -k "(VM)"` (`3 passed`, `cases=8` each), `blood build modelvault.main --release --opt 3 -o target/modelvault` (`ok: built`).
+- **Remaining External Item:** One macOS Sequoia smoke check of `agent/dev` against real Ollama `0.40.17` (`QA-023`). Mutating `v0.2.0` (`share`/`move`) remains gated on user approval / macOS check confirmation.

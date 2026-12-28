@@ -1,0 +1,320 @@
+namespace modelvault.cli
+
+// CLI specification and command dispatch using `@derive(cli.Command)`.
+
+@derive(cli.Command, Eq, Show)
+@cli.Command(
+    name: "modelvault",
+    version: "0.1.0",
+    about: "Universal local AI model manager (read-only core)",
+    after_help: "Read-only release: never modifies or deletes model files. Use --json for machine-readable output.",
+)
+pub struct RootCli {
+    @cli.Command(short: "j", help: "Emit machine-readable RFC 8259 JSON on stdout")
+    pub json: bool = false
+    @cli.Command(short: "c", value_name: "PATH", help: "Path to config JSON file")
+    pub config: Option<str> = .None
+    @cli.Command(short: "i", value_name: "PATH", help: "Path to persistent index JSON file")
+    pub index: Option<str> = .None
+    @cli.Command(short: "q", help: "Suppress non-error progress and warnings on stderr")
+    pub quiet: bool = false
+    @cli.Command(short: "v", help: "Emit verbose progress diagnostics on stderr")
+    pub verbose: bool = false
+    pub cmd: SubCmd
+}
+
+@derive(cli.Command, Eq, Show)
+pub enum SubCmd {
+    /// Discover local AI models and update the persistent index
+    Scan {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Explicit directory or file path to scan (repeatable)")
+        paths: Vec<str> = []
+        @cli.Command(long: "ollama-dir", value_name: "DIR", help: "Override Ollama models root directory")
+        ollama_dir: Option<str> = .None
+        @cli.Command(long: "lmstudio-dir", value_name: "DIR", help: "Override LM Studio models root directory")
+        lmstudio_dir: Option<str> = .None
+        @cli.Command(long: "hf-dir", value_name: "DIR", help: "Override Hugging Face hub cache root directory")
+        hf_dir: Option<str> = .None
+        @cli.Command(long: "llamacpp-dir", value_name: "DIR", help: "Override llama.cpp cache root directory")
+        llamacpp_dir: Option<str> = .None
+        @cli.Command(long: "hash", help: "Compute streaming BLAKE3 digests during scan")
+        hash: bool = false
+        @cli.Command(long: "sha256", help: "Compute streaming BLAKE3 and SHA-256 digests during scan")
+        sha256: bool = false
+        @cli.Command(long: "no-index", help: "Do not read or write the persistent index")
+        no_index: bool = false
+        @cli.Command(long: "rebuild", help: "Ignore existing index and rebuild from scratch")
+        rebuild: bool = false
+        @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
+        concurrency: u64 = 0
+    }
+    /// List indexed or live-discovered models with filtering and sorting
+    List {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit path(s) without requiring an index")
+        paths: Vec<str> = []
+        @cli.Command(long: "live", help: "Discover models live across configured/default roots")
+        live: bool = false
+        @cli.Command(short: "e", long: "engine", value_name: "ENGINE", help: "Filter by engine (ollama|lmstudio|huggingface|llamacpp|custom)")
+        engine: Option<str> = .None
+        @cli.Command(short: "f", long: "format", value_name: "FORMAT", help: "Filter by format (gguf|safetensors|pytorch|onnx|mlx|unknown)")
+        format: Option<str> = .None
+        @cli.Command(long: "min-size", value_name: "BYTES", help: "Filter models with size >= BYTES")
+        min_size: Option<u64> = .None
+        @cli.Command(short: "s", long: "sort", value_name: "KEY", help: "Sort by size|name|modified|engine")
+        sort: str = "name"
+    }
+    /// Detect byte-identical duplicate models and hard-linked groups
+    Duplicates {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit path(s) without requiring an index")
+        paths: Vec<str> = []
+        @cli.Command(long: "live", help: "Discover models live across configured/default roots")
+        live: bool = false
+        @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
+        concurrency: u64 = 0
+    }
+    /// Inspect GGUF metadata, tensor breakdown, and memory requirements
+    Inspect {
+        @cli.Command(positional: true, value_name: "PATH_OR_ID", help: "GGUF file path or blake3:<hex> model ID")
+        target: str
+        @cli.Command(long: "ctx", value_name: "N", help: "Override context length for KV cache estimation")
+        ctx: Option<u64> = .None
+        @cli.Command(long: "kv-bits", value_name: "BITS", help: "KV cache element precision in bits (8, 16, or 32)")
+        kv_bits: u64 = 16
+        @cli.Command(long: "batch", value_name: "N", help: "Batch size assumption for memory estimate")
+        batch: u64 = 512
+        @cli.Command(long: "tensors", help: "Include full tensor table in output")
+        tensors: bool = false
+    }
+    /// Summarize logical vs unique physical storage, hard-link savings, and disk capacity
+    Storage {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit path(s) without requiring an index")
+        paths: Vec<str> = []
+        @cli.Command(long: "live", help: "Discover models live across configured/default roots")
+        live: bool = false
+        @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent deduplication workers (0 = scheduler default)")
+        concurrency: u64 = 0
+    }
+    /// Verify model integrity against index baselines, expected SHA-256, and GGUF headers
+    Verify {
+        @cli.Command(positional: true, value_name: "PATH_OR_ID", help: "Optional file path or blake3:<hex> ID (defaults to all indexed)")
+        target: Option<str> = .None
+        @cli.Command(long: "all", help: "Verify all indexed entries")
+        all: bool = false
+        @cli.Command(long: "quick", help: "Verify metadata only (skip streaming hashes and GGUF parsing)")
+        quick: bool = false
+    }
+    /// Run environment, index, traversal, and disk-space health diagnostics
+    Doctor {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Additional directory path(s) to check")
+        paths: Vec<str> = []
+        @cli.Command(long: "min-free-bytes", value_name: "BYTES", help: "Minimum free disk bytes before warning")
+        min_free_bytes: u64 = 1_073_741_824
+    }
+}
+
+priv fn write_stdout_text(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("modelvault: failed writing stdout ($path): ${kind.message()}")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn emit_json_payload<T: std.Json>(val: T) -> u8 needs { std.sys.Stdio } {
+    let pretty = std.json.encode_pretty(val)
+    let out = std.bytes.Bytes.with_capacity(pretty.len() + 1)
+    out.push_str(pretty)
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out.view_of()) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("modelvault: failed writing JSON stdout ($path): ${kind.message()}")
+            return 1
+        }
+    }
+    0
+}
+
+/// Parse CLI arguments and execute the selected subcommand, returning process exit code:
+/// `0` success, `1` operational/verification failure, `2` CLI usage error.
+pub fn run_args(args: Vec<str>) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    modelvault.fs.StorageInfo,
+} {
+    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.1.0", args)
+    let parsed = match parsed_res {
+        .Ok(v) => v
+        .Err(u) => return cli.report(move u)
+    }
+
+    let global = modelvault.ops.GlobalOptions {
+        json: parsed.json,
+        config: parsed.config,
+        index: parsed.index,
+        quiet: parsed.quiet,
+        verbose: parsed.verbose,
+    }
+
+    let exec_res: Result<u8, modelvault.model.ModelVaultError> = try {
+        match parsed.cmd {
+            .Scan {
+                paths,
+                ollama_dir,
+                lmstudio_dir,
+                hf_dir,
+                llamacpp_dir,
+                hash,
+                sha256,
+                no_index,
+                rebuild,
+                concurrency,
+            } => {
+                let opts = modelvault.ops.ScanOptions {
+                    paths,
+                    ollama_dir,
+                    lmstudio_dir,
+                    hf_dir,
+                    llamacpp_dir,
+                    hash,
+                    sha256,
+                    no_index,
+                    rebuild,
+                    concurrency,
+                }
+                let res = modelvault.ops.run_scan(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_scan_human(res))
+                }
+            }
+            .List {
+                paths,
+                live,
+                engine,
+                format,
+                min_size,
+                sort,
+            } => {
+                let opts = modelvault.ops.ListOptions {
+                    paths,
+                    live,
+                    engine,
+                    format,
+                    min_size,
+                    sort,
+                }
+                let res = modelvault.ops.run_list(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_list_human(res))
+                }
+            }
+            .Duplicates {
+                paths,
+                live,
+                concurrency,
+            } => {
+                let opts = modelvault.ops.DuplicatesOptions {
+                    paths,
+                    live,
+                    concurrency,
+                }
+                let res = modelvault.ops.run_duplicates(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_duplicates_human(res))
+                }
+            }
+            .Inspect {
+                target,
+                ctx,
+                kv_bits,
+                batch,
+                tensors,
+            } => {
+                let opts = modelvault.ops.InspectOptions {
+                    target,
+                    ctx,
+                    kv_bits,
+                    batch,
+                    tensors,
+                }
+                let res = modelvault.ops.run_inspect(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_inspect_human(res))
+                }
+            }
+            .Storage {
+                paths,
+                live,
+                concurrency,
+            } => {
+                let opts = modelvault.ops.StorageOptions {
+                    paths,
+                    live,
+                    concurrency,
+                }
+                let res = modelvault.ops.run_storage(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_storage_human(res))
+                }
+            }
+            .Verify {
+                target,
+                all,
+                quick,
+            } => {
+                let opts = modelvault.ops.VerifyOptions {
+                    target,
+                    all,
+                    quick,
+                }
+                let res = modelvault.ops.run_verify(opts, global)?
+                let code = modelvault.ops.verify_exit_code(res)
+                let io_rc = if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_verify_human(res))
+                }
+                if io_rc != 0 { io_rc } else { code }
+            }
+            .Doctor {
+                paths,
+                min_free_bytes,
+            } => {
+                let opts = modelvault.ops.DoctorOptions {
+                    paths,
+                    min_free_bytes,
+                }
+                let res = modelvault.ops.run_doctor(opts, global)
+                let code = modelvault.ops.doctor_exit_code(res)
+                let io_rc = if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.ops.format_doctor_human(res))
+                }
+                if io_rc != 0 { io_rc } else { code }
+            }
+        }
+    }
+
+    match exec_res {
+        .Ok(code) => code
+        .Err(err) => {
+            std.sys.Stdio.eprintln("modelvault: ${err.message()}")
+            1
+        }
+    }
+}

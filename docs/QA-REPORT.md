@@ -2,13 +2,13 @@
 
 **Prepared By:** Independent QA, Security & Performance Review Team  
 **Target Repository:** `/workspace/modelvault` (`LegioN2004/ModelVault`)  
-**Reviewed Branch & Commit Hash:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, wrapping baseline `e50285665a4bb3801fe41b9af08df7fb35c75790` referenced in `docs/HANDOFF.md`)  
+**Reviewed Branch & Commit Hash:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, §1–§7) → **Re-Verified:** `52566df` (§8) → **Follow-Up Audit:** `1b372489acdc8c2926dd3d3be2a9aeaa532e1232` (`1b37248`, §9; **Verdict: HOLD `v0.1.0` Final Sign-Off — Changes Requested: `REG-1` HIGH, `REG-2` MEDIUM**)  
 **QA Branch:** `agent/qa` (isolated worktree `/workspace/modelvault-qa`; `agent/dev` and `main` untouched)  
 **Pinned Blood Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
 **Host / Verification Environment:**
 - **Linux (`agent/qa`):** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 logical cores), `clang 21.1.8`, `tmpfs` (`/tmp` `dev=108`, `/dev/shm` `dev=105`), `ext4` (`/workspace` `dev=2080`)
 - **macOS (supplied external integration run):** macOS Sequoia (`arm64`, APFS) with real Hugging Face GGUF models (`646,971,264` B) and real Ollama `0.40.17` in an isolated temp dir (`/tmp/modelvault-macos-test.TerhPG`)
-**Date:** 2026-12-28 (updated with macOS Sequoia `arm64`/APFS findings & Linux reproductions)
+**Date:** 2026-12-28 (updated with §9 follow-up audit on `agent/dev` @ `1b37248`, `c477024` symlinked-root regressions, & macOS `15.8.3` re-test verification)
 
 ---
 
@@ -636,3 +636,208 @@ Blood `0.0.25` is **remarkably well-suited for verifiable, crash-consistent, sin
 - **Actual Behavior:** `maybe_fail` calls `check_fault(..., allow_mutate: false)` (decrementing `after_calls` `1 -> 0`), the underlying read runs, and then `apply_mutate_if_any` calls `check_fault(..., allow_mutate: true)` — matching the **same non-mutate rule** (`after_calls == 0`), consuming `remaining`, and failing the **first** read after already reading bytes. It also double-counts `call_count`/`intercepted_ops` per read.
 - **Proposed Fix:** Restrict `apply_mutate_if_any` to match *only* `.MutateOnRead { .. }` rules (and skip incrementing `call_count`/`intercepted_ops` on the post-read mutate hook).
 - **Verification Status:** Open (Verified by code audit).
+
+---
+
+## 9. Follow-Up Audit (`agent/dev` @ `1b37248`, `c477024` Symlinked-Root Regressions, & macOS `15.8.3` Re-Test Verification)
+
+**Reviewed Range:** `52566df..1b37248` (`7` single-file remediation/doc commits atop `52566df`) + implicated prior commit `c477024` (`bd89c66..52566df`).  
+**Verification Environment:** Isolated detached worktree `/tmp/modelvault-verify-1b37248` (`1b372489acdc8c2926dd3d3be2a9aeaa532e1232`) on Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64` (`tmpfs`, `blood 0.0.25 (store vintage #e480e909)`, `clang 21.1.8`), cross-checked against supplied external macOS `15.8.3` (`arm64`, APFS, `blood 0.0.25`) re-test findings at `/tmp/modelvault-macos-test.TerhPG` (`-> /private/tmp/modelvault-macos-test.TerhPG`).  
+**Isolation:** All checks ran with isolated `HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `--config`, and `--index`; `/workspace/modelvault` (`agent/dev`), `main`, `/workspace/modelvault-qa` (`agent/qa` tests), and real user model directories were never modified.
+
+### 9.1 Git / GitHub Activity (`52566df..1b37248`, `c477024`, Issue #1, PR #2)
+
+`git fetch origin --prune` shows two remote branches: `origin/agent/dev` (`1b37248`, `origin/HEAD`) and `origin/agent/qa` (`540e24a`). Since `52566df42212c16e1477edf7a27652a655ab3b85`, `origin/agent/dev` received **7 single-file commits** addressing `QA-029` and the 3 minor nits from §8:
+
+| Commit | File (`diffstat`) | Summary |
+|---|---|---|
+| `45fc79b` | `src/fs.blood` (`+27/-1`) | `fix(fs): isolate FaultFs post-read mutate checks from non-mutate Read rules` (`check_mutate_fault` called by `apply_mutate_if_any`) |
+| `1c15487` | `src/gguf.blood` (`+3/-0`) | `fix(gguf): enforce MAX_TENSOR_TABLE_BYTES after each tensor entry` |
+| `f55c342` | `src/ops.blood` (`+2/-0`) | `fix(ops): validate blake3 target syntax before loading index` (`run_inspect` & `run_verify`) |
+| `0316de8` | `tests/hash_dedup_tests.blood` (`+27/-0`) | `test(fs): add QA-029 regression check for FaultFs after_calls and call counting` (lines `553–579`) |
+| `b3b5c11` | `docs/ARCHITECTURE.md` (`+1/-1`) | `docs(architecture): note manifests-v2 in Ollama adapter table` |
+| `c8d96c0` | `docs/PROGRESS.md` (`+14/-0`) | `docs(progress): record QA conditional sign-off and QA-029/nit closure` (adds §7) |
+| `1b37248` | `docs/HANDOFF.md` (`+7/-8`) | `docs(handoff): record v0.1.0 conditional sign-off and QA-029/nit closure` |
+
+- **Earlier Implicated Commit (`c477024` in `bd89c66..52566df`):** `c477024fc239f540fc3edc8f3de548d39ecca62c` (`src/discover.blood`, `+173/-95`: `fix(discover): scan Ollama manifests-v2, promote regular backing files, and harden ignore/HF checks`) introduced `extract_hf_blob_sha256(..., repo_dir)` path confinement (`src/discover.blood:813–838`), same-engine symlink consolidation in `add_consolidated_entry` (`src/discover.blood:335–396`), and `promote_regular_over_symlink` (`src/discover.blood:298–332`). Those changes introduced `REG-1` and `REG-2` whenever any scanned root traverses a symlinked parent directory.
+- **GitHub Issue #1 & PR #2 Closures:**
+  - **Issue #1** (`LegioN2004/ModelVault#1`): **Closed** at `2026-12-28T15:10:34Z` (`#issuecomment-8154676432`) by the repository owner referencing `1b37248`'s closure of `QA-029` and the 3 minor nits, noting only the external macOS Sequoia real-Ollama `0.40.17` smoke check remaining.
+  - **PR #2** (`LegioN2004/ModelVault#2`, `agent/qa` -> `agent/dev` at `540e24a`): **Closed** (`state: closed`, `merged_at: null`) at `2026-12-28T15:10:37Z`.
+
+### 9.2 Updated Release Verdict (`1b37248`)
+
+**Verdict: HOLD `v0.1.0` Final Sign-Off — Changes Requested (`REG-1` HIGH, `REG-2` MEDIUM)**
+
+- Although `QA-029` and all 3 minor nits recorded at `540e24a` are **Verified Fixed** on `1b37248`, and the read-only `v0.1.0` safety boundary remains **100% intact** (`snapshot_unchanged: True`, zero user model mutations), commit `c477024` introduced **two symlinked-root regressions (`REG-1` High, `REG-2` Medium)**.
+- These regressions break Hugging Face `expected_sha256` verification and inflate/corrupt consolidation & storage totals on macOS (`/tmp -> /private/tmp`) and on any Linux setup where a model root traverses a symlinked ancestor directory.
+- Final `v0.1.0` / `v0.2.0` sign-off is gated on fixing `REG-1` and `REG-2` and passing the 3 post-fix symlinked-root verification criteria in §9.5, plus resolving or tracking `OBS-2`, `OBS-3`, and the APFS non-UTF-8 test portability failure (`tests/hash_dedup_tests.blood:199`).
+
+### 9.3 Verification of `52566df..1b37248` Fixes (`QA-029` + 3 Minor Nits)
+
+| Item | Commits & Location | Verification Result & Evidence |
+|---|---|---|
+| **`QA-029`** | `45fc79b`, `0316de8`<br>`src/fs.blood:535–583, 608–695`<br>`tests/hash_dedup_tests.blood:553–579` | **Verified Fixed.** `read_some` / `read_some_max` / `read_at` call `maybe_fail(state, fpath, FaultOp.Read)` (`check_fault(..., allow_mutate: false)`), which skips `.MutateOnRead` rules while counting `call_count`/`intercepted_ops` once. When `got > 0`, `apply_mutate_if_any` calls `check_mutate_fault` (`src/fs.blood:535–559`), matching **only** `.MutateOnRead { .. }` rules without incrementing `call_count` or `intercepted_ops`. Edge-case audit: `FaultFs.read_text` (`src/fs.blood:645–655`) calls `check_fault(state, path, FaultOp.Read, true)` once (never `apply_mutate_if_any`), so `after_calls > 0` decrements once per call (minor note: on `MutateOnRead` trigger, `read_text` returns `std.text.from_utf8(new_bytes)?` directly without reading the underlying file first, and 0-byte EOF `read_some_max` skips `apply_mutate_if_any` via `if got > 0`); `MutateOnRead` with `after_calls > 0` on `read_some*`/`read_at` also decrements once per non-empty read. `blood test -k "QA M1 FaultFs"` -> `1/1`; full `blood test` -> `36/36`. |
+| **Nit 1 (`QA-013`)** | `1c15487`<br>`src/gguf.blood:742–745, 821–823` | **Verified Fixed.** Both top-of-loop (`742–745`) and end-of-loop (`821–823`: `if r.pos - meta_end > MAX_TENSOR_TABLE_BYTES`) checks are present, preventing final-tensor-entry overshoot past `134_217_728` B (`128 MiB`). |
+| **Nit 2 (`QA-008`)** | `f55c342`<br>`src/ops.blood:948, 1419` | **Verified Fixed (Live CLI).** Tested with missing `--index .../missing_index.json` and `--config .../missing_cfg.toml`:<br>• `inspect blake3:bad --json` & human -> exit `1`, `modelvault: invalid config: invalid blake3 target 'blake3:bad' (expected blake3:<64 hex characters>)`<br>• `verify blake3: --json` -> exit `1`, `modelvault: invalid config: invalid blake3 target 'blake3:' (expected blake3:<64 hex characters>)`<br>• `verify blake3:bad --json` & human -> exit `1`, `modelvault: invalid config: invalid blake3 target 'blake3:bad' (expected blake3:<64 hex characters>)`<br>• Valid-hex control (`blake3:000...000`, missing index): `inspect` & `verify` -> exit `1`, `NotFound` (`index '.../missing_index.json' — run 'modelvault scan' first to look up/verify 'blake3:000...000'`). |
+| **Nit 3 (`QA-022`)** | `b3b5c11`<br>`docs/ARCHITECTURE.md:121` | **Verified Fixed.** Ollama adapter row explicitly documents `Walks \`manifests/**\` and \`manifests-v2/**\` (Ollama \`0.40.17+\`)` and `Info` diagnostics for unreferenced `blobs/sha256-*`. |
+
+### 9.4 Gate, Test, Build & Benchmark Verification (`1b37248`)
+
+#### Compiler, Lint, Test & Build Gates
+
+| Gate | Command | `1b37248` Linux (`tmpfs`) | `1b37248` macOS `15.8.3` (`APFS`, Supplied) |
+|---|---|---|---|
+| Toolchain Pin | `blood --version` | `blood 0.0.25 (store vintage #e480e909)` | `blood 0.0.25` |
+| Type & Effect Check | `blood check` | **PASS** (`ok: check`, exit `0`) | **PASS** (`ok`) |
+| Linter | `blood lint` | **PASS** (`0` err, `0` warn, `7` pre-existing `advice`) | **PASS** (`0` err, `0` warn, `7` `advice`) |
+| Dev + VM Suite | `blood test` | **PASS** (`36/36`; includes `non-UTF-8` `1/1`, `QA M1 FaultFs` `1/1`) | **35/36** (`1` APFS failure at `tests/hash_dedup_tests.blood:199`) |
+| VM Property Suite | `blood test --engine vm -k "(VM)"` | **PASS** (`3/3`, `cases=8` each) | — |
+| Phase 0 Suite | `(cd phase0 && blood check && blood lint && blood test)` | **PASS** (`ok: check`, `0` lint findings, `19/19`) | — |
+| Release Binary | `blood build modelvault.main --release --opt 3 -o target/modelvault` | **PASS** (`2,075,016` B / `1.98 MiB`, `--version` = `0.1.0`) | **PASS** (`ok`) |
+
+#### Microbenchmarks (`blood bench`, `-O3`) vs `docs/PROGRESS.md`
+
+| Kernel | `1b37248` Median (`p95`) | `1b37248` Throughput | `1b37248` Peak RSS | `docs/PROGRESS.md` Baseline (§3 / §6) |
+|---|---|---|---|---|
+| `bench_blake3_1mb` | `569,618 ns/iter` (`822,480`) | `1,840.8 MB/s` | `2.9 MiB` | `587,385 ns/iter` (`1,785.2 MB/s`) |
+| `bench_gguf_parse_header` | `18,927 ns/iter` (`19,448`) | `520.7 MB/s` | `2.2 MiB` | `18,839 ns/iter` (`523.2 MB/s`, `2.1 MiB` §6) |
+| `bench_index_json_100` | `1,112,787 ns/iter` (`1,251,431`) | `201.0 MB/s` | `2.8 MiB` | `1,120,181 ns/iter` (`194.5 MB/s`) |
+| `bench_index_json_1000` | `11,295,930 ns/iter` (`15,095,644`) | `198.0 MB/s` | `8.8 MiB` | `10,771,771 ns/iter` (`202.3 MB/s`) |
+| `bench_sha256_1mb` | `631,746 ns/iter` (`661,488`) | `1,659.8 MB/s` | `2.9 MiB` | `633,961 ns/iter` (`1,654.0 MB/s`) |
+| `bench_xxh64_1mb` | `85,831 ns/iter` (`105,258`) | `12,216.7 MB/s` | `2.9 MiB` | `85,873 ns/iter` (`12,210.8 MB/s`) |
+
+#### End-to-End 8-Metric Suite (`./scripts/bench.sh`, `2026-12-28T15:36:53Z`) vs `docs/PROGRESS.md`
+
+| Metric | Sub-Metric | `1b37248` Measured | `docs/PROGRESS.md` Baseline (§4 / §6) |
+|---|---|---|---|
+| **1. Directory Scan** | `1,000` files cold / warm | `19.80 ms` (`50,515.9/s`) / `19.51 ms` (`51,243.2/s`) | `22.44 ms` (`44,554.2/s`) / `16.39 ms` (`60,999.2/s`) |
+| | `5,000` files cold / warm | `74.58 ms` (`67,040.8/s`) / `71.89 ms` (`69,547.4/s`) | `72.41 ms` (`69,049.1/s`) / `77.99 ms` (`64,107.0/s`) |
+| | `5,000`-file Max RSS | `12,684 KiB` (`12.39 MiB`) | `13,988 KiB` (`13.66 MiB`) |
+| **2. Streaming Hash (`256 MiB`)** | `scan --hash --no-index` | `324.59 ms` (`788.69 MiB/s`) | `319.31 ms` (`801.74 MiB/s`) |
+| | `duplicates --live` (`2x128 MiB`) | `187.30 ms` (`1,366.79 MiB/s`) | `181.78 ms` (`1,408.33 MiB/s`) |
+| **3. Peak RSS** | `512 MiB` streaming hash | `653.23 ms` (`783.80 MiB/s`), `4,588 KiB` (`4.48 MiB`) | `616.28 ms` (`830.79 MiB/s`), `4,468 KiB` (`4.36 MiB`) |
+| | `5,000` files scan (no hash) | `69.15 ms`, `14,744 KiB` (`14.40 MiB`) | `76.61 ms`, `14,144 KiB` (`13.81 MiB`) |
+| **4. Indexing** | `100` entries | `7.32 ms` write / `4.23 ms` load / `113,222 B` | `7.55 ms` / `3.07 ms` / `111,772 B` |
+| | `1,000` entries | `27.43 ms` write / `21.44 ms` load / `1,128,807 B` | `27.21 ms` / `20.30 ms` / `1,114,307 B` |
+| | `5,000` entries | `89.57 ms` write / `73.49 ms` load / `5,651,679 B` | `89.16 ms` / `78.85 ms` / `5,580,567 B` |
+| **5. Large File (`2 GiB` GGUF)** | `inspect --json` | `3.57 ms`, Max RSS `3,744 KiB` (`3.66 MiB`) | `3.34 ms`, Max RSS `3,556 KiB` (`3.47 MiB`) |
+| **6. Concurrency (`16x32 MiB`)** | `--concurrency 1` / `4` / `auto` | `730.85 ms` (`1.00x`) / `280.66 ms` (`2.60x`) / `240.62 ms` (`3.04x`) | `640.76 ms` (`1.00x`) / `279.55 ms` (`2.29x`) / `225.60 ms` (`2.84x`) |
+| **7. Binary Size** | `--dev` / `--release` / `--release --opt 3` / stripped | `5,973,528 B` (`5.70 MiB`) / `2,075,016 B` (`1.98 MiB`, all release) | `5,756,368 B` / `1,948,040 B` (§4) / `2,070,920 B` (§6) |
+| **8. Startup (`20` runs)** | `--version` / `list --json (10)` | med `1.44 ms` (`1.27`–`2.31`) / med `2.00 ms` (`1.57`–`2.81`) | med `1.75 ms` (`1.38`–`2.22`) / med `1.90 ms` (`1.56`–`2.45`) |
+
+*(Note: No separate macOS `1b37248` `blood bench` run was supplied; macOS `15.8.3` verification covered `blood check`/`lint`/`test`/`build` plus live integration runs on the `26`-entry / `2,144,198,788` B real-model fixture.)*
+
+### 9.5 MacOS Re-Test Findings & Empirical Linux Reproductions on `1b37248`
+
+To isolate the symlink-prefix confounder on Linux (`tmpfs`), we constructed a multi-engine fixture at `/tmp/mv-repro-1b37248/real_root` and a symlink `/tmp/mv-repro-1b37248/sym_root -> /tmp/mv-repro-1b37248/real_root` containing HF caches (`org/qwen3-gguf`, `org/smollm2-gguf`), Custom (`anchor_q4.gguf`, `symlink_q4.gguf -> anchor_q4.gguf`, `dup_copy.gguf`, `quants/SmolLM2-135M-Instruct-Q8_0.gguf`, hard-linked `hardlink_a.gguf`/`hardlink_b.gguf`, `malformed.gguf`), `llamacpp/linked_q8_from_custom.gguf -> ../custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf`, Ollama `manifests-v2/` + unreferenced blob, and LM Studio, and ran the compiled `1b37248` release binary (`2,075,016` B) against both `sym_root` and `real_root`.
+
+#### `REG-1` (HIGH, Introduced in `c477024`) — `extract_hf_blob_sha256` Drops `expected_sha256` Under Symlinked Root Paths
+- **Affected Code:** `src/discover.blood:813–838` (`extract_hf_blob_sha256`, `discover_hf_root`)
+- **Root-Cause Mechanism:** `walk_tree` populates `resolved_path` via `std.sys.Fs.resolve()`, which canonicalizes all symlinked parent segments (e.g. `/tmp` -> `/private/tmp` on macOS, or `sym_root` -> `real_root` on Linux). However, `discover_hf_root` constructs `repo_dir = std.path.join(root, de.name)` from the unresolved `root`, and `extract_hf_blob_sha256` computes `blobs_dir = std.path.normalize(std.path.join(repo_dir, "blobs"))` lexically without resolving parent symlinks. Consequently, `norm_target_fwd.starts_with(prefix_fwd)` (`src/discover.blood:832`) evaluates `real_root/.../blobs/<64-hex>` against `sym_root/.../blobs/`, returns `false`, and sets `expected_sha256` to `null`.
+- **Empirical Linux Reproduction (`1b37248`):**
+  - Under `sym_root` (`list --json` HF entries):
+    ```json
+    [
+      {
+        "model_name": "org/qwen3-gguf",
+        "path": "/tmp/mv-repro-1b37248/sym_root/hf_cache/models--org--qwen3-gguf/snapshots/main/qwen3-4b.gguf",
+        "expected_sha256": null,
+        "sha256": "58274d771a2572f2c8f21c5018a36792befd29a3f43ab2bc02525b78910b2cf7"
+      },
+      {
+        "model_name": "org/smollm2-gguf",
+        "path": "/tmp/mv-repro-1b37248/sym_root/hf_cache/models--org--smollm2-gguf/snapshots/main/smollm2.gguf",
+        "expected_sha256": null,
+        "sha256": "63e9a7894313d30181342a2040d167d7c9dbec3912aa0b9ada4113f56e63cecd"
+      }
+    ]
+    ```
+  - Under `real_root` (`list --json` HF entries):
+    ```json
+    [
+      {
+        "model_name": "org/qwen3-gguf",
+        "path": "/tmp/mv-repro-1b37248/real_root/hf_cache/models--org--qwen3-gguf/snapshots/main/qwen3-4b.gguf",
+        "expected_sha256": "58274d771a2572f2c8f21c5018a36792befd29a3f43ab2bc02525b78910b2cf7",
+        "sha256": "58274d771a2572f2c8f21c5018a36792befd29a3f43ab2bc02525b78910b2cf7"
+      },
+      {
+        "model_name": "org/smollm2-gguf",
+        "path": "/tmp/mv-repro-1b37248/real_root/hf_cache/models--org--smollm2-gguf/snapshots/main/smollm2.gguf",
+        "expected_sha256": "63e9a7894313d30181342a2040d167d7c9dbec3912aa0b9ada4113f56e63cecd",
+        "sha256": "63e9a7894313d30181342a2040d167d7c9dbec3912aa0b9ada4113f56e63cecd"
+      }
+    ]
+    ```
+- **Proposed Fix:** Resolve `<repo_dir>/blobs` via `std.sys.Fs.resolve(...)` (falling back to `std.path.normalize(...)` only if resolution fails) before checking `norm_target_fwd.starts_with(prefix_fwd)` in `extract_hf_blob_sha256`, preserving `QA-020` confinement against external symlink escapes.
+- **Post-Fix Criterion:** Under a symlinked root (`sym_root` -> `real_root`), **both** HF models MUST populate non-null `expected_sha256` matching their blob filename digest, while symlinks pointing outside `<repo>/blobs/` continue returning `null`.
+
+#### `REG-2` (MEDIUM, Introduced in `c477024`) — Symlink Overlap Consolidation Fails & Storage/List Counts Diverge Under Symlinked Roots
+- **Affected Code:** `src/discover.blood:335–396` (`add_consolidated_entry`), `src/dedup.blood:124–126` (`find_duplicates`), `src/ops.blood:1138–1140` (`run_storage`)
+- **Root-Cause Mechanism:** In `add_consolidated_entry`:
+  - Regular files have `resolved_path: .None`, so `norm_path = norm_canon = std.path.normalize(entry.path)` preserves the unresolved `sym_root/...` prefix.
+  - Symlinks have `resolved_path: .Some(Fs.resolve(...))`, so `norm_canon` receives the canonical `real_root/...` prefix, and `reg.by_symlink_inode` is populated **only** when `entry.is_symlink` is `true` (`src/discover.blood:387–394`).
+  - Under a symlinked root, two failure cases occur:
+    1. **Same-engine regular-first (`custom/anchor_q4.gguf` then `custom/symlink_q4.gguf -> anchor_q4.gguf`):** `by_canon` stores `sym_root/.../anchor_q4.gguf`, `by_symlink_inode` is empty, and `symlink_q4.gguf`'s `norm_canon` (`real_root/.../anchor_q4.gguf`) misses `by_canon` — leaving `symlink_q4.gguf` unconsolidated.
+    2. **Cross-engine symlink-first (`llamacpp/linked_q8_from_custom.gguf` then `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf`):** `by_canon` stores `real_root/...`, and when regular `custom` arrives, `norm_path` (`sym_root/...`) misses `by_canon` — leaving both entries unconsolidated.
+  - Additionally, `find_duplicates` (`src/dedup.blood:124–126`) skips `entry.is_symlink` when summing `total_logical_bytes`, whereas `run_storage` (`src/ops.blood:1138–1140`) sums every `ModelEntry` into `by_format` and `by_engine`, creating an internal `storage.logical_bytes != storage.by_format[0].logical_bytes` inconsistency alongside inflated `list.count` and `duplicates` counts.
+- **Empirical Linux (`1b37248`) & Supplied macOS `15.8.3` Comparison:**
+
+  | Metric | Linux `sym_root` (Regressed) | Linux `real_root` (Canonical) | macOS `15.8.3` `/tmp` (Regressed vs `/private/tmp` Expected) |
+  |---|---|---|---|
+  | `list --json` `count` | `12` | `10` | `28` vs `26` |
+  | `list --json` `total_bytes` | `5725` | `4621` | `2,394,464,580` vs `2,144,198,788` |
+  | `storage --json` `logical_bytes` | `4621` | `4621` | `2,144,198,788` (excludes symlinks) |
+  | `storage --json` `by_format[0].logical_bytes` | `5725` (**`4621 != 5725`**) | `4621` (matches) | `2,394,464,580` (**mismatch**) |
+  | `storage --json` `by_format[0].model_count` | `12` | `10` | `28` vs `26` |
+  | `duplicates --json` duplicate count | `3` (`total_duplicate_files`, incl. `symlink_q4.gguf`) | `2` | `16` vs `14` entries |
+  | `symlink_q4.gguf` | Unconsolidated (`is_symlink: true`) | Consolidated into `anchor_q4.gguf` | Unconsolidated |
+  | `llamacpp/linked_q8_from_custom.gguf` | Unconsolidated (`is_symlink: true`, `extra_engines: []`) | Consolidated (`extra_engines: ["LlamaCpp"]`) | Unconsolidated |
+
+- **Proposed Fix:** Canonicalize `norm_canon` for regular files in `add_consolidated_entry` (e.g., via `std.sys.Fs.resolve(entry.path)` with `std.path.normalize` fallback) and match regular-over-symlink lookups against `norm_canon` (`by_canon`) rather than `norm_path`, while keeping regular hard-linked siblings separate (`QA-005`). Also ensure `by_format`/`by_engine` logical-byte aggregation matches `DedupReport.total_logical_bytes` semantics if unconsolidated symlinks ever appear.
+- **Post-Fix Criteria (3 Required Checks Under a Symlinked Root):**
+  1. Both HF models have non-null `expected_sha256` (`REG-1`).
+  2. `list.count` and `storage.logical_bytes == storage.by_format[0].logical_bytes` match resolved-root results (`10` / `4621` on the Linux repro fixture; `26` / `2,144,198,788` on the macOS fixture spec).
+  3. `llamacpp/linked_q8_from_custom.gguf` consolidates with `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf` (`is_symlink: false`, `extra_engines: ["LlamaCpp"]`).
+
+#### `OBS-2` (Low / Partial) — `promote_regular_over_symlink` Retains Symlink's `model_name`
+- **Affected Code:** `src/discover.blood:298–332` (`promote_regular_over_symlink`, specifically lines `316–318`)
+- **Empirical Linux Reproduction (`1b37248` under resolved `real_root`):** Running `modelvault scan --rebuild --json --llamacpp-dir .../real_root/llamacpp --path .../real_root/custom --index <idx>` (`rc=0`) followed by `modelvault list --json --index <idx>` (`rc=0`) consolidates the entry onto the regular backing file (`is_symlink: false`, `extra_engines: ["LlamaCpp"]`), **but preserves `model_name: "linked_q8_from_custom"`** instead of `"SmolLM2-135M-Instruct-Q8_0"`:
+  ```json
+  {
+    "id": "/tmp/mv-repro-1b37248/real_root/custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf",
+    "path": "/tmp/mv-repro-1b37248/real_root/custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf",
+    "resolved_path": null,
+    "is_symlink": false,
+    "engine": "Custom",
+    "extra_engines": ["LlamaCpp"],
+    "model_name": "linked_q8_from_custom"
+  }
+  ```
+- **Cause & Proposed Fix:** `promote_regular_over_symlink` checks `if existing.model_name.is_empty() && !incoming.model_name.is_empty()`, so an earlier symlink's filename-derived `model_name` is never replaced by the promoted backing file's `model_name`. When promoting a regular file over a symlink (especially `LlamaCpp`/`Custom` filename-derived names), prefer `incoming.model_name` when `!incoming.model_name.is_empty()`.
+
+#### `OBS-3` (Low / Open) — Malformed `.gguf` Lacks `list` Invalid Marker & `scan --hash` `hashed_count` Reports Entry Count Instead of Unique Inodes
+- **Affected Code:** `src/discover.blood:230–249` (`maybe_enrich_gguf`), `src/ops.blood:553, 586, 744–834` (`run_scan`, `run_list`, `format_list_human`)
+- **Empirical Linux Reproduction (`1b37248` under `real_root`):**
+  - **Malformed GGUF in `list`:** `list --json` emits `"format": "Gguf", "gguf": null, "memory_estimate": null` with no invalid/malformed marker; human `list` prints `custom | gguf | 29 B | malformed | /tmp/mv-repro-1b37248/real_root/custom/malformed.gguf`, indistinguishable from an unparsed GGUF (`--no-gguf`).
+  - **`scan --hash` inode vs entry count:** On the `real_root` fixture (`10` logical `ModelEntry` items across `9` unique inodes because `hardlink_a.gguf` and `hardlink_b.gguf` share inode `12381`, `608` B), `scan --hash --sha256 --rebuild --json` prints `modelvault: hashing 9 file(s)...` to `stderr` (`need_hash_paths.len()`), while stdout JSON reports `{"models_found": 10, "hashed_count": 10, "total_bytes": 4621, "skipped_changed_files": 0}` (`src/ops.blood:553, 586` increment per logical `ModelEntry` and sum logical bytes rather than unique inodes; similarly on macOS `28` entries / `2,394,464,580` B vs `25` unique inodes / `2,038,744,356` B).
+
+#### APFS Non-UTF-8 Test Failure (`tests/hash_dedup_tests.blood:197–200`, `tests/qa_gguf_cli_tests.blood:443–455`)
+- **Inspected Code & Comparison:**
+  - `tests/hash_dedup_tests.blood:197–200` constructs `bad_leaf = [0x62, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]` (`bad\xFF.gguf`) and creates it directly on `Host` via `std.sys.Fs.open_mode_os(bad_path, std.sys.OpenHow.CreateNew, 420u32)?`.
+  - On **Linux (`tmpfs`/`ext4`)**, filenames are opaque byte sequences (excluding `/` and `\0`), so `blood test -k "non-UTF-8"` passes (`36/36`).
+  - On **macOS APFS**, the VFS rejects non-UTF-8 filename bytes at `open(2)` creation time (`EILSEQ`/`EINVAL`, surfacing as `std.sys.IoError`), causing `35/36` on `1b37248`.
+  - *(QA Suite Sync Note for `v0.2.0`:)* `tests/qa_gguf_cli_tests.blood:443–455` on `agent/qa` similarly creates `[0x62, 0x61, 0x64, 0xFF, 0xFE, 0x31]` across `ol_bad`, `hf_bad_root`, and `hf_bad_snap` on `Host` and will hit the same APFS VFS rejection.
+- **Portable Fix Recommendation:** Exercise `non_utf8_filename` lossy-entry handling unconditionally via `MemFs` / mock `Fs.list_lossless` injection (which does not depend on host VFS byte tolerance), and handle `EILSEQ`/`EINVAL` on `Host` fixture creation gracefully on non-UTF-8-forbidding filesystems like APFS.
+
+### 9.6 Cross-Check of MacOS Re-Test Confirmed Fixes (`1b37248`)
+
+All previously reported `v0.1.0` fixes confirmed on macOS `15.8.3` also passed independent Linux verification on `1b37248`:
+
+- **`BUG-1` (`QA-023` — Ollama `manifests-v2/` + unreferenced blobs):** Discovered `1` Ollama entry (`"model_name": "library/smollm2"`, `"tag_or_revision": "135m"`, `"expected_sha256": "082495250edc5aecb3f478cc2393dd72d672c9ee1fbd27d1d273f03d7ee156a8"`) from `manifests-v2/ollama.com/library/smollm2/135m`, excluded unreferenced `sha256-023902c3...`, and emitted `Info` diagnostic `unreferenced_ollama_blob`.
+- **`BUG-2` (`QA-006` — `HardLinkedGroup`):** Symlinks (`nlink: 1`) never appear in `hard_linked_groups`; regular hard-linked pair (`hardlink_a.gguf`, `hardlink_b.gguf`) grouped accurately (`dev: 97, inode_low: 12381, inode_high: 0, nlink: 2, size_bytes: 608`).
+- **`BUG-3` (`QA-024` — `recoverable_bytes_mode`):** Both `duplicates --json` and `storage --json` emit `"recoverable_bytes_mode": "logical_upper_bound"`, and human output prints `(logical upper bound)` on `Duplicates:` and `Recoverable duplicates:`.
+- **`BUG-4` (`QA-025` — Qwen3 KV cache):** `inspect .../qwen3-4b.gguf --ctx 40960 --json` (`block_count=28`, `head_count=16`, `head_count_kv=8`, `key_length=128`, `value_length=128`) reports `kv_cache_bytes == 4,697,620,480` and `kv_cache_exact: true`.
+- **`OBS-1` (`QA-026` — `storage.disks[]` vs `doctor` `disk_space`):** `storage --json` deduplicates `disks[]` by `st.dev` (`1` disk across all 5 engine roots on `/tmp`), whereas `doctor --json` still reports `6` `disk_space` checks (index directory + 5 engine roots) deduplicated only by string path via `push_unique_str` at `src/ops.blood:1739–1743`.
+- **SHA-256 Parity & `verify --all`:** `10/10` Linux entries matched Python `hashlib.sha256` (`mismatches=0`, matching macOS `28/28` `/usr/bin/shasum -a 256` parity); `verify --all --json` exited `1` on malformed GGUF (`checked: 10, ok: 9, gguf_invalid: 1`, `"reason": "gguf_invalid"`) and exited `1` on a tampered HF blob (`checked: 1, ok: 0, hash_mismatch: 1`, `"reason": "hash_mismatch"`).
+- **Read-Only Safety Boundary:** Pre/post snapshots of `(type, st_ino, st_size, st_mtime_ns, sha256/readlink)` across all `16` fixture files across all `7` CLI subcommands (`scan`, `list`, `duplicates`, `storage`, `inspect`, `verify`, `doctor`) confirmed `snapshot_unchanged: True (files=16)`.

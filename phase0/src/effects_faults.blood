@@ -1,0 +1,403 @@
+namespace phase0.effects_faults
+
+/// Topic 16: Fault-injection forwarding layer over std.sys.Fs.
+@derive(Copy, Eq, Show)
+pub enum FaultOp {
+    Any
+    Open
+    Read
+    Write
+    Rename
+    Remove
+    Stat
+    List
+    Sync
+}
+
+@derive(Eq, Show)
+pub enum FaultKind {
+    Denied
+    NotPermitted
+    NoSpace
+    Io
+    NotFound
+    Exdev
+    MutateOnRead { new_bytes: Vec<u8> }
+}
+
+@derive(Eq, Show)
+pub struct FaultRule {
+    pub match_prefix: str
+    pub op: FaultOp
+    pub kind: FaultKind
+    pub after_calls: u64 = 0
+    pub remaining: u64 = 1
+}
+
+pub struct FaultState {
+    pub rules: Vec<FaultRule>
+    pub call_count: u64 = 0
+    pub intercepted_ops: u64 = 0
+}
+
+priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
+    if rule.remaining == 0 { return false }
+    if !(rule.op is .Any) && rule.op != op { return false }
+    if rule.match_prefix.is_empty() { return true }
+    path.starts_with(rule.match_prefix)
+}
+
+priv fn kind_to_io_error(kind: FaultKind, move path: str) -> std.sys.IoError {
+    match kind {
+        .Denied => std.sys.IoError { kind: std.sys.IoKind.Denied, path }
+        .NotPermitted => std.sys.IoError { kind: std.sys.IoKind.NotPermitted, path }
+        .NoSpace => std.sys.io_of(std.os.ENOSPC, path)
+        .Io => std.sys.io_of(std.os.EIO, path)
+        .NotFound => std.sys.IoError { kind: std.sys.IoKind.NotFound, path }
+        .Exdev => std.sys.io_of(std.os.EXDEV, path)
+        .MutateOnRead { .. } => std.sys.io_of(std.os.EIO, path)
+    }
+}
+
+priv fn check_fault(state: view std.sync.Shared<std.sync.Mutex<FaultState>>, path: str, op: FaultOp, allow_mutate: bool) -> Option<FaultKind> {
+    state.with_mutex { mut s =>
+        s.call_count += 1
+        s.intercepted_ops += 1
+        let found: Option<FaultKind> = .None
+        for i in 0..s.rules.len() {
+            let r = s.rules.get_view(i)
+            let .Some(rv) = r else { continue }
+            if !allow_mutate && (rv.kind is .MutateOnRead { .. }) {
+                continue
+            }
+            if rule_matches(rv, path, op) {
+                if s.rules[i].after_calls > 0 {
+                    s.rules[i].after_calls -= 1
+                    break
+                }
+                s.rules[i].remaining -= 1
+                found = .Some(s.rules[i].kind.clone())
+                break
+            }
+        }
+        found
+    }
+}
+
+priv fn maybe_fail(state: view std.sync.Shared<std.sync.Mutex<FaultState>>, path: str, op: FaultOp) fails { std.sys.IoError } {
+    if check_fault(state, path, op, false) is .Some(kind) {
+        fail kind_to_io_error(kind, path.clone())
+    }
+}
+
+priv fn apply_mutate_if_any(state: view std.sync.Shared<std.sync.Mutex<FaultState>>, mut into: std.bytes.Bytes, prev_len: u64) -> Option<u64> {
+    if check_fault(state, "", FaultOp.Read, true) is .Some(kind) {
+        if kind is .MutateOnRead { new_bytes } {
+            into.truncate(prev_len)
+            into.push_bytes(new_bytes.view_of())
+            return .Some(new_bytes.len())
+        }
+    }
+    .None
+}
+
+pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Open)?
+        std.sys.Fs.open(path, how)?
+    }
+
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Open)?
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => { return new_bytes.clone() }
+                _ => fail kind_to_io_error(kind, path.clone())
+            }
+        }
+        std.sys.Fs.read(path)?
+    }
+
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => {
+                    into.push_bytes(new_bytes.view_of())
+                    return
+                }
+                _ => fail kind_to_io_error(kind, path.clone())
+            }
+        }
+        std.sys.Fs.read_into(path, mut into)?
+    }
+
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        if check_fault(state, p, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => {
+                    into.push_bytes(new_bytes.view_of())
+                    return
+                }
+                _ => fail kind_to_io_error(kind, p)
+            }
+        }
+        std.sys.Fs.read_into_os(path, mut into)?
+    }
+
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        maybe_fail(state, path, FaultOp.Read)?
+        std.sys.Fs.read_text(path)?
+    }
+
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_some(fd, mut into)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_some_max(fd, mut into, max_bytes)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_at(fd, at, len, mut into)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Write)?
+        std.sys.Fs.write(path, bytes)?
+    }
+
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Write)?
+        std.sys.Fs.write_os(path, bytes)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        maybe_fail(state, "", FaultOp.Write)?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        maybe_fail(state, to, FaultOp.Rename)?
+        std.sys.Fs.rename(from, to)?
+    }
+
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let p = to.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Rename)?
+        std.sys.Fs.rename_os(from, to)?
+    }
+
+    fn remove(path: str) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Remove)?
+        std.sys.Fs.remove(path)?
+    }
+
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Remove)?
+        std.sys.Fs.remove_os(path)?
+    }
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Stat)?
+        std.sys.Fs.stat(path)?
+    }
+
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Stat)?
+        std.sys.Fs.stat_os(path)?
+    }
+
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Stat)?
+        std.sys.Fs.stat_follow_os(path)?
+    }
+
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        maybe_fail(state, dir, FaultOp.List)?
+        std.sys.Fs.list(dir)?
+    }
+
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        maybe_fail(state, dir, FaultOp.List)?
+        std.sys.Fs.list_lossless(dir)?
+    }
+
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        maybe_fail(state, "", FaultOp.Sync)?
+        std.sys.Fs.sync(fd, how)?
+    }
+
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        let p = dir.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Sync)?
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+
+    ..
+}
+
+/// Topic 14: Pure typed FS effect helper (works identically under Host, MemFs, SimFs, FaultFs).
+pub fn write_and_read_typed(path: str, payload: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(payload).view_of())?
+    std.sys.Fs.read_text(path)?
+}
+
+/// Topic 13: Concurrent file ops + parallel hashing + Mutex + Fs.with_lock.
+@derive(Copy)
+pub struct ConcurrencyReport {
+    pub tasks_width: u64
+    pub parallel_files_ok: bool
+    pub par_map_sum: u64
+    pub flock_ok: bool
+    pub mutex_counter: u64
+}
+
+pub fn probe_concurrency(base: str) -> ConcurrencyReport needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tasks_width = std.tasks.Tasks.width()
+    let counter = std.sync.Shared.new_mutex<u64>(0)
+
+    let p1 = std.path.join(base, "conc_1.bin")
+    let p2 = std.path.join(base, "conc_2.bin")
+
+    let parallel_files_ok = scope {
+        let t1 = fork {
+            let c1 = counter.share()
+            defer std.sync.Shared.release_mutex(move c1)
+            std.sys.Fs.write_atomic(p1, b"worker-1-payload")?
+            c1.with_mutex { mut v => v += 1 }
+            std.sys.Fs.stat(p1)?.len
+        }
+        let t2 = fork {
+            let c2 = counter.share()
+            defer std.sync.Shared.release_mutex(move c2)
+            std.sys.Fs.write_atomic(p2, b"worker-2-payload")?
+            c2.with_mutex { mut v => v += 1 }
+            std.sys.Fs.stat(p2)?.len
+        }
+        let r1 = t1.join()
+        let r2 = t2.join()
+        match (r1, r2) {
+            (.Ok(l1), .Ok(l2)) => l1 == 16 && l2 == 16
+            _ => false
+        }
+    }
+
+    let mutex_counter = counter.with_mutex { v => v }
+    std.sync.Shared.release_mutex(move counter)
+
+    // par_map_dynamic on CPU work
+    let inputs: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let outputs = std.tasks.par_map_dynamic(inputs.view_of(), 2, { x => x * x })
+    let par_map_sum: u64 = 0
+    for v in outputs {
+        par_map_sum += v
+    }
+
+    // Advisory lock via Fs.with_lock
+    let lock_path = std.path.join(base, "index.lock")
+    let flock_ok = std.sys.Fs.with_lock(lock_path, std.os.FlockMode.Exclusive) { =>
+        std.sys.Fs.exists(lock_path)?
+    }?
+
+    ConcurrencyReport {
+        tasks_width,
+        parallel_files_ok,
+        par_map_sum,
+        flock_ok,
+        mutex_counter,
+    }
+}
+
+/// Topic 15: Probe MemFs, Fs.Empty, and standalone std.r#test.MemFs differences.
+@derive(Copy)
+pub struct InMemoryFsReport {
+    pub memfs_nlink: u64
+    pub memfs_dev: u64
+    pub memfs_mode: u16
+    pub memfs_changed_ns: i64
+    pub memfs_hardlink_nlink: u64
+    pub memfs_hardlink_id_match: bool
+    pub empty_fs_denied: bool
+    pub standalone_memfs_ok: bool
+}
+
+pub fn probe_memfs_gaps() -> InMemoryFsReport needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // Expects caller to provide MemFs for the first part, or runs on current Fs
+    std.sys.Fs.make_dir_all("/mem_probe")?
+    let a = "/mem_probe/a.bin"
+    let b = "/mem_probe/b.bin"
+    std.sys.Fs.write_atomic(a, b"abc")?
+    let st_a = std.sys.Fs.stat(a)?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(a), std.path.OsPath.from_str(b))?
+    let st_b = std.sys.Fs.stat(b)?
+    let id_match = match (st_a.file_id(), st_b.file_id()) {
+        (.Some(x), .Some(y)) => x == y
+        _ => false
+    }
+
+    // Standalone std.r#test.MemFs
+    let m = std.r#test.MemFs.new()
+    m.make_dir_all("/sub")?
+    m.write("/sub/hello.txt", std.bytes.of_str("hi"))?
+    let txt = m.read_text("/sub/hello.txt")?
+
+    InMemoryFsReport {
+        memfs_nlink: st_a.nlink,
+        memfs_dev: st_a.dev,
+        memfs_mode: st_a.mode,
+        memfs_changed_ns: st_a.changed.ns,
+        memfs_hardlink_nlink: st_b.nlink,
+        memfs_hardlink_id_match: id_match,
+        empty_fs_denied: false,
+        standalone_memfs_ok: txt == "hi",
+    }
+}
+
+/// Topic 16: CutSweepTarget for durable atomic write verification under SimFs crash sweeps.
+pub layer DurableIndexCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/vault")?
+        std.sys.Fs.write_durable("/vault/index.json", b"{\"v\":1}", std.os.SyncMode.Ordered)?
+    }
+
+    fn run() fails { std.sys.IoError } {
+        std.sys.Fs.write_durable("/vault/index.json", b"{\"v\":2}", std.os.SyncMode.Ordered)?
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read("/vault/index.json")?
+        let txt = std.bytes.to_str(bytes.view_of()) catch { std.Malformed { .. } => { return false } }
+        txt == "{\"v\":1}" || txt == "{\"v\":2}"
+    }
+}

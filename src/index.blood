@@ -253,20 +253,20 @@ priv fn is_stale_temp_name(name: str, index_leaf: str) -> bool {
     if name == index_leaf || name == "${index_leaf}.lock" {
         return false
     }
-    if name.starts_with(".") && name.contains(".blood-tmp-") {
+    if name.starts_with(".${index_leaf}.blood-tmp-") {
         return true
     }
-    if name.ends_with(".tmp") || name.contains(".tmp.") || name.contains(".tmp-") {
+    if name.starts_with("${index_leaf}.tmp") {
         return true
     }
-    if name.starts_with("tmp-") {
+    if name.starts_with("modelvault-tmp-") {
         return true
     }
     false
 }
 
 /// Scan the parent directory of `index_path` for leftover temporary files from
-/// interrupted atomic writes (`.*.blood-tmp-*`, `*.tmp`, `tmp-*`).
+/// interrupted atomic writes (`.<index>.blood-tmp-*`, `<index>.tmp*`, `modelvault-tmp-*`).
 pub fn find_stale_temp_files(index_path: str) -> Vec<str> needs { std.sys.Fs } {
     let norm = std.path.normalize(index_path)
     let parent = parent_dir_of(norm)

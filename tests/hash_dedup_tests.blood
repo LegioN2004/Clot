@@ -50,7 +50,7 @@ priv fn entries_from_walk(
     out
 }
 
-priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Random } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(base, "dir_a"))?
     std.sys.Fs.make_dir_all(std.path.join(base, "dir_b"))?
 
@@ -88,7 +88,7 @@ priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fail
 }
 
 test "M1 empty directories produce empty walk and zero dedup findings" {
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/empty_root/sub1/sub2")?
         let walk = modelvault.fs.walk_tree("/empty_root", modelvault.fs.WalkOptions {})
         assert walk.entries.is_empty()
@@ -114,7 +114,7 @@ test "M1 empty directories produce empty walk and zero dedup findings" {
 }
 
 test "M1 SystemFs and MemFs parity for duplicates and hard-link identity collapse" {
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/parity")?
         assert_parity_case("/parity")?
     }
@@ -257,7 +257,7 @@ test "M1 FaultFs permission errors yield partial scan and diagnostic" {
 
 test "M1 mid-scan change via FaultFs MutateOnRead and live rewrite handled per-file" {
     // 1. FaultFs MutateOnRead changes payload size mid-read
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/mid")?
         std.sys.Fs.write_atomic("/mid/volatile.gguf", b"AAAAAAAA")?
         std.sys.Fs.write_atomic("/mid/dup1.gguf", b"BBBBBBBB")?
@@ -429,7 +429,7 @@ test "M1 StorageInfo Fixed and Host" {
 }
 
 test "M1 property test: dedup accounting invariant on MemFs (VM)" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/prop")?
         let n_files = 2 + t.pick(6)
         let entries: Vec<modelvault.model.ModelEntry> = []
@@ -468,5 +468,117 @@ test "M1 property test: dedup accounting invariant on MemFs (VM)" (seed: u64, mu
         assert rep.unique_physical_bytes + rep.hard_linked_saved_bytes == rep.total_logical_bytes
         assert rep.total_recoverable_bytes <= rep.unique_physical_bytes
         assert (rep.unique_physical_bytes - rep.total_recoverable_bytes) + rep.total_recoverable_bytes <= rep.total_logical_bytes
+    }
+}
+
+test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and df -Pk parser" {
+    // 1. QA-003 & QA-011 on MemFs + FaultFs
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/qa/sub")?
+        std.sys.Fs.write_atomic("/qa/a.gguf", b"0123456789ABCDEF")?
+        std.sys.Fs.write_atomic("/qa/sub/b.gguf", b"FEDCBA9876543210")?
+
+        // max_entries: 0 on single file root
+        let w0 = modelvault.fs.walk_tree("/qa/a.gguf", modelvault.fs.WalkOptions { max_entries: 0 })
+        assert w0.entries.is_empty()
+        assert has_diag_code(w0.diagnostics.view_of(), "max_entries_reached")
+
+        // max_entries: 1 stops before walking further subdirectories
+        let w1 = modelvault.fs.walk_tree("/qa", modelvault.fs.WalkOptions { max_entries: 1 })
+        assert w1.entries.len() == 1
+        assert has_diag_code(w1.diagnostics.view_of(), "max_entries_reached")
+
+        // FaultFs intercepts fd-based read_some_max with match_prefix BEFORE reading real bytes
+        let pre_rule = modelvault.fs.FaultRule {
+            match_prefix: "/qa/a.gguf",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.Io,
+            remaining: 1,
+        }
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move pre_rule] })
+        let read_failed = provide { modelvault.fs.FaultFs(move fst) } {
+            let fd = std.sys.Fs.open("/qa/a.gguf", std.sys.OpenHow.ReadNonBlock)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let buf = std.bytes.Bytes.with_capacity(16)
+            let r = try std.sys.Fs.read_some_max(fd, mut buf, 8)
+            buf.len() == 0 && r.is_err()
+        }
+        assert read_failed
+
+        // FaultFs intercepts read_text MutateOnRead and exists
+        let text_rule = modelvault.fs.FaultRule {
+            match_prefix: "/qa/a.gguf",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: std.bytes.of_str("mutated") },
+            remaining: 1,
+        }
+        let exists_rule = modelvault.fs.FaultRule {
+            match_prefix: "/qa/sub",
+            op: modelvault.fs.FaultOp.Stat,
+            kind: modelvault.fs.FaultKind.Denied,
+            remaining: 1,
+        }
+        let fst2 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move text_rule, move exists_rule] })
+        let (got_txt, ex_err) = provide { modelvault.fs.FaultFs(move fst2) } {
+            let txt = std.sys.Fs.read_text("/qa/a.gguf")?
+            let ex = try std.sys.Fs.exists("/qa/sub")
+            (txt, ex.is_err())
+        }
+        assert got_txt == "mutated"
+        assert ex_err
+
+        // FaultFs after_calls > 0 does not block a later matching rule
+        let r_later = modelvault.fs.FaultRule {
+            match_prefix: "/qa/a.gguf",
+            op: modelvault.fs.FaultOp.Stat,
+            kind: modelvault.fs.FaultKind.NotFound,
+            after_calls: 1,
+            remaining: 1,
+        }
+        let r_now = modelvault.fs.FaultRule {
+            match_prefix: "/qa/a.gguf",
+            op: modelvault.fs.FaultOp.Stat,
+            kind: modelvault.fs.FaultKind.Denied,
+            remaining: 1,
+        }
+        let fst3 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move r_later, move r_now] })
+        let got_denied = provide { modelvault.fs.FaultFs(move fst3) } {
+            match try std.sys.Fs.stat("/qa/a.gguf") {
+                .Err(e) => e.kind is .Denied
+                .Ok(_) => false
+            }
+        }
+        assert got_denied
+    }
+
+    // 2. QA-004: parse_df_pk_line handles spaces/numeric FS names, tabs, and u64 overflow
+    let df_space = modelvault.fs.parse_df_pk_line("NAS 1 1000\t2048\t1024\t1024\t50%\t/mnt/nas")
+    assert df_space.available
+    assert df_space.total_bytes == 2048 * 1024
+    assert df_space.available_bytes == 1024 * 1024
+
+    let df_ovf = modelvault.fs.parse_df_pk_line("/dev/huge 18014398509481984 100 100 1% /huge")
+    assert !df_ovf.available
+
+    // 3. QA-004 (-- on ./-h) and QA-006 (symlink nlink=1 never produces HardLinkedGroup)
+    provide { std.sys.Host, std.tasks.PoolTasks, modelvault.fs.StorageInfo.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_fs_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dash_dir = tmp.join("-h")?
+        std.sys.Fs.make_dir_all(dash_dir)?
+        let sp = modelvault.fs.StorageInfo.disk_space(dash_dir)?
+        assert sp.available
+
+        let real_f = tmp.join("real.gguf")?
+        let sym_f = tmp.join("sym.gguf")?
+        std.sys.Fs.write_atomic(real_f, b"GGUF-symlink-target-payload-512")?
+        std.sys.Fs.symlink(real_f, sym_f)?
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        let entries = entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 1)
+        assert rep.hard_linked_groups.is_empty()
+        assert rep.hard_linked_saved_bytes == 0
+        assert rep.total_logical_bytes == 31
+        assert rep.unique_physical_bytes == 31
     }
 }

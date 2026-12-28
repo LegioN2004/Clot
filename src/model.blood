@@ -1,0 +1,589 @@
+namespace modelvault.model
+
+/// Supported local AI model runtime / cache ecosystems.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum EngineKind {
+    Ollama
+    LmStudio
+    HuggingFace
+    LlamaCpp
+    Custom
+}
+
+pub fn EngineKind.label(k: EngineKind) -> str {
+    match k {
+        .Ollama => "ollama"
+        .LmStudio => "lmstudio"
+        .HuggingFace => "huggingface"
+        .LlamaCpp => "llamacpp"
+        .Custom => "custom"
+    }
+}
+
+pub fn EngineKind.from_str(s: str) -> Option<EngineKind> {
+    if s == "ollama" || s == "Ollama" { return .Some(EngineKind.Ollama) }
+    if s == "lmstudio" || s == "lm-studio" || s == "LmStudio" { return .Some(EngineKind.LmStudio) }
+    if s == "huggingface" || s == "hf" || s == "HuggingFace" { return .Some(EngineKind.HuggingFace) }
+    if s == "llamacpp" || s == "llama.cpp" || s == "LlamaCpp" { return .Some(EngineKind.LlamaCpp) }
+    if s == "custom" || s == "Custom" { return .Some(EngineKind.Custom) }
+    .None
+}
+
+/// Recognized serialized model weight container formats.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ModelFormat {
+    Gguf
+    Safetensors
+    PyTorchBin
+    Onnx
+    Mlx
+    Unknown
+}
+
+pub fn ModelFormat.label(f: ModelFormat) -> str {
+    match f {
+        .Gguf => "gguf"
+        .Safetensors => "safetensors"
+        .PyTorchBin => "pytorch"
+        .Onnx => "onnx"
+        .Mlx => "mlx"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn ModelFormat.from_str(s: str) -> Option<ModelFormat> {
+    if s == "gguf" || s == "Gguf" { return .Some(ModelFormat.Gguf) }
+    if s == "safetensors" || s == "Safetensors" { return .Some(ModelFormat.Safetensors) }
+    if s == "pytorch" || s == "bin" || s == "pt" || s == "pth" || s == "PyTorchBin" { return .Some(ModelFormat.PyTorchBin) }
+    if s == "onnx" || s == "Onnx" { return .Some(ModelFormat.Onnx) }
+    if s == "mlx" || s == "Mlx" { return .Some(ModelFormat.Mlx) }
+    if s == "unknown" || s == "Unknown" { return .Some(ModelFormat.Unknown) }
+    .None
+}
+
+pub fn ModelFormat.from_path(path: str) -> ModelFormat {
+    if path.ends_with(".gguf") || path.ends_with(".GGUF") { return ModelFormat.Gguf }
+    if path.ends_with(".safetensors") { return ModelFormat.Safetensors }
+    if path.ends_with(".onnx") { return ModelFormat.Onnx }
+    if path.ends_with(".mlx") { return ModelFormat.Mlx }
+    if path.ends_with(".bin") || path.ends_with(".pt") || path.ends_with(".pth") || path.ends_with(".ggjt") {
+        return ModelFormat.PyTorchBin
+    }
+    ModelFormat.Unknown
+}
+
+/// Hashable, orderable key for physical inode identity (excluding volatile nlink).
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub struct FileIdKey {
+    pub dev: u64
+    pub inode_low: u64
+    pub inode_high: u64
+}
+
+pub fn FileIdKey.from_std(id: std.sys.FileId) -> FileIdKey {
+    FileIdKey {
+        dev: id.dev,
+        inode_low: id.low,
+        inode_high: id.high,
+    }
+}
+
+pub fn FileIdKey.from_stat(st: std.sys.Stat) -> Option<FileIdKey> {
+    if st.file_id() is .Some(id) {
+        return .Some(FileIdKey.from_std(id))
+    }
+    .None
+}
+
+/// Filesystem-level physical identity of a file entry.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub struct FileIdentity {
+    pub dev: u64
+    pub inode_low: u64
+    pub inode_high: u64
+    pub nlink: u64
+}
+
+pub fn FileIdentity.from_stat(st: std.sys.Stat) -> FileIdentity {
+    if st.file_id() is .Some(id) {
+        return FileIdentity {
+            dev: id.dev,
+            inode_low: id.low,
+            inode_high: id.high,
+            nlink: st.nlink,
+        }
+    }
+    FileIdentity {
+        dev: st.dev,
+        inode_low: st.inode,
+        inode_high: st.inode_hi,
+        nlink: st.nlink,
+    }
+}
+
+pub fn FileIdentity.key(id: FileIdentity) -> Option<FileIdKey> {
+    if id.inode_low != 0 || id.inode_high != 0 {
+        return .Some(FileIdKey {
+            dev: id.dev,
+            inode_low: id.inode_low,
+            inode_high: id.inode_high,
+        })
+    }
+    .None
+}
+
+/// GGML / GGUF tensor quantization and scalar element kinds.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum QuantKind {
+    F32
+    F16
+    BF16
+    I8
+    I16
+    I32
+    I64
+    F64
+    Q4_0
+    Q4_1
+    Q5_0
+    Q5_1
+    Q8_0
+    Q8_1
+    Q2_K
+    Q3_K
+    Q4_K
+    Q5_K
+    Q6_K
+    Q8_K
+    IQ2_XXS
+    IQ2_XS
+    IQ3_XXS
+    IQ1_S
+    IQ4_NL
+    IQ3_S
+    IQ2_S
+    IQ4_XS
+    IQ1_M
+    TQ1_0
+    TQ2_0
+    MXFP4
+    Unknown { code: u32 }
+}
+
+pub fn QuantKind.from_ggml_type(code: u32) -> QuantKind {
+    match code {
+        0 => QuantKind.F32
+        1 => QuantKind.F16
+        2 => QuantKind.Q4_0
+        3 => QuantKind.Q4_1
+        6 => QuantKind.Q5_0
+        7 => QuantKind.Q5_1
+        8 => QuantKind.Q8_0
+        9 => QuantKind.Q8_1
+        10 => QuantKind.Q2_K
+        11 => QuantKind.Q3_K
+        12 => QuantKind.Q4_K
+        13 => QuantKind.Q5_K
+        14 => QuantKind.Q6_K
+        15 => QuantKind.Q8_K
+        16 => QuantKind.IQ2_XXS
+        17 => QuantKind.IQ2_XS
+        18 => QuantKind.IQ3_XXS
+        19 => QuantKind.IQ1_S
+        20 => QuantKind.IQ4_NL
+        21 => QuantKind.IQ3_S
+        22 => QuantKind.IQ2_S
+        23 => QuantKind.IQ4_XS
+        24 => QuantKind.I8
+        25 => QuantKind.I16
+        26 => QuantKind.I32
+        27 => QuantKind.I64
+        28 => QuantKind.F64
+        29 => QuantKind.IQ1_M
+        30 => QuantKind.BF16
+        34 => QuantKind.TQ1_0
+        35 => QuantKind.TQ2_0
+        39 => QuantKind.MXFP4
+        _ => QuantKind.Unknown { code }
+    }
+}
+
+pub fn QuantKind.name(q: QuantKind) -> str {
+    match q {
+        .F32 => "F32"
+        .F16 => "F16"
+        .BF16 => "BF16"
+        .I8 => "I8"
+        .I16 => "I16"
+        .I32 => "I32"
+        .I64 => "I64"
+        .F64 => "F64"
+        .Q4_0 => "Q4_0"
+        .Q4_1 => "Q4_1"
+        .Q5_0 => "Q5_0"
+        .Q5_1 => "Q5_1"
+        .Q8_0 => "Q8_0"
+        .Q8_1 => "Q8_1"
+        .Q2_K => "Q2_K"
+        .Q3_K => "Q3_K"
+        .Q4_K => "Q4_K"
+        .Q5_K => "Q5_K"
+        .Q6_K => "Q6_K"
+        .Q8_K => "Q8_K"
+        .IQ2_XXS => "IQ2_XXS"
+        .IQ2_XS => "IQ2_XS"
+        .IQ3_XXS => "IQ3_XXS"
+        .IQ1_S => "IQ1_S"
+        .IQ4_NL => "IQ4_NL"
+        .IQ3_S => "IQ3_S"
+        .IQ2_S => "IQ2_S"
+        .IQ4_XS => "IQ4_XS"
+        .IQ1_M => "IQ1_M"
+        .TQ1_0 => "TQ1_0"
+        .TQ2_0 => "TQ2_0"
+        .MXFP4 => "MXFP4"
+        .Unknown { code } => "UNKNOWN(${code})"
+    }
+}
+
+/// Number of elements per quantization block (1 for scalar types).
+pub fn QuantKind.block_elements(q: QuantKind) -> u64 {
+    match q {
+        .F32 | .F16 | .BF16 | .I8 | .I16 | .I32 | .I64 | .F64 => 1
+        .Q4_0 | .Q4_1 | .Q5_0 | .Q5_1 | .Q8_0 | .Q8_1 | .IQ4_NL | .MXFP4 => 32
+        .Q2_K | .Q3_K | .Q4_K | .Q5_K | .Q6_K | .Q8_K => 256
+        .IQ2_XXS | .IQ2_XS | .IQ3_XXS | .IQ1_S | .IQ3_S | .IQ2_S | .IQ4_XS | .IQ1_M => 256
+        .TQ1_0 | .TQ2_0 => 256
+        .Unknown { .. } => 0
+    }
+}
+
+/// Byte size of one quantization block (0 if unknown).
+pub fn QuantKind.block_bytes(q: QuantKind) -> u64 {
+    match q {
+        .F32 | .I32 => 4
+        .F16 | .BF16 | .I16 => 2
+        .I8 => 1
+        .I64 | .F64 => 8
+        .Q4_0 => 18
+        .Q4_1 => 20
+        .Q5_0 => 22
+        .Q5_1 => 24
+        .Q8_0 => 34
+        .Q8_1 => 36
+        .Q2_K => 84
+        .Q3_K => 110
+        .Q4_K => 144
+        .Q5_K => 176
+        .Q6_K => 210
+        .Q8_K => 292
+        .IQ2_XXS => 66
+        .IQ2_XS => 74
+        .IQ3_XXS => 98
+        .IQ1_S => 50
+        .IQ4_NL => 18
+        .IQ3_S => 110
+        .IQ2_S => 82
+        .IQ4_XS => 136
+        .IQ1_M => 56
+        .TQ1_0 => 54
+        .TQ2_0 => 66
+        .MXFP4 => 17
+        .Unknown { .. } => 0
+    }
+}
+
+/// Aggregated tensor statistics for a single quantization kind.
+@derive(Copy, Eq, Show, std.Json)
+pub struct QuantBucket {
+    pub kind: QuantKind
+    pub tensor_count: u64
+    pub elements: u64
+    pub bytes: u64
+}
+
+/// Parsed GGUF v1/v2/v3 file summary.
+@derive(Eq, Show, std.Json)
+pub struct GgufSummary {
+    pub version: u32
+    pub tensor_count: u64
+    pub kv_count: u64
+    pub architecture: str = ""
+    pub name: str = ""
+    pub file_type: Option<u32> = .None
+    pub quantization_label: str = ""
+    pub context_length: Option<u64> = .None
+    pub embedding_length: Option<u64> = .None
+    pub block_count: Option<u64> = .None
+    pub head_count: Option<u64> = .None
+    pub head_count_kv: Option<u64> = .None
+    pub vocab_size: Option<u64> = .None
+    pub alignment: u64 = 32
+    pub data_offset: u64 = 0
+    pub total_tensor_elements: u64 = 0
+    pub total_tensor_bytes: u64 = 0
+    pub estimated_params: u64 = 0
+    pub quant_breakdown: Vec<QuantBucket> = []
+}
+
+/// Explicit assumptions used by the memory estimator.
+@derive(Copy, Eq, Show, std.Json)
+pub struct MemoryAssumptions {
+    pub context_len: u64 = 4096
+    pub context_from_metadata: bool = false
+    pub kv_dtype_bytes: u64 = 2
+    pub batch_size: u64 = 512
+    pub overhead_pct: u64 = 10
+    pub overhead_base_bytes: u64 = 268_435_456
+}
+
+/// Estimated RAM/VRAM footprint broken down by component.
+@derive(Copy, Eq, Show, std.Json)
+pub struct MemoryEstimate {
+    pub weights_bytes: u64
+    pub kv_cache_bytes: u64
+    pub kv_cache_exact: bool
+    pub runtime_overhead_bytes: u64
+    pub total_bytes: u64
+    pub assumptions: MemoryAssumptions
+}
+
+/// Indexed record for a single discovered model file or symlink.
+@derive(Eq, Show, std.Json)
+pub struct ModelEntry {
+    pub id: str
+    pub path: str
+    pub resolved_path: Option<str> = .None
+    pub is_symlink: bool = false
+    pub size_bytes: u64
+    pub modified_ns: i64 = 0
+    pub changed_ns: i64 = 0
+    pub identity: FileIdentity
+    pub engine: EngineKind
+    pub extra_engines: Vec<EngineKind> = []
+    pub format: ModelFormat
+    pub model_name: str = ""
+    pub tag_or_revision: str = ""
+    pub prefilter_xxh64: Option<str> = .None
+    pub blake3: Option<str> = .None
+    pub sha256: Option<str> = .None
+    pub expected_sha256: Option<str> = .None
+    pub gguf: Option<GgufSummary> = .None
+    pub memory_estimate: Option<MemoryEstimate> = .None
+}
+
+/// Member of a byte-identical duplicate group.
+@derive(Eq, Show, std.Json)
+pub struct DuplicateMember {
+    pub id: str
+    pub path: str
+    pub engine: EngineKind
+    pub format: ModelFormat
+    pub identity: FileIdentity
+    pub model_name: str = ""
+}
+
+/// Group of distinct physical files sharing identical size and BLAKE3 digest.
+@derive(Eq, Show, std.Json)
+pub struct DuplicateGroup {
+    pub blake3: str
+    pub size_bytes: u64
+    pub distinct_inodes: u64
+    pub recoverable_bytes: u64
+    pub entries: Vec<DuplicateMember>
+}
+
+/// Group of paths already sharing a single physical inode via hard links.
+@derive(Eq, Show, std.Json)
+pub struct HardLinkedGroup {
+    pub identity: FileIdentity
+    pub size_bytes: u64
+    pub paths: Vec<str>
+}
+
+/// Severity of a non-fatal scan or inspection diagnostic.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum DiagnosticSeverity {
+    Info
+    Warning
+    Error
+}
+
+/// Non-fatal diagnostic emitted during directory traversal, hashing, or parsing.
+@derive(Eq, Show, std.Json)
+pub struct ScanDiagnostic {
+    pub severity: DiagnosticSeverity
+    pub code: str
+    pub path: str
+    pub message: str
+}
+
+/// Root directory record stored in the persistent index.
+@derive(Eq, Show, std.Json)
+pub struct RootRecord {
+    pub path: str
+    pub engine: EngineKind
+    pub exists: bool
+    pub files_found: u64 = 0
+}
+
+/// Persistent ModelVault index schema (v1).
+@derive(Eq, Show, std.Json)
+pub struct VaultIndex {
+    pub schema_version: u32 = 1
+    pub created_at_ns: i64 = 0
+    pub updated_at_ns: i64 = 0
+    pub roots: Vec<RootRecord> = []
+    pub entries: Vec<ModelEntry> = []
+    pub diagnostics: Vec<ScanDiagnostic> = []
+}
+
+/// User configuration file schema (v1).
+@derive(Eq, Show, std.Json)
+pub struct VaultConfig {
+    pub schema_version: u32 = 1
+    pub custom_dirs: Vec<str> = []
+    pub ollama_dir: Option<str> = .None
+    pub lmstudio_dir: Option<str> = .None
+    pub hf_cache_dir: Option<str> = .None
+    pub llamacpp_dir: Option<str> = .None
+    pub ignore_patterns: Vec<str> = []
+}
+
+/// Host or simulated filesystem disk space snapshot.
+@derive(Copy, Eq, Show, std.Json)
+pub struct DiskSpace {
+    pub available: bool
+    pub total_bytes: u64
+    pub free_bytes: u64
+    pub available_bytes: u64
+}
+
+/// Single failure entry reported by `modelvault verify`.
+@derive(Eq, Show, std.Json)
+pub struct VerifyFailure {
+    pub id: str
+    pub path: str
+    pub reason: str
+    pub detail: str
+}
+
+/// Single health check item reported by `modelvault doctor`.
+@derive(Eq, Show, std.Json)
+pub struct DoctorCheck {
+    pub name: str
+    pub status: str
+    pub message: str
+    pub path: Option<str> = .None
+}
+
+/// Domain error type for ModelVault operations.
+@derive(Eq, Show)
+pub enum ModelVaultError {
+    Io { kind: str, path: str, message: str }
+    Json { path: str, message: str }
+    MalformedGguf { path: str, offset: u64, reason: str }
+    UnsupportedGguf { path: str, detail: str }
+    FileChangedMidScan { path: str }
+    SymlinkLoop { path: str }
+    IndexCorrupt { path: str, reason: str }
+    InvalidConfig { message: str }
+    NotFound { target: str }
+}
+
+pub fn ModelVaultError.from_io(e: std.sys.IoError, fallback_path: str) -> ModelVaultError {
+    let p = if e.path.is_empty() { fallback_path.clone() } else { e.path.clone() }
+    let kind_str = match e.kind {
+        .NotFound => "NotFound"
+        .Denied => "Denied"
+        .Exists => "Exists"
+        .NotDir => "NotDir"
+        .IsDir => "IsDir"
+        .Invalid => "Invalid"
+        .NotEmpty => "NotEmpty"
+        .TimedOut => "TimedOut"
+        .BrokenPipe => "BrokenPipe"
+        .UnexpectedEof => "UnexpectedEof"
+        .WouldBlock => "WouldBlock"
+        .NotPermitted => "NotPermitted"
+        .Other { code } => "Other(${code})"
+    }
+    ModelVaultError.Io {
+        kind: kind_str,
+        path: p,
+        message: e.kind.message(),
+    }
+}
+
+pub fn ModelVaultError.message(err: ModelVaultError) -> str {
+    match err {
+        .Io { kind, path, message } => "I/O error ($kind) at '$path': $message"
+        .Json { path, message } => "JSON error in '$path': $message"
+        .MalformedGguf { path, offset, reason } => "malformed GGUF '$path' at offset $offset: $reason"
+        .UnsupportedGguf { path, detail } => "unsupported GGUF '$path': $detail"
+        .FileChangedMidScan { path } => "file changed during scan: '$path'"
+        .SymlinkLoop { path } => "symlink loop detected at '$path'"
+        .IndexCorrupt { path, reason } => "corrupt index '$path': $reason"
+        .InvalidConfig { message } => "invalid config: $message"
+        .NotFound { target } => "not found: '$target'"
+    }
+}
+
+/// Encode raw bytes as lowercase hexadecimal string.
+pub fn to_hex_lower(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    let hex = "0123456789abcdef"
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u64()
+        out.push_byte(hex.byte(b >> 4))
+        out.push_byte(hex.byte(b & 15))
+    }
+    out.into_str_lossy()
+}
+
+/// Encode a 64-bit unsigned integer as 16 lowercase hex digits (big-endian display order).
+pub fn u64_to_hex_16(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    let hex = "0123456789abcdef"
+    for i in 0..16u64 {
+        let shift = (15u64 - i) * 4u64
+        let nibble = (v >> shift) & 15u64
+        out.push_byte(hex.byte(nibble))
+    }
+    out.into_str_lossy()
+}
+
+/// Returns true iff `s` is a 64-character lowercase/uppercase hexadecimal string.
+pub fn is_hex_64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 {
+        let c = s.byte(i)
+        let is_digit = c >= '0' && c <= '9'
+        let is_lower = c >= 'a' && c <= 'f'
+        let is_upper = c >= 'A' && c <= 'F'
+        if !is_digit && !is_lower && !is_upper {
+            return false
+        }
+    }
+    true
+}
+
+/// Format a byte count into a human-readable IEC unit string (B, KiB, MiB, GiB, TiB).
+pub fn format_bytes_human(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    let units: [str; 4] = ["KiB", "MiB", "GiB", "TiB"]
+    let div: u64 = 1024
+    let idx: u64 = 0
+    while idx < 3 && (bytes / div) >= 1024 {
+        div = div * 1024
+        idx += 1
+    }
+    let whole = bytes / div
+    let rem = bytes % div
+    let frac = (rem * 100) / div
+    let frac_str = if frac < 10 { "0$frac" } else { "$frac" }
+    let unit = units[idx]
+    "${whole}.${frac_str} $unit"
+}

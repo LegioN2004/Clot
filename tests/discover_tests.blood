@@ -48,7 +48,7 @@ priv fn has_engine(entry: modelvault.model.ModelEntry, target: modelvault.model.
 }
 
 test "M2 discover Ollama manifests, blobs, GGUF magic, missing blob, and malformed manifest" {
-    provide { std.sys.MemFs, std.sys.Env.Empty } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed } {
         let root = "/ollama_models"
         std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/llama3.2")?
         std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/broken")?
@@ -111,7 +111,7 @@ test "M2 discover Ollama manifests, blobs, GGUF magic, missing blob, and malform
 }
 
 test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/lms/lmstudio-community/Qwen2.5-7B-GGUF")?
         std.sys.Fs.make_dir_all("/lms/mlx-community/Phi-4-4bit")?
         std.sys.Fs.write_atomic("/lms/lmstudio-community/Qwen2.5-7B-GGUF/qwen2.5-7b-q4_k_m.gguf", b"gguf-bytes")?
@@ -227,7 +227,7 @@ test "M2 discover Hugging Face cache nested snapshots, blob symlinks, empty snap
 
 test "M2 discover custom dirs, ignore patterns, empty dirs, permission denied, and symlink loops" {
     // 1. Custom dirs + ignore patterns + empty dirs + FaultFs permission denied on MemFs
-    provide { std.sys.MemFs, std.sys.Env.Empty } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/custom/ok")?
         std.sys.Fs.make_dir_all("/custom/denied")?
         std.sys.Fs.make_dir_all("/empty_custom")?
@@ -361,5 +361,123 @@ test "M2 discover consolidates cross-adapter overlaps without collapsing distinc
         assert drep.hard_linked_groups.len() == 1
         assert drep.duplicate_groups.is_empty()
         assert drep.total_recoverable_bytes == 0
+    }
+}
+
+test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glob, and HF confinement" {
+    // 1. QA-023 & QA-017: Ollama manifests-v2/ + shared blob across manifests + deduplicated files_found
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        let root = "/ollama_v2"
+        std.sys.Fs.make_dir_all("$root/manifests/registry.ollama.ai/library/smollm")?
+        std.sys.Fs.make_dir_all("$root/manifests-v2/ollama.com/library/smollm2")?
+        std.sys.Fs.make_dir_all("$root/blobs")?
+
+        let hex_v2 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        let gguf_blob = make_minimal_gguf_header("llama")
+        std.sys.Fs.write_atomic("$root/blobs/sha256-$hex_v2", gguf_blob.view_of())?
+
+        let manifest = """
+        {
+          "schemaVersion": 2,
+          "layers": [
+            { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$hex_v2" }
+          ]
+        }
+        """
+        std.sys.write_text("$root/manifests-v2/ollama.com/library/smollm2/135m", manifest)?
+        // Legacy manifest referencing same blob must not inflate files_found
+        std.sys.write_text("$root/manifests/registry.ollama.ai/library/smollm/alias", manifest)?
+
+        let cfg = modelvault.model.VaultConfig { ollama_dir: .Some(root) }
+        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: cfg,
+            use_env_defaults: false,
+            parse_gguf: true,
+        })
+        assert res.entries.len() == 1
+        assert res.roots[0].files_found == 1
+        assert !has_diag(res.diagnostics.view_of(), "unreferenced_ollama_blob")
+
+        // QA-019: un-anchored ignore pattern "tmp" must NOT skip /tmp/models/keep.gguf,
+        // while internal wildcard "foo*.gguf" matches foo_bar.gguf
+        std.sys.Fs.make_dir_all("/tmp/models")?
+        std.sys.Fs.write_atomic("/tmp/models/keep.gguf", b"keep")?
+        std.sys.Fs.write_atomic("/tmp/models/foo_bar.gguf", b"drop")?
+        let icfg = modelvault.model.VaultConfig {
+            custom_dirs: ["/tmp/models"],
+            ignore_patterns: ["tmp", "foo*.gguf"],
+        }
+        let ires = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: icfg,
+            use_env_defaults: false,
+        })
+        assert ires.entries.len() == 1
+        assert ires.entries[0].path == "/tmp/models/keep.gguf"
+    }
+
+    // 2. QA-005, QA-006, QA-020, QA-027 on real TempDir
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_disc_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Cross-adapter symlink + regular file + sibling hard link (QA-005, QA-027)
+        let custom_dir = std.path.join(root, "custom")
+        let llama_dir = std.path.join(root, "llama")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.Fs.make_dir_all(llama_dir)?
+        let a_path = std.path.join(custom_dir, "a.gguf")
+        let b_path = std.path.join(custom_dir, "b.gguf")
+        std.sys.Fs.write_atomic(a_path, b"HARDLINK-PAYLOAD-32-BYTES-XXXXXX")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(a_path), std.path.OsPath.from_str(b_path))?
+        std.sys.Fs.symlink(a_path, std.path.join(llama_dir, "sym_a.gguf"))?
+        // Same-engine symlink inside llama_dir pointing to sym target (QA-006)
+        std.sys.Fs.symlink(a_path, std.path.join(llama_dir, "sym_a2.gguf"))?
+
+        let cfg = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(llama_dir),
+            custom_dirs: [custom_dir],
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                use_env_defaults: false,
+            })
+        }
+        // Expect 2 entries: regular a.gguf (promoted over sym_a/sym_a2) + regular b.gguf
+        assert res.entries.len() == 2
+        let saw_promoted = false
+        for i in 0..res.entries.len() {
+            let e = res.entries.get_view(i)
+            let .Some(item) = e else { continue }
+            if item.path == a_path {
+                assert !item.is_symlink
+                assert item.engine == modelvault.model.EngineKind.Custom
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                saw_promoted = true
+            }
+        }
+        assert saw_promoted
+        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        assert drep.hard_linked_groups.len() == 1
+        assert drep.hard_linked_groups[0].paths.len() == 2
+
+        // QA-020: HF symlink pointing outside <repo>/blobs/ must NOT adopt external SHA-256
+        let hf_root = std.path.join(root, "hf")
+        let ext_blobs = std.path.join(root, "external/blobs")
+        let ext_sha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        let snap = std.path.join(hf_root, "models--org--esc/snapshots/main")
+        std.sys.Fs.make_dir_all(ext_blobs)?
+        std.sys.Fs.make_dir_all(snap)?
+        std.sys.Fs.write_atomic(std.path.join(ext_blobs, ext_sha), b"ext")?
+        std.sys.Fs.symlink(std.path.join(ext_blobs, ext_sha), std.path.join(snap, "m.gguf"))?
+        let hf_res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
+                use_env_defaults: false,
+            })
+        }
+        assert hf_res.entries.len() == 1
+        assert hf_res.entries[0].expected_sha256.is_none()
     }
 }

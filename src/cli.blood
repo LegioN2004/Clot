@@ -145,6 +145,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     std.sys.Clock,
     std.tasks.Tasks,
     modelvault.fs.StorageInfo,
+    std.sys.Random,
 } {
     let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.1.0", args)
     let parsed = match parsed_res {

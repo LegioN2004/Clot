@@ -2,13 +2,29 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `1b372489acdc8c2926dd3d3be2a9aeaa532e1232` (`1b37248`, baseline `c8d96c0`; prior re-verification `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8 & §9)  
+**Reviewed Target:** `agent/dev` @ `63a14b229b7a958eb2a4eab0318b0b188dca0ba9` (`63a14b2`, `1b37248..63a14b2`; prior `1b37248`, `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8, §9 & §10)  
 **Date:** 2026-12-28  
 
 ---
 
-## 0. Updated Verification Verdict (`agent/dev` @ `1b37248` + macOS `15.8.3` Re-Test)
+## 0. Updated Verification Verdict (`agent/dev` @ `63a14b2`, `1b37248..63a14b2`)
+
+- **Release Decision:** **PASS — Approve `v0.1.0` Read-Only Release** *(conditional only on external macOS `15.8.3` confirmation of `63a14b2` + real Ollama `0.40.17` smoke check)*.
+- **What Closed (`1b37248..63a14b2`):**
+  - **`REG-1` (HIGH) & `REG-2` (MEDIUM) Verified Fixed:** Symlinked-root parity verified across both the 10-entry Linux repro (`3837` B, `count=10`) and the 26-entry / `2,144,198,788`-B fixture spec (`real_root` vs `sym_root`, nested 2-hop `sym2 -> sym1 -> real`, symlinked `blobs/`), including `--live` parity for `storage` and `duplicates`, `storage.logical_bytes == storage.by_format[0].logical_bytes == sum(by_engine)`, non-null HF `expected_sha256` matching `sha256`, `QA-020` escape confinement, `QA-005` hard-link separation, and `SmolLM2-135M-Instruct-Q8_0` consolidation (`is_symlink: false`, `engine: "Custom"`, `extra_engines: ["LlamaCpp"]`).
+  - **`OBS-2`, `OBS-3`, & APFS Portability (Primary Paths):** `OBS-2` fixed for `LlamaCpp -> Custom` (`model_name: "SmolLM2-135M-Instruct-Q8_0"`); `OBS-3` fixed for `gguf_invalid` / `[malformed]` in `list` (distinct from unparsed GGUF, including raw pre-`5c9976a` v1 indices) and cold-scan `unique_inodes_hashed` (`9`/`25`); APFS non-UTF-8 test portability fixed on `agent/dev` (`e38bc3d`, unconditional `MockNonUtf8ListFs` coverage + `EINVAL`/`EILSEQ`/`.MacOs` handling).
+  - **Verification Gates & Safety Boundary (`63a14b2`):** `blood 0.0.25` (`#e480e909`), `blood check` (`ok`), `blood lint` (`0` err, `0` warn, `7` advice), `blood test` (`42/42`, incl. `non-UTF-8` `2/2`, `M4` `7/7`), VM property suite (`3/3`, `cases=8`), `phase0` (`19/19`), release binary (`2,095,496` B / `2.00 MiB`), `blood bench`, `./scripts/bench.sh`, `BUG-4` (`4,697,620,480` B, `kv_cache_exact: true`), `10/10` SHA-256 parity, `verify --all` malformed/tampered detection (`rc=1`), and read-only boundary (`snapshot_unchanged: True` across `38/38` items over all `7` CLI subcommands).
+- **Non-Blocking Follow-Up Backlog (`v0.1.x` / `v0.2.0`):**
+  1. **`QA-030` (Medium — `src/ops.blood:502-503, 554-556, 592-596, 702`):** On warm/cached and partial-hit `scan --hash`, `hashed_count` includes cached entries while `unique_inodes_hashed` only counts newly disk-hashed inodes (e.g., `hashed_count: 3, unique_inodes_hashed: 0` on a warm re-scan; `(4, 1)` on partial hit). Track cached-hit unique inodes or split newly-hashed vs cached counts.
+  2. **`QA-031` (Low — `src/discover.blood:266-268, 321-323`):** `promote_regular_over_symlink` unconditionally overwrites `existing.model_name` when `!incoming.model_name.is_empty()`, clobbering structured `HuggingFace` (`"org/x"`) or `LmStudio` (`"org/lms-repo"`) names when the backing file also resides under `custom_dirs`. Restrict overwrite to empty or filename-derived (`LlamaCpp`/`Custom`) names.
+  3. **`QA-032` (Low — `src/ops.blood:500, 629-658, 897-916`):** Incremental `scan --path <other_dir>` (without `--rebuild`) overwrites `diagnostics` without backfilling `gguf_invalid` from `prev_idx.diagnostics`, flipping `malformed.gguf` back to `gguf_invalid: false` on legacy pre-`5c9976a` v1 indices. Also remove the unconsumed `gguf_invalid` backfill loop in `run_duplicates`, and add a raw-JSON v1 index test omitting `"gguf_invalid"` (`tests/cli_e2e_tests.blood:868-909`).
+  4. **`QA-033` (Low — `src/discover.blood:374-381`):** When two earlier-adapter symlinks point to two hard-linked regular files (`s1 -> hl1`, `s2 -> hl2`), `by_symlink_inode` folds `s2` into `s1` before `Custom` runs, omitting `extra_engines: ["LlamaCpp"]` on `hl2` (`HardLinkedGroup` remains accurate).
+  5. **`PERF-1` (Info/Low — `src/discover.blood:358-362`, `docs/PROGRESS.md`):** Calling `Fs.resolve` per regular file in `add_consolidated_entry` raised `5,000`-file scan latency from `74.58 ms` / `71.89 ms` (`1b37248`) to `130.22 ms` cold / `134.72 ms` warm (`63a14b2`). Cache `Fs.resolve(parent_dir)` per directory if optimizing `v0.1.x`, and refresh `docs/PROGRESS.md` baselines.
+  6. **`OBS-1` (Low — `src/ops.blood:1789-1793` vs `1127-1148`):** `doctor` `disk_space` still emits `6` checks (path-only dedup) vs `storage.disks[]` (`1` disk via `st.dev` dedup).
+  7. **`agent/qa` QA Test Suite Sync (`v0.2.0` rebase):** Add `std.sys.Random.Fixed` / `std.sys.Random` to `tests/qa_fs_concurrency_tests.blood` and `tests/qa_gguf_cli_tests.blood`, update the oversized-`MutateOnRead` assertion (`tests/qa_fs_concurrency_tests.blood:398`) for `QA-003` `max_len=65536` clamping, and make `tests/qa_gguf_cli_tests.blood:443-455` APFS-portable (match `e38bc3d` `EINVAL`/`EILSEQ`/`.MacOs` + `MemFs`).
+
+### 0.1 Prior Hold Verdict (`agent/dev` @ `1b37248` + macOS `15.8.3` Re-Test)
 
 - **Release Decision:** **HOLD `v0.1.0` Sign-Off — Changes Requested (`REG-1` HIGH, `REG-2` MEDIUM)** on `agent/dev` @ `1b37248`.
 - **What Closed (`52566df..1b37248`):**
@@ -27,7 +43,7 @@
   2. `list.count` and `storage.logical_bytes == storage.by_format[0].logical_bytes` match resolved-root results (`list.count == 26` and `2,144,198,788` on the macOS fixture spec).
   3. `linked_q8_from_custom.gguf` consolidates with `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf` (`extra_engines: ["LlamaCpp"]`).
 
-### 0.1 Prior Conditional Verdict (`agent/dev` @ `52566df`)
+### 0.2 Prior Conditional Verdict (`agent/dev` @ `52566df`)
 
 - **Release Decision: PASS — Approve `v0.1.0` Read-Only Release** *(conditional on one real-Ollama `0.40.17` macOS Sequoia smoke check for `QA-023`)*.
 - **Remediation Coverage:** **27/28** findings (`QA-001`–`QA-028`) **Verified Fixed**; **`QA-024`** **Mitigated** via explicit `recoverable_bytes_mode: "logical_upper_bound"` labeling (native APFS/FIEMAP clone detection deferred to `v0.2.0` / platform FFI); all **6** `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocol flaws **Verified Resolved**.

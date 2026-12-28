@@ -95,6 +95,9 @@ pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { mo
                 std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
             }
             if got == 0 { break }
+            if got > st.len - total_read {
+                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            }
             h.update(buf.view_of())
             total_read += got
         }
@@ -169,6 +172,9 @@ pub fn compute_full_hashes_with_buf(
             std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
         }
         if got == 0 { break }
+        if got > pre_stat.len - total_read {
+            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        }
         b3.update(buf.view_of())
         if want_sha256 {
             s256.update(buf.view_of())

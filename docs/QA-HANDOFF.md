@@ -2,13 +2,32 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Baseline:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`) → **Re-Verified:** `agent/dev` @ `52566df42212c16e1477edf7a27652a655ab3b85` (`52566df`, baseline `a598ccb`)  
-**Full Report:** `docs/QA-REPORT.md` (§8 Re-Verification Audit)  
-**Date:** 2026-12-28 (re-verification complete)
+**Reviewed Target:** `agent/dev` @ `1b372489acdc8c2926dd3d3be2a9aeaa532e1232` (`1b37248`, baseline `c8d96c0`; prior re-verification `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8 & §9)  
+**Date:** 2026-12-28  
 
 ---
 
-## 0. Re-Verification Verdict (`agent/dev` @ `52566df`)
+## 0. Updated Verification Verdict (`agent/dev` @ `1b37248` + macOS `15.8.3` Re-Test)
+
+- **Release Decision:** **HOLD `v0.1.0` Sign-Off — Changes Requested (`REG-1` HIGH, `REG-2` MEDIUM)** on `agent/dev` @ `1b37248`.
+- **What Closed (`52566df..1b37248`):**
+  - `QA-029` (`45fc79b`, `0316de8`) and all 3 minor nits (`1c15487` `MAX_TENSOR_TABLE_BYTES` post-entry check, `f55c342` `blake3:` syntax validation prior to index load, `b3b5c11` `docs/ARCHITECTURE.md` `manifests-v2/**` note) are **Verified Fixed**.
+  - **Linux Verification Gates (`1b37248`):** `blood check` (`ok`), `blood lint` (exit `0`, `0` errors / `0` warnings / `7` pre-existing `advice`), `blood test` (`36/36`), `blood test --engine vm -k "(VM)"` (`3/3`, `cases=8` each), `phase0` (`ok: check`, `0` lint findings, `19/19`), release binary (`blood build modelvault.main --release --opt 3`, `2,075,016` B, `--version` = `0.1.0`), `blood bench` (`bench_gguf_parse_header` = `18,927 ns/iter`, `520.7 MB/s`), and `./scripts/bench.sh` (all 8 metrics) pass cleanly.
+  - **Confirmed Fixes & Boundaries:** `BUG-1` (Ollama `manifests-v2/` discovery + unreferenced blob exclusion), `BUG-2` (`HardLinkedGroup` ignores symlinks and groups `nlink >= 2`), `BUG-3` (`recoverable_bytes_mode: "logical_upper_bound"`), `BUG-4` (Qwen3 `key_length=128, value_length=128` -> `4,697,620,480` B, `kv_cache_exact: true`), `OBS-1` (`storage.disks[]` deduplicated by `st.dev`), SHA-256 parity (`10/10` Linux, `28/28` macOS), `verify --all` malformed GGUF / hash-mismatch rejection, and the read-only safety boundary (`snapshot_unchanged` across all 7 subcommands) are **Verified Intact**.
+- **Prioritized Remediation Checklist for `agent/dev` (Required / Recommended before `v0.1.0` final sign-off):**
+  1. **`REG-1` (HIGH — `src/discover.blood:813-838`, introduced in `c477024`):** Canonicalize `blobs_dir` via `Fs.resolve` (with `std.path.normalize` fallback) inside `extract_hf_blob_sha256` before checking `norm_target_fwd.starts_with(prefix_fwd)`. Under symlinked roots (e.g., macOS `/tmp -> /private/tmp` or Linux `sym_root -> real_root`), `walk_tree` resolves `resolved_path` via `Fs.resolve` while `repo_dir`/`blobs_dir` retain the unresolved symlink prefix, causing `expected_sha256` to drop to `null` for all HF models. Canonicalizing `blobs_dir` restores HF `expected_sha256` while preserving `QA-020` escape confinement.
+  2. **`REG-2` (MEDIUM — `src/discover.blood:335-396`, introduced in `c477024`):** Canonicalize consolidation keys in `add_consolidated_entry` (resolve parent/file path via `Fs.resolve` or index regular files consistently in `by_canon` / `by_symlink_inode`) so regular-first same-engine symlinks (`anchor_q4.gguf` + `symlink_q4.gguf`) and symlink-first cross-engine entries (`llamacpp/linked_q8_from_custom.gguf` + `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf`) consolidate identically under symlinked roots. Currently, unresolved `norm_path` (`sym_root/...`) misses canonical `norm_canon` (`real_root/...`), inflating `list.count`/`duplicates` and causing `storage.logical_bytes != storage.by_format[0].logical_bytes`.
+  3. **`OBS-2` (Low/Partial — `src/discover.blood:298-332`):** Update `model_name` (or prefer the regular backing file's extracted `model_name` when `promote_regular_over_symlink` promotes a symlinked entry) so `SmolLM2-135M-Instruct-Q8_0.gguf` does not retain `"linked_q8_from_custom"` when consolidated after `LlamaCpp`.
+  4. **`OBS-3` (Low/Open — `src/discover.blood:230-249`, `src/ops.blood:553, 586, 744-834`):** Mark malformed `.gguf` entries in `list` (`gguf_invalid` / diagnostic indicator) rather than leaving them indistinguishable from unparsed `.gguf` entries, and clarify or align `run_scan --hash` JSON `hashed_count` / `total_bytes` (currently summed per logical `ModelEntry`) vs unique physical inodes hashed (`need_hash_paths.len()` printed to `stderr`).
+  5. **APFS Non-UTF-8 Portability (`tests/hash_dedup_tests.blood:197-200`, and note `tests/qa_gguf_cli_tests.blood:443-455` for QA suite sync):** Use `MemFs` / mock `list_lossless` (or explicit `EILSEQ`/`EINVAL` handling on APFS) so `blood test` passes `36/36` on macOS APFS without requiring raw `0xFF` filenames on `Host` APFS (`std.sys.Fs.open_mode_os` fails with `std.sys.IoError` at fixture creation on APFS).
+- **Mandatory Post-Fix Acceptance Criteria (Symlinked Root Verification):**
+  Verify fixes under a symlinked root path (`sym_root -> real_root` on Linux and `/tmp -> /private/tmp` on macOS):
+  1. Both Hugging Face models have non-null `expected_sha256`.
+  2. `list.count` and `storage.logical_bytes == storage.by_format[0].logical_bytes` match resolved-root results (`list.count == 26` and `2,144,198,788` on the macOS fixture spec).
+  3. `linked_q8_from_custom.gguf` consolidates with `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf` (`extra_engines: ["LlamaCpp"]`).
+
+### 0.1 Prior Conditional Verdict (`agent/dev` @ `52566df`)
 
 - **Release Decision: PASS — Approve `v0.1.0` Read-Only Release** *(conditional on one real-Ollama `0.40.17` macOS Sequoia smoke check for `QA-023`)*.
 - **Remediation Coverage:** **27/28** findings (`QA-001`–`QA-028`) **Verified Fixed**; **`QA-024`** **Mitigated** via explicit `recoverable_bytes_mode: "logical_upper_bound"` labeling (native APFS/FIEMAP clone detection deferred to `v0.2.0` / platform FFI); all **6** `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocol flaws **Verified Resolved**.

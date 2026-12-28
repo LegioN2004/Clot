@@ -11,6 +11,7 @@ pub struct DedupReport {
     pub hard_linked_groups: Vec<modelvault.model.HardLinkedGroup>
     pub total_duplicate_files: u64
     pub total_recoverable_bytes: u64
+    pub recoverable_bytes_mode: str = "logical_upper_bound"
     pub hard_linked_saved_bytes: u64
     pub unique_physical_bytes: u64
     pub total_logical_bytes: u64
@@ -75,9 +76,20 @@ priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
     std.Ordering.Equal
 }
 
+priv fn digest_matches_entry(
+    d: modelvault.hash.HashDigest,
+    entry: modelvault.model.ModelEntry,
+) -> bool {
+    d.size_bytes == entry.size_bytes
+        && d.modified_ns == entry.modified_ns
+        && d.changed_ns == entry.changed_ns
+        && d.identity.key() == entry.identity.key()
+}
+
 /// Detect hard-linked groups and byte-identical duplicate groups across `entries`.
 /// Pipeline:
-/// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup`, 0 recoverable).
+/// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup` only for
+///    regular non-symlink entries sharing an inode with `nlink >= 2`).
 /// 2. Group unique physical files (`size_bytes > 0`) by exact size.
 /// 3. Prefilter size-colliding files via `compute_prefilter_xxh64`.
 /// 4. Validate live `stat_follow_os` before reusing indexed `blake3`, or compute streaming
@@ -86,13 +98,13 @@ priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
 pub fn find_duplicates(
     entries: [modelvault.model.ModelEntry],
     concurrency: u64,
-) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks } {
+) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks, std.sys.Random } {
     let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
     let hard_linked_groups: Vec<modelvault.model.HardLinkedGroup> = []
     let duplicate_groups: Vec<modelvault.model.DuplicateGroup> = []
 
-    let seen_paths: Set<str> = Set.new()
-    let phys_map: Map<str, u64> = Map.new()
+    let seen_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
+    let phys_map: std.SecureMap<str, u64> = modelvault.model.new_secure_map()
     let phys_groups: Vec<PhysicalGroup> = []
 
     let total_logical_bytes: u64 = 0
@@ -102,18 +114,24 @@ pub fn find_duplicates(
     let files_prefiltered: u64 = 0
     let files_hashed: u64 = 0
 
-    // Step 1: Hard-link identity collapse
+    // Step 1: Hard-link identity collapse (and avoid double-counting symlink aliases)
     for idx in 0..entries.len() {
         let entry = entries[idx]
         if seen_paths.contains(entry.path) {
             continue
         }
-        seen_paths.insert(entry.path.clone())
-        total_logical_bytes += entry.size_bytes
+        seen_paths.insert(entry.path.clone(), true)
+        if !entry.is_symlink {
+            total_logical_bytes = total_logical_bytes.saturating_add(entry.size_bytes)
+        }
 
         let pk = physical_key(entry)
         if phys_map.get_view(pk) is .Some(pidx_view) {
             let pidx = pidx_view
+            // Prefer a regular backing file as representative over an earlier symlink entry
+            if entries[phys_groups[pidx].rep_idx].is_symlink && !entry.is_symlink {
+                phys_groups[pidx].rep_idx = idx
+            }
             phys_groups[pidx].member_indices.push(idx)
         } else {
             let new_idx = phys_groups.len()
@@ -123,34 +141,49 @@ pub fn find_duplicates(
                 member_indices: [idx],
             })
             phys_map.insert(move pk, new_idx)
-            unique_physical_bytes += entry.size_bytes
+            unique_physical_bytes = unique_physical_bytes.saturating_add(entry.size_bytes)
         }
     }
 
-    // Record hard-linked groups (0 recoverable bytes)
+    // Add logical bytes for symlink-only physical groups (no regular backing entry seen)
+    // and record true HardLinkedGroups (non-symlink entries sharing an inode with nlink >= 2).
     for pg in phys_groups {
-        if pg.member_indices.len() >= 2 {
-            let rep = entries[pg.rep_idx]
-            let paths: Vec<str> = Vec.with_capacity(pg.member_indices.len())
-            for mi in pg.member_indices {
-                paths.push(entries[mi].path.clone())
+        let rep = entries[pg.rep_idx]
+        let reg_paths: Vec<str> = []
+        let max_nlink: u64 = 0
+        for mi in pg.member_indices {
+            if !entries[mi].is_symlink {
+                reg_paths.push(entries[mi].path.clone())
+                if entries[mi].identity.nlink > max_nlink {
+                    max_nlink = entries[mi].identity.nlink
+                }
             }
-            hard_linked_saved_bytes += (pg.member_indices.len() - 1) * pg.size_bytes
+        }
+        if reg_paths.is_empty() {
+            total_logical_bytes = total_logical_bytes.saturating_add(pg.size_bytes)
+        } else if reg_paths.len() >= 2 && max_nlink >= 2 {
+            let saved = (reg_paths.len() - 1).saturating_mul(pg.size_bytes)
+            hard_linked_saved_bytes = hard_linked_saved_bytes.saturating_add(saved)
+            let hl_id = modelvault.model.FileIdentity {
+                dev: rep.identity.dev,
+                inode_low: rep.identity.inode_low,
+                inode_high: rep.identity.inode_high,
+                nlink: max_nlink,
+            }
             hard_linked_groups.push(modelvault.model.HardLinkedGroup {
-                identity: rep.identity,
+                identity: hl_id,
                 size_bytes: pg.size_bytes,
-                paths,
+                paths: reg_paths,
             })
         }
     }
 
     // Step 2: Group unique physical files (> 0 bytes) by size
-    let size_buckets: Map<u64, Vec<u64>> = Map.new()
+    let size_buckets: std.SecureMap<u64, Vec<u64>> = modelvault.model.new_secure_map()
     for pidx in 0..phys_groups.len() {
         let sz = phys_groups[pidx].size_bytes
         if sz == 0 { continue }
         if size_buckets.get_view(sz) is .Some(_) {
-            // Re-fetch mut via insert or update: build list
             let existing = size_buckets.remove(sz) ?? []
             existing.push(pidx)
             size_buckets.insert(sz, move existing)
@@ -170,7 +203,7 @@ pub fn find_duplicates(
     }
 
     // Step 3: XXH64 prefilter on size-colliding files
-    let prefilter_buckets: Map<str, Vec<u64>> = Map.new()
+    let prefilter_buckets: std.SecureMap<str, Vec<u64>> = modelvault.model.new_secure_map()
     for pidx in size_candidates {
         let rep = entries[phys_groups[pidx].rep_idx]
         let pf_res = try modelvault.hash.compute_prefilter_xxh64(rep.path)
@@ -212,13 +245,15 @@ pub fn find_duplicates(
                 let rep = entries[phys_groups[pidx].rep_idx]
                 let reused = false
                 if rep.blake3 is .Some(cached_b3) {
-                    if modelvault.model.is_hex_64(cached_b3) && live_stat_matches_entry(rep) {
-                        verified.push(VerifiedCandidate {
-                            phys_idx: pidx,
-                            size_bytes: rep.size_bytes,
-                            blake3: cached_b3.clone(),
-                        })
-                        reused = true
+                    if modelvault.model.normalize_hex_64(cached_b3) is .Some(norm_b3) {
+                        if live_stat_matches_entry(rep) {
+                            verified.push(VerifiedCandidate {
+                                phys_idx: pidx,
+                                size_bytes: rep.size_bytes,
+                                blake3: norm_b3,
+                            })
+                            reused = true
+                        }
                     }
                 }
                 if !reused {
@@ -238,6 +273,15 @@ pub fn find_duplicates(
             files_hashed += 1
 
             if outcome.digest is .Some(d) {
+                let rep = entries[phys_groups[pidx].rep_idx]
+                if !digest_matches_entry(d, rep) {
+                    skipped_changed_files += 1
+                    diagnostics.push(mid_scan_diag(
+                        outcome.path.clone(),
+                        "file metadata changed between discovery and hashing; excluded from deduplication",
+                    ))
+                    continue
+                }
                 verified.push(VerifiedCandidate {
                     phys_idx: pidx,
                     size_bytes: d.size_bytes,
@@ -261,7 +305,7 @@ pub fn find_duplicates(
     }
 
     // Step 5: Group verified files by (size_bytes, blake3) and compute recoverable bytes
-    let digest_buckets: Map<str, Vec<u64>> = Map.new()
+    let digest_buckets: std.SecureMap<str, Vec<u64>> = modelvault.model.new_secure_map()
     for v in verified {
         let dkey = "${v.size_bytes}:${v.blake3}"
         let cur = digest_buckets.remove(dkey) ?? []
@@ -277,8 +321,8 @@ pub fn find_duplicates(
             let distinct_inodes = phys_list.len()
             let first_pg = phys_groups[phys_list[0]]
             let sz = first_pg.size_bytes
-            let recoverable = (distinct_inodes - 1) * sz
-            total_recoverable_bytes += recoverable
+            let recoverable = (distinct_inodes - 1).saturating_mul(sz)
+            total_recoverable_bytes = total_recoverable_bytes.saturating_add(recoverable)
 
             // Extract blake3 after "<size>:"
             let b3_hex = ""
@@ -321,6 +365,16 @@ pub fn find_duplicates(
     hard_linked_groups.sort_by { a, b =>
         if a.size_bytes > b.size_bytes { return std.Ordering.Less }
         if a.size_bytes < b.size_bytes { return std.Ordering.Greater }
+        let pa = if a.paths.is_empty() { "" } else { a.paths[0] }
+        let pb = if b.paths.is_empty() { "" } else { b.paths[0] }
+        let pc = cmp_str_asc(pa, pb)
+        if !(pc is .Equal) { return pc }
+        if a.identity.dev < b.identity.dev { return std.Ordering.Less }
+        if a.identity.dev > b.identity.dev { return std.Ordering.Greater }
+        if a.identity.inode_high < b.identity.inode_high { return std.Ordering.Less }
+        if a.identity.inode_high > b.identity.inode_high { return std.Ordering.Greater }
+        if a.identity.inode_low < b.identity.inode_low { return std.Ordering.Less }
+        if a.identity.inode_low > b.identity.inode_low { return std.Ordering.Greater }
         std.Ordering.Equal
     }
 
@@ -329,6 +383,7 @@ pub fn find_duplicates(
         hard_linked_groups,
         total_duplicate_files,
         total_recoverable_bytes,
+        recoverable_bytes_mode: "logical_upper_bound",
         hard_linked_saved_bytes,
         unique_physical_bytes,
         total_logical_bytes,

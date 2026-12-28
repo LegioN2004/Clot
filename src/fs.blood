@@ -1,0 +1,717 @@
+namespace modelvault.fs
+
+// Iterative symlink-safe directory traversal, FaultFs failure-injection layer,
+// and StorageInfo service.
+
+/// Configuration options for iterative directory traversal.
+@derive(Copy, Eq, Show)
+pub struct WalkOptions {
+    pub max_depth: u64 = 64
+    pub follow_file_symlinks: bool = true
+    pub follow_dir_symlinks: bool = true
+    pub max_entries: u64 = 1_000_000
+}
+
+/// Discovered regular file (or resolved symlink to a regular file).
+@derive(Eq, Show)
+pub struct WalkEntry {
+    pub path: str
+    pub resolved_path: Option<str>
+    pub is_symlink: bool
+    pub size_bytes: u64
+    pub modified_ns: i64
+    pub changed_ns: i64
+    pub identity: modelvault.model.FileIdentity
+}
+
+/// Output of `walk_tree`, including non-fatal traversal diagnostics.
+@derive(Eq, Show)
+pub struct WalkResult {
+    pub entries: Vec<WalkEntry>
+    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+    pub dirs_visited: u64
+}
+
+struct WalkFrame {
+    is_exit: bool
+    path: str
+    depth: u64
+    id_key: Option<modelvault.model.FileIdKey>
+}
+
+priv fn contains_id(ids: [modelvault.model.FileIdKey], target: modelvault.model.FileIdKey) -> bool {
+    for i in 0..ids.len() {
+        if ids[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn diag_warning(move code: str, move path: str, move message: str) -> modelvault.model.ScanDiagnostic {
+    modelvault.model.ScanDiagnostic {
+        severity: modelvault.model.DiagnosticSeverity.Warning,
+        code,
+        path,
+        message,
+    }
+}
+
+priv fn classify_io_diagnostic(err: std.sys.IoError, fallback_path: str) -> modelvault.model.ScanDiagnostic {
+    let p = if err.path.is_empty() { fallback_path.clone() } else { err.path.clone() }
+    match err.kind {
+        .Denied | .NotPermitted => diag_warning("permission_denied", move p, "permission denied: ${err.kind.message()}")
+        .NotFound | .NotDir => diag_warning("broken_symlink", move p, "broken symlink or missing target: ${err.kind.message()}")
+        .Other { code } if code == std.os.ELOOP => diag_warning("symlink_loop", move p, "symbolic link loop detected (ELOOP)")
+        _ => diag_warning("io_error", move p, "I/O error during scan: ${err.kind.message()}")
+    }
+}
+
+priv fn resolve_symlink_target(path: str) -> Option<str> needs { std.sys.Fs } {
+    let r = try std.sys.Fs.resolve(path)
+    if r is .Ok(resolved) {
+        return .Some(resolved)
+    }
+    let rl = try std.sys.Fs.read_link(path)
+    match rl {
+        .Ok(target) => .Some(target)
+        .Err(std.sys.IoError { .. }) => .None
+    }
+}
+
+/// Iteratively traverse `root` without recursion, tracking ancestor inode IDs for
+/// true symlink cycles separately from `visited_dirs` for silent DAG deduplication.
+pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.Fs } {
+    let entries: Vec<WalkEntry> = []
+    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
+    let dirs_visited: u64 = 0
+    let max_entries_warned = false
+
+    let root_stat_res = try std.sys.Fs.stat(root)
+    let root_stat = match root_stat_res {
+        .Ok(st) => st
+        .Err(e) => {
+            if !(e.kind is .NotFound) {
+                diagnostics.push(classify_io_diagnostic(e, root))
+            }
+            return WalkResult { entries, diagnostics, dirs_visited }
+        }
+    }
+
+    let stack: Vec<WalkFrame> = []
+    match root_stat.kind {
+        .File => {
+            entries.push(WalkEntry {
+                path: root.clone(),
+                resolved_path: .None,
+                is_symlink: false,
+                size_bytes: root_stat.len,
+                modified_ns: root_stat.modified.ns,
+                changed_ns: root_stat.changed.ns,
+                identity: modelvault.model.FileIdentity.from_stat(root_stat),
+            })
+            return WalkResult { entries, diagnostics, dirs_visited }
+        }
+        .Symlink => {
+            let follow_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))
+            match follow_res {
+                .Err(e) => {
+                    diagnostics.push(classify_io_diagnostic(e, root))
+                    return WalkResult { entries, diagnostics, dirs_visited }
+                }
+                .Ok(tst) => {
+                    match tst.kind {
+                        .File => {
+                            if options.follow_file_symlinks {
+                                let resolved = resolve_symlink_target(root)
+                                entries.push(WalkEntry {
+                                    path: root.clone(),
+                                    resolved_path: resolved,
+                                    is_symlink: true,
+                                    size_bytes: tst.len,
+                                    modified_ns: tst.modified.ns,
+                                    changed_ns: tst.changed.ns,
+                                    identity: modelvault.model.FileIdentity.from_stat(tst),
+                                })
+                            }
+                            return WalkResult { entries, diagnostics, dirs_visited }
+                        }
+                        .Dir => {
+                            if options.follow_dir_symlinks {
+                                stack.push(WalkFrame {
+                                    is_exit: false,
+                                    path: root.clone(),
+                                    depth: 0,
+                                    id_key: modelvault.model.FileIdKey.from_stat(tst),
+                                })
+                            } else {
+                                return WalkResult { entries, diagnostics, dirs_visited }
+                            }
+                        }
+                        _ => { return WalkResult { entries, diagnostics, dirs_visited } }
+                    }
+                }
+            }
+        }
+        .Dir => {
+            stack.push(WalkFrame {
+                is_exit: false,
+                path: root.clone(),
+                depth: 0,
+                id_key: modelvault.model.FileIdKey.from_stat(root_stat),
+            })
+        }
+        _ => { return WalkResult { entries, diagnostics, dirs_visited } }
+    }
+
+    let ancestor_ids: Vec<modelvault.model.FileIdKey> = []
+    let visited_dirs: Set<modelvault.model.FileIdKey> = Set.new()
+
+    while !stack.is_empty() {
+        let frame = stack.pop() catch { std.NotFound { .. } => break }
+        if frame.is_exit {
+            if !ancestor_ids.is_empty() {
+                ancestor_ids.truncate(ancestor_ids.len() - 1)
+            }
+            continue
+        }
+
+        if frame.id_key is .Some(k) {
+            if contains_id(ancestor_ids.view_of(), k) {
+                diagnostics.push(diag_warning("symlink_loop", frame.path, "symbolic link loop detected"))
+                continue
+            }
+            if visited_dirs.contains(k) {
+                // Already visited via another path in a DAG; silently deduplicate
+                continue
+            }
+        }
+
+        let list_res = try std.sys.Fs.list_lossless(frame.path)
+        let listing = match list_res {
+            .Ok(l) => l
+            .Err(e) => {
+                diagnostics.push(classify_io_diagnostic(e, frame.path))
+                continue
+            }
+        }
+
+        dirs_visited += 1
+        if frame.id_key is .Some(k) {
+            visited_dirs.insert(k)
+            ancestor_ids.push(k)
+            stack.push(WalkFrame {
+                is_exit: true,
+                path: "",
+                depth: 0,
+                id_key: .None,
+            })
+        }
+
+        for inv_idx in 0..listing.invalid.len() {
+            let raw = listing.invalid.get_view(inv_idx)
+            let nbytes = match raw {
+                .Some(b) => b.len()
+                .None => 0
+            }
+            diagnostics.push(diag_warning(
+                "non_utf8_filename",
+                frame.path.clone(),
+                "skipped non-UTF-8 directory entry ($nbytes bytes)",
+            ))
+        }
+
+        let pending: Vec<WalkFrame> = []
+        for i in 0..listing.entries.len() {
+            let e_opt = listing.entries.get_view(i)
+            let .Some(entry) = e_opt else { continue }
+            let child_path = std.path.join(frame.path, entry.name)
+
+            match entry.kind {
+                .Dir => {
+                    let st_res = try std.sys.Fs.stat(child_path)
+                    match st_res {
+                        .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
+                        .Ok(cst) => {
+                            let ck = modelvault.model.FileIdKey.from_stat(cst)
+                            if ck is .Some(k) {
+                                if contains_id(ancestor_ids.view_of(), k) {
+                                    diagnostics.push(diag_warning("symlink_loop", child_path, "directory cycle detected"))
+                                    continue
+                                }
+                                if visited_dirs.contains(k) {
+                                    continue
+                                }
+                            }
+                            if frame.depth < options.max_depth {
+                                pending.push(WalkFrame {
+                                    is_exit: false,
+                                    path: child_path,
+                                    depth: frame.depth + 1,
+                                    id_key: ck,
+                                })
+                            }
+                        }
+                    }
+                }
+                .Symlink => {
+                    let follow_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_path))
+                    match follow_res {
+                        .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
+                        .Ok(tst) => {
+                            match tst.kind {
+                                .Dir => {
+                                    if !options.follow_dir_symlinks { continue }
+                                    let tk = modelvault.model.FileIdKey.from_stat(tst)
+                                    if tk is .Some(k) {
+                                        if contains_id(ancestor_ids.view_of(), k) {
+                                            diagnostics.push(diag_warning("symlink_loop", child_path, "symbolic link loop to ancestor directory"))
+                                            continue
+                                        }
+                                        if visited_dirs.contains(k) {
+                                            continue
+                                        }
+                                    }
+                                    if frame.depth < options.max_depth {
+                                        pending.push(WalkFrame {
+                                            is_exit: false,
+                                            path: child_path,
+                                            depth: frame.depth + 1,
+                                            id_key: tk,
+                                        })
+                                    }
+                                }
+                                .File => {
+                                    if !options.follow_file_symlinks { continue }
+                                    if entries.len() >= options.max_entries {
+                                        if !max_entries_warned {
+                                            max_entries_warned = true
+                                            diagnostics.push(diag_warning("max_entries_reached", child_path, "maximum traversal entry limit reached"))
+                                        }
+                                        continue
+                                    }
+                                    let resolved = resolve_symlink_target(child_path)
+                                    entries.push(WalkEntry {
+                                        path: child_path,
+                                        resolved_path: resolved,
+                                        is_symlink: true,
+                                        size_bytes: tst.len,
+                                        modified_ns: tst.modified.ns,
+                                        changed_ns: tst.changed.ns,
+                                        identity: modelvault.model.FileIdentity.from_stat(tst),
+                                    })
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                .File => {
+                    if entries.len() >= options.max_entries {
+                        if !max_entries_warned {
+                            max_entries_warned = true
+                            diagnostics.push(diag_warning("max_entries_reached", child_path, "maximum traversal entry limit reached"))
+                        }
+                        continue
+                    }
+                    let st_res = try std.sys.Fs.stat(child_path)
+                    match st_res {
+                        .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
+                        .Ok(fst) => {
+                            entries.push(WalkEntry {
+                                path: child_path,
+                                resolved_path: .None,
+                                is_symlink: false,
+                                size_bytes: fst.len,
+                                modified_ns: fst.modified.ns,
+                                changed_ns: fst.changed.ns,
+                                identity: modelvault.model.FileIdentity.from_stat(fst),
+                            })
+                        }
+                    }
+                }
+                .Other => {}
+            }
+        }
+
+        // Push in reverse so stack LIFO pops children in original listing order
+        while !pending.is_empty() {
+            let next_frame = pending.pop() catch { std.NotFound { .. } => break }
+            stack.push(move next_frame)
+        }
+    }
+
+    WalkResult {
+        entries,
+        diagnostics,
+        dirs_visited,
+    }
+}
+
+// ============================================================================
+// FaultFs Failure-Injection Forwarding Layer
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum FaultOp {
+    Any
+    Open
+    Read
+    Write
+    Rename
+    Remove
+    Stat
+    List
+    Sync
+}
+
+@derive(Eq, Show)
+pub enum FaultKind {
+    Denied
+    NotPermitted
+    NoSpace
+    Io
+    NotFound
+    Exdev
+    MutateOnRead { new_bytes: Vec<u8> }
+}
+
+@derive(Eq, Show)
+pub struct FaultRule {
+    pub match_prefix: str
+    pub op: FaultOp
+    pub kind: FaultKind
+    pub after_calls: u64 = 0
+    pub remaining: u64 = 1
+}
+
+pub struct FaultState {
+    pub rules: Vec<FaultRule>
+    pub call_count: u64 = 0
+    pub intercepted_ops: u64 = 0
+}
+
+priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
+    if rule.remaining == 0 { return false }
+    if !(rule.op is .Any) && rule.op != op { return false }
+    if rule.match_prefix.is_empty() { return true }
+    path.starts_with(rule.match_prefix)
+}
+
+priv fn kind_to_io_error(kind: FaultKind, move path: str) -> std.sys.IoError {
+    match kind {
+        .Denied => std.sys.IoError { kind: std.sys.IoKind.Denied, path }
+        .NotPermitted => std.sys.IoError { kind: std.sys.IoKind.NotPermitted, path }
+        .NoSpace => std.sys.io_of(std.os.ENOSPC, path)
+        .Io => std.sys.io_of(std.os.EIO, path)
+        .NotFound => std.sys.IoError { kind: std.sys.IoKind.NotFound, path }
+        .Exdev => std.sys.io_of(std.os.EXDEV, path)
+        .MutateOnRead { .. } => std.sys.io_of(std.os.EIO, path)
+    }
+}
+
+priv fn check_fault(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    path: str,
+    op: FaultOp,
+    allow_mutate: bool,
+) -> Option<FaultKind> {
+    state.with_mutex { mut s =>
+        s.call_count += 1
+        s.intercepted_ops += 1
+        let found: Option<FaultKind> = .None
+        for i in 0..s.rules.len() {
+            let r = s.rules.get_view(i)
+            let .Some(rv) = r else { continue }
+            if !allow_mutate && (rv.kind is .MutateOnRead { .. }) {
+                continue
+            }
+            if rule_matches(rv, path, op) {
+                if s.rules[i].after_calls > 0 {
+                    s.rules[i].after_calls -= 1
+                    break
+                }
+                s.rules[i].remaining -= 1
+                found = .Some(s.rules[i].kind.clone())
+                break
+            }
+        }
+        found
+    }
+}
+
+priv fn maybe_fail(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    path: str,
+    op: FaultOp,
+) fails { std.sys.IoError } {
+    if check_fault(state, path, op, false) is .Some(kind) {
+        fail kind_to_io_error(kind, path.clone())
+    }
+}
+
+priv fn apply_mutate_if_any(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    mut into: std.bytes.Bytes,
+    prev_len: u64,
+) -> Option<u64> {
+    if check_fault(state, "", FaultOp.Read, true) is .Some(kind) {
+        if kind is .MutateOnRead { new_bytes } {
+            into.truncate(prev_len)
+            into.push_bytes(new_bytes.view_of())
+            return .Some(new_bytes.len())
+        }
+    }
+    .None
+}
+
+/// Forwarding filesystem layer injecting deterministic I/O and mid-scan read faults.
+/// Intercepts both path/fd operations and `*_os` operations used by AtomicFile/write_durable.
+pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Open)?
+        std.sys.Fs.open(path, how)?
+    }
+
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Open)?
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => { return new_bytes.clone() }
+                _ => fail kind_to_io_error(kind, path.clone())
+            }
+        }
+        std.sys.Fs.read(path)?
+    }
+
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => {
+                    into.push_bytes(new_bytes.view_of())
+                    return
+                }
+                _ => fail kind_to_io_error(kind, path.clone())
+            }
+        }
+        std.sys.Fs.read_into(path, mut into)?
+    }
+
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        if check_fault(state, p, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => {
+                    into.push_bytes(new_bytes.view_of())
+                    return
+                }
+                _ => fail kind_to_io_error(kind, p)
+            }
+        }
+        std.sys.Fs.read_into_os(path, mut into)?
+    }
+
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        maybe_fail(state, path, FaultOp.Read)?
+        std.sys.Fs.read_text(path)?
+    }
+
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_some(fd, mut into)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_some_max(fd, mut into, max_bytes)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let prev = into.len()
+        let got = std.sys.Fs.read_at(fd, at, len, mut into)?
+        if got > 0 {
+            if apply_mutate_if_any(state, mut into, prev) is .Some(mutated_len) {
+                return mutated_len
+            }
+        }
+        got
+    }
+
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Write)?
+        std.sys.Fs.write(path, bytes)?
+    }
+
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Write)?
+        std.sys.Fs.write_os(path, bytes)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        maybe_fail(state, "", FaultOp.Write)?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        maybe_fail(state, to, FaultOp.Rename)?
+        std.sys.Fs.rename(from, to)?
+    }
+
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let p = to.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Rename)?
+        std.sys.Fs.rename_os(from, to)?
+    }
+
+    fn remove(path: str) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Remove)?
+        std.sys.Fs.remove(path)?
+    }
+
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Remove)?
+        std.sys.Fs.remove_os(path)?
+    }
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Stat)?
+        std.sys.Fs.stat(path)?
+    }
+
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Stat)?
+        std.sys.Fs.stat_os(path)?
+    }
+
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Stat)?
+        std.sys.Fs.stat_follow_os(path)?
+    }
+
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        maybe_fail(state, dir, FaultOp.List)?
+        std.sys.Fs.list(dir)?
+    }
+
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        maybe_fail(state, dir, FaultOp.List)?
+        std.sys.Fs.list_lossless(dir)?
+    }
+
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        maybe_fail(state, "", FaultOp.Sync)?
+        std.sys.Fs.sync(fd, how)?
+    }
+
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        let p = dir.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Sync)?
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+
+    ..
+}
+
+// ============================================================================
+// StorageInfo Service (Host df -Pk with fallback + Fixed test layer)
+// ============================================================================
+
+/// Filesystem capacity query service (zero-FFI host layer + deterministic test layer).
+pub shareable service StorageInfo default StorageInfo.Host {
+    fn disk_space(path: str) -> modelvault.model.DiskSpace fails { std.sys.IoError };
+}
+
+pub layer StorageInfo.Fixed(space: modelvault.model.DiskSpace): StorageInfo {
+    fn disk_space(_path: str) -> modelvault.model.DiskSpace {
+        space
+    }
+}
+
+priv fn unavailable_disk_space() -> modelvault.model.DiskSpace {
+    modelvault.model.DiskSpace {
+        available: false,
+        total_bytes: 0,
+        free_bytes: 0,
+        available_bytes: 0,
+    }
+}
+
+priv fn find_existing_ancestor(path: str) -> str needs { std.sys.Fs } {
+    let cur = path.clone()
+    for _step in 0..32 {
+        let ex = (try std.sys.Fs.exists(cur)).ok() ?? false
+        if ex { return cur }
+        let parent_res = try std.path.parent(cur)
+        match parent_res {
+            .Ok(p) => {
+                if p.is_empty() || p == cur { break }
+                cur = p
+            }
+            .Err(std.NotFound { .. }) => break
+        }
+    }
+    "."
+}
+
+pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
+    fn disk_space(path: str) -> modelvault.model.DiskSpace {
+        let target = find_existing_ancestor(path)
+        let cmd = std.sys.command("df")
+        std.sys.arg(mut cmd, "-Pk")
+        std.sys.arg(mut cmd, target)
+        let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let .Some(out) = out_res else { return unavailable_disk_space() }
+        let lines = out.stdout.lines()
+        if lines.len() < 2 {
+            return unavailable_disk_space()
+        }
+        let line = lines[lines.len() - 1]
+        let parts = line.split(" ")
+        let nums: Vec<u64> = []
+        for p in parts {
+            if !p.is_empty() {
+                if (try std.num.parse_u64(p)).ok() is .Some(val) {
+                    nums.push(val)
+                }
+            }
+        }
+        // df -Pk numeric columns: 1024-blocks, Used, Available
+        if nums.len() < 3 {
+            return unavailable_disk_space()
+        }
+        let total_blocks = nums[0]
+        let used_blocks = nums[1]
+        let avail_blocks = nums[2]
+        let total_bytes = total_blocks * 1024
+        let free_blocks = if total_blocks >= used_blocks { total_blocks - used_blocks } else { avail_blocks }
+        let free_bytes = free_blocks * 1024
+        let available_bytes = avail_blocks * 1024
+        modelvault.model.DiskSpace {
+            available: true,
+            total_bytes,
+            free_bytes,
+            available_bytes,
+        }
+    }
+}

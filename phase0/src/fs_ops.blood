@@ -1,0 +1,513 @@
+namespace phase0.fs_ops
+
+/// Topic 1: File & directory creation semantics.
+@derive(Copy)
+pub struct CreationReport {
+    pub make_dir_all_idempotent: bool
+    pub create_dir_existing_fails_exists: bool
+    pub create_new_fails_exists: bool
+    pub truncate_resets_len: bool
+    pub rw_create_preserves_existing: bool
+}
+
+pub fn probe_creation(base: str) -> CreationReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let nested = std.path.join(base, "a/b/c")
+    std.sys.Fs.make_dir_all(nested)?
+    // make_dir_all on existing dir succeeds
+    std.sys.Fs.make_dir_all(nested)?
+    let make_dir_all_idempotent = std.sys.Fs.exists(nested)?
+
+    // create_dir on existing dir fails IoKind.Exists
+    let create_dir_existing_fails_exists = try {
+        std.sys.Fs.create_dir(nested)?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .Exists
+    }
+
+    // OpenHow.CreateNew (O_CREAT | O_EXCL) creates once, fails Exists on second open
+    let f1 = std.path.join(base, "excl.bin")
+    {
+        let fd1 = std.sys.Fs.open(f1, std.sys.OpenHow.CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd1)
+        std.sys.Fs.write_all(fd1, b"hello")?
+    }
+
+    let create_new_fails_exists = try {
+        let fd_dup = std.sys.Fs.open(f1, std.sys.OpenHow.CreateNew)?
+        std.sys.Fs.close_quiet(move fd_dup)
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .Exists
+    }
+
+    // OpenHow.Truncate resets existing file to 0 bytes
+    {
+        let fd2 = std.sys.Fs.open(f1, std.sys.OpenHow.Truncate)?
+        defer std.sys.Fs.close_quiet(move fd2)
+        std.sys.Fs.write_all(fd2, b"hi")?
+    }
+    let st_trunc = std.sys.Fs.stat(f1)?
+    let truncate_resets_len = st_trunc.len == 2
+
+    // OpenHow.ReadWriteCreate opens existing file without truncating
+    let sz3: u64 = 0
+    {
+        let fd3 = std.sys.Fs.open(f1, std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd3)
+        sz3 = std.sys.Fs.size(fd3)?
+    }
+    let rw_create_preserves_existing = sz3 == 2
+
+    CreationReport {
+        make_dir_all_idempotent,
+        create_dir_existing_fails_exists,
+        create_new_fails_exists,
+        truncate_resets_len,
+        rw_create_preserves_existing,
+    }
+}
+
+/// Topic 2: Iterative recursive directory traversal using Fs.list_lossless.
+pub struct WalkStats {
+    pub files: u64
+    pub dirs: u64
+    pub symlinks: u64
+    pub invalid_names: u64
+    pub max_depth_seen: u64
+    pub ordered_paths: Vec<str>
+}
+
+struct WalkItem {
+    path: str
+    depth: u64
+}
+
+pub fn walk_iterative(root: str, max_depth: u64) -> WalkStats needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stack: Vec<WalkItem> = [WalkItem { path: root.clone(), depth: 0 }]
+    let files: u64 = 0
+    let dirs: u64 = 0
+    let symlinks: u64 = 0
+    let invalid_names: u64 = 0
+    let max_depth_seen: u64 = 0
+    let ordered_paths: Vec<str> = []
+
+    while !stack.is_empty() {
+        let item = stack.pop() catch { std.NotFound { .. } => break }
+        if item.depth > max_depth_seen {
+            max_depth_seen = item.depth
+        }
+        let listing = std.sys.Fs.list_lossless(item.path)?
+        invalid_names += listing.invalid.len()
+
+        // Push in reverse so stack pop (LIFO) visits entries in listing order
+        let n = listing.entries.len()
+        let pending: Vec<WalkItem> = []
+        for i in 0..n {
+            let e = listing.entries.get_view(i)
+            let .Some(entry) = e else { continue }
+            let child_path = std.path.join(item.path, entry.name)
+            ordered_paths.push(child_path.clone())
+            match entry.kind {
+                .Dir => {
+                    dirs += 1
+                    if item.depth < max_depth {
+                        pending.push(WalkItem { path: child_path, depth: item.depth + 1 })
+                    }
+                }
+                .Symlink => {
+                    symlinks += 1
+                }
+                _ => {
+                    files += 1
+                }
+            }
+        }
+        while !pending.is_empty() {
+            let next_item = pending.pop() catch { std.NotFound { .. } => break }
+            stack.push(move next_item)
+        }
+    }
+
+    WalkStats {
+        files,
+        dirs,
+        symlinks,
+        invalid_names,
+        max_depth_seen,
+        ordered_paths,
+    }
+}
+
+/// Topic 3: Streaming reads & writes with reusable Bytes buffer.
+@derive(Copy)
+pub struct StreamReport {
+    pub bytes_written: u64
+    pub bytes_read_stream: u64
+    pub bytes_read_at: u64
+    pub loop_heap_allocs: u64
+    pub buffer_cap_final: u64
+}
+
+pub fn probe_streaming(path: str, total_bytes: u64, chunk_size: u64) -> StreamReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Prepare one reusable chunk buffer
+    let wbuf = std.bytes.Bytes.with_capacity(chunk_size)
+    for i in 0..chunk_size {
+        wbuf.push_byte(((i * 31 + 7) % 251).to_u8())
+    }
+
+    {
+        let wfd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+        defer std.sys.Fs.close_quiet(move wfd)
+
+        let remaining: u64 = total_bytes
+        while remaining > 0 {
+            let to_write = if remaining < chunk_size { remaining } else { chunk_size }
+            std.sys.Fs.write_all(wfd, wbuf.view_range(0, to_write))?
+            remaining -= to_write
+        }
+    }
+
+    // Streaming read with read_some_max & .clear() buffer reuse
+    let rfd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move rfd)
+
+    let rbuf = std.bytes.Bytes.with_capacity(chunk_size)
+    let bytes_read_stream: u64 = 0
+    let alloc_before = std.perf.heap_allocs()
+    loop {
+        rbuf.clear()
+        let got = std.sys.Fs.read_some_max(rfd, mut rbuf, chunk_size)?
+        if got == 0 { break }
+        bytes_read_stream += got
+    }
+    let alloc_after = std.perf.heap_allocs()
+    let loop_heap_allocs = if alloc_after >= alloc_before { alloc_after - alloc_before } else { 0 }
+
+    // Positional read_at from middle & tail
+    let pbuf = std.bytes.Bytes.with_capacity(128)
+    let mid = total_bytes / 2
+    let bytes_read_at = std.sys.Fs.read_at(rfd, mid, 64, mut pbuf)?
+
+    let buffer_cap_final = rbuf.cap()
+    StreamReport {
+        bytes_written: total_bytes,
+        bytes_read_stream,
+        bytes_read_at,
+        loop_heap_allocs,
+        buffer_cap_final,
+    }
+}
+
+/// Topic 5: File size & FS metadata (Stat + df -Pk fallback probe).
+pub struct MetadataReport {
+    pub lstat_kind: std.sys.FileKind
+    pub follow_kind: std.sys.FileKind
+    pub fd_kind: std.sys.FileKind
+    pub len: u64
+    pub dev: u64
+    pub inode: u64
+    pub inode_hi: u64
+    pub nlink: u64
+    pub mode: u16
+    pub modified_ns: i64
+    pub changed_ns: i64
+    pub df_total_bytes: u64
+    pub df_avail_bytes: u64
+}
+
+pub fn probe_metadata(file_path: str, dir_path: str) -> MetadataReport needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let lst = std.sys.Fs.stat(file_path)?
+    let fst = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file_path))?
+    let fd = std.sys.Fs.open(file_path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let sfd = std.sys.Fs.stat_fd(fd)?
+
+    // Zero-FFI disk capacity query via `df -Pk <dir_path>`
+    let df_total: u64 = 0
+    let df_avail: u64 = 0
+    let cmd = std.sys.command("df")
+    std.sys.arg(mut cmd, "-Pk")
+    std.sys.arg(mut cmd, dir_path)
+    let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if out_res is .Some(out) {
+        let lines = out.stdout.lines()
+        if lines.len() >= 2 {
+            let line = lines[1]
+            let parts = line.split(" ")
+            let nums: Vec<u64> = []
+            for p in parts {
+                if !p.is_empty() {
+                    if (try std.num.parse_u64(p)).ok() is .Some(val) {
+                        nums.push(val)
+                    }
+                }
+            }
+            // df -Pk columns: 1024-blocks, Used, Available
+            if nums.len() >= 3 {
+                df_total = nums[0] * 1024
+                df_avail = nums[2] * 1024
+            }
+        }
+    }
+
+    MetadataReport {
+        lstat_kind: lst.kind,
+        follow_kind: fst.kind,
+        fd_kind: sfd.kind,
+        len: sfd.len,
+        dev: sfd.dev,
+        inode: sfd.inode,
+        inode_hi: sfd.inode_hi,
+        nlink: sfd.nlink,
+        mode: sfd.mode,
+        modified_ns: sfd.modified.ns,
+        changed_ns: sfd.changed.ns,
+        df_total_bytes: df_total,
+        df_avail_bytes: df_avail,
+    }
+}
+
+/// Topic 6 & Topic 7: Symlinks, hard links, broken links, ELOOP, FileId & nlink.
+pub struct LinkIdentityReport {
+    pub symlink_target: str
+    pub link_lstat_is_symlink: bool
+    pub link_follow_is_file: bool
+    pub broken_lstat_is_symlink: bool
+    pub broken_follow_not_found: bool
+    pub loop_detected_eloop: bool
+    pub hardlink_id_match: bool
+    pub hardlink_nlink: u64
+    pub hardlink_dev: u64
+}
+
+pub fn probe_links_and_identity(base: str) -> LinkIdentityReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = std.path.join(base, "target.bin")
+    std.sys.Fs.write_atomic(target, b"shared-weights")?
+
+    let sym = std.path.join(base, "link.sym")
+    std.sys.Fs.symlink(target, sym)?
+    let symlink_target = std.sys.Fs.read_link(sym)?
+    let link_lstat = std.sys.Fs.stat(sym)?
+    let link_follow = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(sym))?
+
+    // Broken symlink
+    let missing = std.path.join(base, "does_not_exist.bin")
+    let broken = std.path.join(base, "broken.sym")
+    std.sys.Fs.symlink(missing, broken)?
+    let broken_lstat = std.sys.Fs.stat(broken)?
+    let broken_follow_not_found = try {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(broken))?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound
+    }
+
+    // Symlink loop: a -> b, b -> a
+    let loop_a = std.path.join(base, "loop_a")
+    let loop_b = std.path.join(base, "loop_b")
+    std.sys.Fs.symlink(loop_b, loop_a)?
+    std.sys.Fs.symlink(loop_a, loop_b)?
+    let loop_detected_eloop = try {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(loop_a))?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .Other { code } => code == std.os.ELOOP
+            _ => false
+        }
+    }
+
+    // Hard link & FileId identity
+    let hard = std.path.join(base, "hard.bin")
+    std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(hard))?
+    let st_orig = std.sys.Fs.stat(target)?
+    let st_hard = std.sys.Fs.stat(hard)?
+    let id1 = st_orig.file_id()
+    let id2 = st_hard.file_id()
+    let hardlink_id_match = match (id1, id2) {
+        (.Some(a), .Some(b)) => a == b
+        _ => false
+    }
+
+    LinkIdentityReport {
+        symlink_target,
+        link_lstat_is_symlink: link_lstat.kind is .Symlink,
+        link_follow_is_file: link_follow.kind is .File,
+        broken_lstat_is_symlink: broken_lstat.kind is .Symlink,
+        broken_follow_not_found,
+        loop_detected_eloop,
+        hardlink_id_match,
+        hardlink_nlink: st_hard.nlink,
+        hardlink_dev: st_hard.dev,
+    }
+}
+
+/// Topic 9: Atomic rename, write_atomic, write_durable, AtomicFile, symlink replacement.
+@derive(Copy)
+pub struct AtomicReport {
+    pub write_atomic_replaced: bool
+    pub write_durable_ok: bool
+    pub atomic_file_committed: bool
+    pub atomic_file_aborted_clean: bool
+    pub symlink_replaced_not_followed: bool
+}
+
+pub fn probe_atomic(base: str) -> AtomicReport needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let p = std.path.join(base, "index.json")
+    std.sys.Fs.write_atomic(p, b"v1")?
+    std.sys.Fs.write_atomic(p, b"v2")?
+    let v2 = std.sys.Fs.read_text(p)?
+
+    let p_dur = std.path.join(base, "durable.json")
+    std.sys.Fs.write_durable(p_dur, b"{\"ok\":true}", std.os.SyncMode.Ordered)?
+    let dur_txt = std.sys.Fs.read_text(p_dur)?
+
+    // AtomicFile commit
+    let p_af = std.path.join(base, "af.dat")
+    let af = std.sys.AtomicFile.create(p_af, 420u32)?
+    let af_wr = try af.write_all(b"committed-payload")
+    match af_wr {
+        .Ok(_) => std.sys.AtomicFile.commit_durable(move af, std.os.SyncMode.Ordered)?
+        .Err(e) => {
+            std.sys.AtomicFile.abort(move af)
+            fail e
+        }
+    }
+    let af_txt = std.sys.Fs.read_text(p_af)?
+
+    // AtomicFile abort leaves no destination file
+    let p_ab = std.path.join(base, "aborted.dat")
+    let af_ab = std.sys.AtomicFile.create(p_ab, 420u32)?
+    let ab_wr = try af_ab.write_all(b"never-published")
+    std.sys.AtomicFile.abort(move af_ab)
+    let aborted_clean = ab_wr.is_ok() && !(std.sys.Fs.exists(p_ab)?)
+
+    // Atomic replace over an existing symlink must replace the symlink itself, not target
+    let target = std.path.join(base, "sym_target.txt")
+    std.sys.Fs.write_atomic(target, b"original-target")?
+    let sym = std.path.join(base, "sym_dest.txt")
+    std.sys.Fs.symlink(target, sym)?
+    std.sys.Fs.write_atomic(sym, b"replaced-entry")?
+    let sym_st = std.sys.Fs.stat(sym)?
+    let target_txt = std.sys.Fs.read_text(target)?
+    let sym_txt = std.sys.Fs.read_text(sym)?
+
+    AtomicReport {
+        write_atomic_replaced: v2 == "v2",
+        write_durable_ok: dur_txt == "{\"ok\":true}",
+        atomic_file_committed: af_txt == "committed-payload",
+        atomic_file_aborted_clean: aborted_clean,
+        symlink_replaced_not_followed: (sym_st.kind is .File) && target_txt == "original-target" && sym_txt == "replaced-entry",
+    }
+}
+
+/// Topic 10: Cross-FS movement (Fs.copy_file + EXDEV fallback design).
+pub fn move_with_exdev_fallback(src: str, dst: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let renamed_direct = try {
+        std.sys.Fs.rename_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(dst))?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .Other { code } if code == std.os.EXDEV => false
+            _ => fail std.sys.IoError { kind, path: src.clone() }
+        }
+    }
+    if renamed_direct {
+        return false
+    }
+    // Cross-FS fallback: copy_file (already publishes atomically via temp + rename) then remove src
+    let _copied = std.sys.Fs.copy_file(src, dst)?
+    std.sys.Fs.remove_os(std.path.OsPath.from_str(src))?
+    true
+}
+
+/// Topic 11: Temporary files (TempDir, temp_seed, OpenHow.CreateNew, defer cleanup).
+@derive(Copy)
+pub struct TempReport {
+    pub seed_pid: i32
+    pub seed_nonce_a: u64
+    pub seed_nonce_b: u64
+    pub cleaned_up: bool
+}
+
+pub fn probe_tempfiles() -> TempReport needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("mv_p0_")?
+    let saved_path = t.path()
+    let (pid, n1) = std.sys.Fs.temp_seed("probe")
+    let (_, n2) = std.sys.Fs.temp_seed("probe")
+    let body_res = try {
+        let file_p = t.join("exclusive.tmp")?
+        let fd = std.sys.Fs.open(file_p, std.sys.OpenHow.CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, b"temp")?
+    }
+    match body_res {
+        .Ok(_) => std.r#test.TempDir.close(move t)?
+        .Err(e) => {
+            std.r#test.TempDir.close_quiet(move t)
+            fail e
+        }
+    }
+    let cleaned_up = !(std.sys.Fs.exists(saved_path)?)
+    TempReport {
+        seed_pid: pid,
+        seed_nonce_a: n1,
+        seed_nonce_b: n2,
+        cleaned_up,
+    }
+}
+
+/// Topic 12: Memory-mapped files (mmap_ro_fd, mmap_ro_os, ReadMap, empty file edge case).
+@derive(Copy)
+pub struct MmapReport {
+    pub fd_map_len: u64
+    pub fd_magic_u32_le: u64
+    pub os_map_len: u64
+    pub empty_file_len: u64
+    pub empty_file_handled_cleanly: bool
+}
+
+pub fn probe_mmap(base: str) -> MmapReport needs { std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let p = std.path.join(base, "mapped.bin")
+    let payload = std.bytes.Bytes.with_capacity(16)
+    payload.push_str("GGUF")
+    payload.push_u32_le(3)
+    payload.push_u64_le(42)
+    std.sys.Fs.write_atomic(p, payload.view_of())?
+
+    let fd = std.sys.Fs.open(p, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let m1 = std.sys.Fs.mmap_ro_fd(fd)?
+    let fd_map_len = m1.len()
+    let fd_magic_u32_le = m1.read_le(0, 4)
+    std.ReadMap.close(move m1)?
+
+    let m2 = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(p))?
+    let os_map_len = m2.len()
+    std.ReadMap.close(move m2)?
+
+    // Empty-file edge case: check how mmap_ro_fd behaves on 0-byte file
+    let empty_p = std.path.join(base, "empty.bin")
+    std.sys.Fs.write_atomic(empty_p, b"")?
+    let efd = std.sys.Fs.open(empty_p, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move efd)
+    let empty_len: u64 = 0
+    let empty_ok = try {
+        let em = std.sys.Fs.mmap_ro_fd(efd)?
+        empty_len = em.len()
+        std.ReadMap.close(move em)?
+        empty_len == 0
+    } catch {
+        std.sys.IoError { .. } => true
+        std.os.Errno { .. } => true
+    }
+
+    MmapReport {
+        fd_map_len,
+        fd_magic_u32_le,
+        os_map_len,
+        empty_file_len: empty_len,
+        empty_file_handled_cleanly: empty_ok,
+    }
+}

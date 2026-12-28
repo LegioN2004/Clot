@@ -60,7 +60,7 @@ blood bench
 (cd phase0 && blood check && blood lint && blood test)
 ```
 
-> **Note on `blood test --engine vm`:** Invoking `blood test --engine vm` without `-k "(VM)"` will execute VM-compatible tests and refuse the 21 tests that require native host/mutex/`SimFs` effects (`refused: host effects require native execution`, exiting with code `2`). Use `-k "(VM)"` when targeting VM-only property tests explicitly.
+> **Note on `blood test --engine vm`:** Invoking `blood test --engine vm` without `-k "(VM)"` will execute VM-compatible tests and refuse the tests that require native host/mutex/`SimFs` effects (`refused: host effects require native execution`, exiting with code `2`). Use `-k "(VM)"` when targeting VM-only property tests explicitly.
 
 ---
 

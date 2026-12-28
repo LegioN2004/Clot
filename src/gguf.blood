@@ -836,8 +836,34 @@ pub fn parse_gguf_bytes(
     }
 }
 
+priv fn read_bounded_gguf_bytes(
+    move fd: std.os.Fd,
+    path: str,
+    file_size: u64,
+) -> std.bytes.Bytes needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    defer std.sys.Fs.close_quiet(move fd)
+    let cap = if file_size == 0 { 1 } else { file_size }
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    while buf.len() < file_size {
+        let rem = file_size - buf.len()
+        let got = std.sys.Fs.read_some_max(fd, mut buf, rem) catch {
+            std.sys.IoError { kind, path: ep } => {
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            }
+        }
+        if got == 0 {
+            break
+        }
+    }
+    if buf.len() != file_size {
+        fail malformed(path, buf.len(), "truncated GGUF read (expected $file_size bytes, got ${buf.len()})")
+    }
+    buf
+}
+
 /// Streaming GGUF file inspector using `Fs.open(ReadNonBlock)`, `Fs.stat_fd` regular-file
-/// verification, and bounded 64 KiB `Fs.read_at` windows (never calls `Fs.read`).
+/// verification, bounded small-file buffer (`<= 64 KiB`) via `parse_gguf_bytes`, and
+/// bounded 64 KiB `Fs.read_at` windows for larger files (never calls `Fs.read`).
 pub fn inspect_gguf_file(
     path: str,
     include_tensors: bool,
@@ -864,6 +890,10 @@ pub fn inspect_gguf_file(
         }
     }
     let file_size = st.len
+    if file_size <= READ_WINDOW_BYTES {
+        let buf = read_bounded_gguf_bytes(move fd, path, file_size)?
+        return parse_gguf_bytes(buf.view_of(), path, include_tensors)?
+    }
     provide { FileGgufSource(move fd, path.clone()) } {
         parse_gguf_core(file_size, path, include_tensors, b"", false)?
     }
@@ -912,6 +942,14 @@ pub fn estimate_memory_with_file_size(
     file_size: u64,
     assumptions: modelvault.model.MemoryAssumptions,
 ) -> modelvault.model.MemoryEstimate {
+    let expected_size = if summary.data_offset > 0 {
+        summary.data_offset.saturating_add(summary.total_tensor_bytes)
+    } else {
+        summary.total_tensor_bytes
+    }
+    if file_size == expected_size || (summary.data_offset == 0 && file_size <= summary.total_tensor_bytes) {
+        return estimate_memory(summary, assumptions)
+    }
     let weights = std.num.max(summary.total_tensor_bytes, file_size)
     estimate_memory_with_weights(summary, weights, assumptions)
 }

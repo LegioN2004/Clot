@@ -481,3 +481,158 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
         assert hf_res.entries[0].expected_sha256.is_none()
     }
 }
+
+test "M4 discover symlinked-root HF expected_sha256, regular/symlink consolidation, OBS-2 model_name, and hardlink separation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_symroot_disc_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+
+        let real_root = std.path.join(base, "real_root")
+        let sym_root = std.path.join(base, "sym_root")
+        let ext_blobs = std.path.join(base, "external/blobs")
+        std.sys.Fs.make_dir_all(real_root)?
+        std.sys.Fs.make_dir_all(ext_blobs)?
+        std.sys.Fs.symlink(real_root, sym_root)?
+
+        // 1. HF cache under sym_root (valid blob + external escape)
+        let sha_ok = "3333333333333333333333333333333333333333333333333333333333333333"
+        let sha_esc = "4444444444444444444444444444444444444444444444444444444444444444"
+        let hf_real = std.path.join(real_root, "hf_cache")
+        let hf_good_blobs = std.path.join(hf_real, "models--org--valid/blobs")
+        let hf_good_snap = std.path.join(hf_real, "models--org--valid/snapshots/main")
+        let hf_esc_snap = std.path.join(hf_real, "models--org--esc/snapshots/main")
+        std.sys.Fs.make_dir_all(hf_good_blobs)?
+        std.sys.Fs.make_dir_all(hf_good_snap)?
+        std.sys.Fs.make_dir_all(hf_esc_snap)?
+        std.sys.Fs.write_atomic(std.path.join(hf_good_blobs, sha_ok), b"HF-VALID-BLOB-16")?
+        std.sys.Fs.symlink("../../blobs/$sha_ok", std.path.join(hf_good_snap, "model.safetensors"))?
+        std.sys.Fs.write_atomic(std.path.join(ext_blobs, sha_esc), b"HF-EXT-ESCAPE-16")?
+        std.sys.Fs.symlink(std.path.join(ext_blobs, sha_esc), std.path.join(hf_esc_snap, "escape.safetensors"))?
+
+        // 2. Custom + LlamaCpp under sym_root:
+        //    - regular-first same-engine symlink (custom/anchor_q4.gguf + custom/symlink_q4.gguf)
+        //    - symlink-first cross-engine (llamacpp/linked_q8_from_custom.gguf -> custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf)
+        //    - hard-linked regular siblings (custom/hl_1.gguf + custom/hl_2.gguf)
+        let custom_real = std.path.join(real_root, "custom")
+        let quants_real = std.path.join(custom_real, "quants")
+        let llama_real = std.path.join(real_root, "llamacpp")
+        std.sys.Fs.make_dir_all(quants_real)?
+        std.sys.Fs.make_dir_all(llama_real)?
+
+        let anchor_gguf = make_minimal_gguf_header("llama")
+        let anchor_path = std.path.join(custom_real, "anchor_q4.gguf")
+        std.sys.Fs.write_atomic(anchor_path, anchor_gguf.view_of())?
+        std.sys.Fs.symlink("anchor_q4.gguf", std.path.join(custom_real, "symlink_q4.gguf"))?
+
+        let smol_gguf = make_minimal_gguf_header("qwen2")
+        let smol_real_path = std.path.join(quants_real, "SmolLM2-135M-Instruct-Q8_0.gguf")
+        std.sys.Fs.write_atomic(smol_real_path, smol_gguf.view_of())?
+        std.sys.Fs.symlink(
+            "../custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf",
+            std.path.join(llama_real, "linked_q8_from_custom.gguf"),
+        )?
+
+        let hl_1 = std.path.join(custom_real, "hl_1.gguf")
+        let hl_2 = std.path.join(custom_real, "hl_2.gguf")
+        std.sys.Fs.write_atomic(hl_1, b"HARDLINK-SIBLING-BYTES-24")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(hl_1), std.path.OsPath.from_str(hl_2))?
+
+        let sym_cfg = modelvault.model.VaultConfig {
+            hf_cache_dir: .Some(std.path.join(sym_root, "hf_cache")),
+            llamacpp_dir: .Some(std.path.join(sym_root, "llamacpp")),
+            custom_dirs: [std.path.join(sym_root, "custom")],
+        }
+        let sym_res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: sym_cfg,
+                use_env_defaults: false,
+                parse_gguf: true,
+            })
+        }
+
+        // Expect 6 consolidated entries:
+        // 1) HF valid model, 2) HF escape model, 3) anchor_q4 (consolidated with symlink_q4),
+        // 4) SmolLM2-135M-Instruct-Q8_0 (consolidated with linked_q8_from_custom),
+        // 5) hl_1, 6) hl_2.
+        assert sym_res.entries.len() == 6
+
+        let saw_hf_valid = false
+        let saw_hf_esc = false
+        let anchor_count: u64 = 0
+        let saw_smol = false
+        let hl_count: u64 = 0
+
+        for i in 0..sym_res.entries.len() {
+            let e_v = sym_res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            if item.engine == modelvault.model.EngineKind.HuggingFace && item.model_name == "org/valid" {
+                assert item.expected_sha256 == .Some(sha_ok.clone())
+                saw_hf_valid = true
+            } else if item.engine == modelvault.model.EngineKind.HuggingFace && item.model_name == "org/esc" {
+                assert item.expected_sha256.is_none()
+                saw_hf_esc = true
+            } else if item.path.ends_with("/anchor_q4.gguf") || item.path.ends_with("/symlink_q4.gguf") {
+                assert !item.is_symlink
+                assert item.engine == modelvault.model.EngineKind.Custom
+                assert item.extra_engines.is_empty()
+                anchor_count += 1
+            } else if item.path.ends_with("/SmolLM2-135M-Instruct-Q8_0.gguf") {
+                assert !item.is_symlink
+                assert item.engine == modelvault.model.EngineKind.Custom
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert item.model_name == "SmolLM2-135M-Instruct-Q8_0"
+                assert item.gguf is .Some(g) && g.architecture == "qwen2"
+                assert !item.gguf_invalid
+                saw_smol = true
+            } else if item.path.ends_with("/hl_1.gguf") || item.path.ends_with("/hl_2.gguf") {
+                assert !item.is_symlink
+                hl_count += 1
+            }
+        }
+        assert saw_hf_valid
+        assert saw_hf_esc
+        assert anchor_count == 1
+        assert saw_smol
+        assert hl_count == 2
+
+        let drep = modelvault.dedup.find_duplicates(sym_res.entries.view_of(), 1)
+        assert drep.hard_linked_groups.len() == 1
+        assert drep.hard_linked_groups[0].paths.len() == 2
+    }
+}
+
+test "M4 discover malformed GGUF sets gguf_invalid and emits malformed_gguf" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/mal_disc")?
+        let valid_bytes = make_minimal_gguf_header("llama")
+        std.sys.Fs.write_atomic("/mal_disc/good.gguf", valid_bytes.view_of())?
+        std.sys.Fs.write_atomic("/mal_disc/bad.gguf", b"BAD!not-a-valid-gguf-header")?
+
+        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig { custom_dirs: ["/mal_disc"] },
+            use_env_defaults: false,
+            parse_gguf: true,
+        })
+        assert res.entries.len() == 2
+        assert has_diag(res.diagnostics.view_of(), "malformed_gguf")
+
+        let saw_good = false
+        let saw_bad = false
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            if item.path == "/mal_disc/good.gguf" {
+                assert item.gguf.is_some()
+                assert !item.gguf_invalid
+                saw_good = true
+            } else if item.path == "/mal_disc/bad.gguf" {
+                assert item.gguf.is_none()
+                assert item.gguf_invalid
+                saw_bad = true
+            }
+        }
+        assert saw_good
+        assert saw_bad
+    }
+}

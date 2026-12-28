@@ -121,6 +121,7 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
         std.sys.Fs.make_dir_all("/llamacpp/mixtral")?
         std.sys.Fs.write_atomic("/llamacpp/mixtral/mixtral-8x7b-00001-of-00003.gguf", b"shard1")?
         std.sys.Fs.write_atomic("/llamacpp/mixtral/mixtral-8x7b-00002-of-00003.gguf", b"shard2")?
+        std.sys.Fs.write_atomic("/llamacpp/mixtral/llama-of-war-00001-of-00002.gguf", b"shard-of")?
         std.sys.Fs.write_atomic("/llamacpp/mmproj-llava-1.5-f16.gguf", b"mmproj")?
         std.sys.Fs.write_atomic("/llamacpp/README.md", b"ignore-me")?
 
@@ -130,11 +131,12 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
         std.sys.Env.Test.set("LLAMA_CACHE", "/llamacpp")
 
         let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {})
-        assert res.entries.len() == 5
+        assert res.entries.len() == 6
 
         let saw_lms_qwen = false
         let saw_lms_mlx = false
         let saw_shard_1 = false
+        let saw_shard_of = false
         let saw_mmproj = false
         for i in 0..res.entries.len() {
             let e = res.entries.get_view(i)
@@ -145,6 +147,8 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
                 saw_lms_mlx = true
             } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00003" && item.model_name == "mixtral-8x7b" {
                 saw_shard_1 = true
+            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00002" && item.model_name == "llama-of-war" {
+                saw_shard_of = true
             } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "mmproj" && item.model_name == "llava-1.5-f16" {
                 saw_mmproj = true
             }
@@ -152,6 +156,7 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
         assert saw_lms_qwen
         assert saw_lms_mlx
         assert saw_shard_1
+        assert saw_shard_of
         assert saw_mmproj
     }
 }

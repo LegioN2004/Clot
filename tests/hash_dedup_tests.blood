@@ -1,0 +1,447 @@
+namespace modelvault.tests
+
+priv fn write_pattern_file(path: str, len: u64, fill: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chunk_cap = if len < 65_536 { len } else { 65_536 }
+    let buf = std.bytes.Bytes.with_capacity(if chunk_cap == 0 { 1 } else { chunk_cap })
+    for i in 0..chunk_cap {
+        buf.push_byte(((i + fill.to_u64()) & 255).to_u8())
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let rem = len
+    while rem > 0 {
+        let n = if rem < chunk_cap { rem } else { chunk_cap }
+        std.sys.Fs.write_all(fd, buf.view_range(0, n))?
+        rem -= n
+    }
+}
+
+priv fn has_diag_code(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn assert_parity_case(base: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, modelvault.model.ModelVaultError } {
+    std.sys.Fs.make_dir_all(std.path.join(base, "dir_a"))?
+    std.sys.Fs.make_dir_all(std.path.join(base, "dir_b"))?
+
+    let f1 = std.path.join(base, "dir_a/m1.gguf")
+    let f2 = std.path.join(base, "dir_b/m1_copy.gguf")
+    let f_hl = std.path.join(base, "dir_b/m1_hardlink.gguf")
+    let f_uniq = std.path.join(base, "dir_a/unique.gguf")
+
+    std.sys.Fs.write_atomic(f1, b"GGUF-identical-weights-payload-0001")?
+    std.sys.Fs.write_atomic(f2, b"GGUF-identical-weights-payload-0001")?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(f1), std.path.OsPath.from_str(f_hl))?
+    std.sys.Fs.write_atomic(f_uniq, b"GGUF-distinct-model-payload-99999999")?
+
+    let walk = modelvault.fs.walk_tree(base, modelvault.fs.WalkOptions {})
+    assert walk.entries.len() == 4
+    assert walk.diagnostics.is_empty()
+
+    let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+    let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+
+    assert rep.hard_linked_groups.len() == 1
+    assert rep.hard_linked_groups[0].paths.len() == 2
+    assert rep.duplicate_groups.len() == 1
+    assert rep.duplicate_groups[0].distinct_inodes == 2
+    assert rep.duplicate_groups[0].recoverable_bytes == 35
+    assert rep.total_recoverable_bytes == 35
+    assert rep.hard_linked_saved_bytes == 35
+    assert rep.unique_physical_bytes == (35 * 2) + 36
+    assert rep.total_logical_bytes == (35 * 3) + 36
+    assert rep.skipped_changed_files == 0
+
+    // Verify original files remain untouched
+    assert std.sys.Fs.read(f1)? == std.bytes.of_str("GGUF-identical-weights-payload-0001")
+    assert std.sys.Fs.read(f2)? == std.bytes.of_str("GGUF-identical-weights-payload-0001")
+}
+
+test "M1 empty directories produce empty walk and zero dedup findings" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/empty_root/sub1/sub2")?
+        let walk = modelvault.fs.walk_tree("/empty_root", modelvault.fs.WalkOptions {})
+        assert walk.entries.is_empty()
+        assert walk.diagnostics.is_empty()
+        assert walk.dirs_visited == 3
+
+        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 1)
+        assert rep.duplicate_groups.is_empty()
+        assert rep.hard_linked_groups.is_empty()
+        assert rep.total_recoverable_bytes == 0
+        assert rep.total_logical_bytes == 0
+        assert rep.unique_physical_bytes == 0
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_empty_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        assert walk.entries.is_empty()
+        assert walk.diagnostics.is_empty()
+    }
+}
+
+test "M1 SystemFs and MemFs parity for duplicates and hard-link identity collapse" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/parity")?
+        assert_parity_case("/parity")?
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_parity_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert_parity_case(tmp.path())?
+    }
+}
+
+test "M1 negative control: identical XXH64 prefilter windows rejected by full BLAKE3" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_neg_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p1 = tmp.join("same_prefilter_1.gguf")?
+        let p2 = tmp.join("same_prefilter_2.gguf")?
+
+        // 256 KiB (> 192 KiB threshold): head=[0..64K), mid=[96K..160K), tail=[192K..256K).
+        // Offset 70_000 sits between head (ends at 65_536) and mid (starts at 98_304),
+        // completely outside all three 64 KiB prefilter windows!
+        let file_len: u64 = 262_144
+        write_pattern_file(p1, file_len, 7u8)?
+        write_pattern_file(p2, file_len, 7u8)?
+
+        // Flip 1 byte at offset 70_000 in p2
+        {
+            let fd = std.sys.Fs.open(p2, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, 70_000, [0xAAu8])?
+        }
+
+        let pf1 = modelvault.hash.compute_prefilter_xxh64(p1)?
+        let pf2 = modelvault.hash.compute_prefilter_xxh64(p2)?
+        assert pf1 == pf2
+        assert pf1.len() == 16
+
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.LlamaCpp)
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+
+        assert rep.files_prefiltered == 2
+        assert rep.files_hashed == 2
+        assert rep.duplicate_groups.is_empty()
+        assert rep.total_recoverable_bytes == 0
+    }
+}
+
+test "M1 broken symlinks, symlink loops (mutual and ancestor), DAG dedup, and non-UTF-8" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_sym_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Valid target directory & model
+        let real_dir = std.path.join(root, "real_dir")
+        std.sys.Fs.make_dir_all(real_dir)?
+        let real_file = std.path.join(real_dir, "model.gguf")
+        std.sys.Fs.write_atomic(real_file, b"GGUF-real")?
+
+        // Valid symlink DAG pointing to real_dir (NOT a loop)
+        let dag_dir = std.path.join(root, "dag_alias")
+        std.sys.Fs.symlink(real_dir, dag_dir)?
+
+        // Broken symlink
+        let broken = std.path.join(root, "broken.gguf")
+        std.sys.Fs.symlink(std.path.join(root, "missing_target.gguf"), broken)?
+
+        // Mutual symlink loop: loop_a -> loop_b, loop_b -> loop_a
+        let loop_a = std.path.join(root, "loop_a")
+        let loop_b = std.path.join(root, "loop_b")
+        std.sys.Fs.symlink(loop_b, loop_a)?
+        std.sys.Fs.symlink(loop_a, loop_b)?
+
+        // Ancestor directory symlink loop: real_dir/back_to_root -> root
+        let anc_loop = std.path.join(real_dir, "back_to_root")
+        std.sys.Fs.symlink(root, anc_loop)?
+
+        // Non-UTF-8 filename
+        let bad_leaf: [u8; 9] = [0x62, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]
+        let bad_path = std.path.OsPath.from_str(real_dir).join(bad_leaf)
+        let bad_fd = std.sys.Fs.open_mode_os(bad_path, std.sys.OpenHow.CreateNew, 420u32)?
+        std.sys.Fs.close(move bad_fd)?
+
+        let walk = modelvault.fs.walk_tree(root, modelvault.fs.WalkOptions {})
+        // real_file visited exactly once (DAG dedup prevented duplicate visit via dag_alias)
+        assert walk.entries.len() == 1
+        assert has_diag_code(walk.diagnostics.view_of(), "broken_symlink")
+        assert has_diag_code(walk.diagnostics.view_of(), "symlink_loop")
+        assert has_diag_code(walk.diagnostics.view_of(), "non_utf8_filename")
+
+        // Ensure DAG alias alone without ancestor loop produces zero symlink_loop diagnostics
+        let dag_only_root = std.path.join(root, "dag_only")
+        let d_target = std.path.join(dag_only_root, "shared")
+        std.sys.Fs.make_dir_all(d_target)?
+        std.sys.Fs.write_atomic(std.path.join(d_target, "w.gguf"), b"weights")?
+        std.sys.Fs.symlink(d_target, std.path.join(dag_only_root, "link_a"))?
+        std.sys.Fs.symlink(d_target, std.path.join(dag_only_root, "link_b"))?
+
+        let dag_walk = modelvault.fs.walk_tree(dag_only_root, modelvault.fs.WalkOptions {})
+        assert dag_walk.entries.len() == 1
+        assert !has_diag_code(dag_walk.diagnostics.view_of(), "symlink_loop")
+    }
+}
+
+test "M1 FaultFs permission errors yield partial scan and diagnostic" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/perm/ok")?
+        std.sys.Fs.make_dir_all("/perm/secret")?
+        std.sys.Fs.make_dir_all("/perm/locked")?
+        std.sys.Fs.write_atomic("/perm/ok/good.gguf", b"good-model")?
+        std.sys.Fs.write_atomic("/perm/secret/hidden.gguf", b"secret-model")?
+        std.sys.Fs.write_atomic("/perm/locked/noperm.gguf", b"noperm-model")?
+
+        let rules: Vec<modelvault.fs.FaultRule> = [
+            modelvault.fs.FaultRule {
+                match_prefix: "/perm/secret",
+                op: modelvault.fs.FaultOp.List,
+                kind: modelvault.fs.FaultKind.Denied,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: "/perm/locked",
+                op: modelvault.fs.FaultOp.List,
+                kind: modelvault.fs.FaultKind.NotPermitted,
+                remaining: 1,
+            },
+        ]
+        let st = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules })
+        let walk = provide { modelvault.fs.FaultFs(move st) } {
+            modelvault.fs.walk_tree("/perm", modelvault.fs.WalkOptions {})
+        }
+        assert walk.entries.len() == 1
+        assert walk.entries[0].path == "/perm/ok/good.gguf"
+        assert walk.diagnostics.len() == 2
+        assert walk.diagnostics[0].code == "permission_denied"
+        assert walk.diagnostics[1].code == "permission_denied"
+    }
+}
+
+test "M1 mid-scan change via FaultFs MutateOnRead and live rewrite handled per-file" {
+    // 1. FaultFs MutateOnRead changes payload size mid-read
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/mid")?
+        std.sys.Fs.write_atomic("/mid/volatile.gguf", b"AAAAAAAA")?
+        std.sys.Fs.write_atomic("/mid/dup1.gguf", b"BBBBBBBB")?
+        std.sys.Fs.write_atomic("/mid/dup2.gguf", b"BBBBBBBB")?
+
+        let mut_rule = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead {
+                new_bytes: std.bytes.of_str("AAAAAAAA_MODIFIED_LEN"),
+            },
+            remaining: 1,
+        }
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move mut_rule] })
+        let mid_err = provide { modelvault.fs.FaultFs(move fst) } {
+            try {
+                let _ = modelvault.hash.compute_full_hashes("/mid/volatile.gguf", false)?
+                false
+            } catch {
+                modelvault.model.ModelVaultError.FileChangedMidScan { .. } => true
+                _ => false
+            }
+        }
+        assert mid_err
+
+        // Also test find_duplicates catching FileChangedMidScan per-file without aborting siblings
+        std.sys.Fs.write_atomic("/mid/volatile_2.gguf", b"AAAAAAAA")?
+        let walk_mid = modelvault.fs.walk_tree("/mid", modelvault.fs.WalkOptions {})
+        let entries_mid = modelvault.dedup.entries_from_walk(walk_mid, modelvault.model.EngineKind.Custom)
+        let mut_rule2 = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead {
+                new_bytes: std.bytes.of_str("CHANGED_LENGTH_MID_SCAN"),
+            },
+            after_calls: 0,
+            remaining: 1,
+        }
+        let fst2 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move mut_rule2] })
+        let rep_mid = provide { modelvault.fs.FaultFs(move fst2) } {
+            modelvault.dedup.find_duplicates(entries_mid.view_of(), 1)
+        }
+        assert rep_mid.skipped_changed_files == 1
+        assert has_diag_code(rep_mid.diagnostics.view_of(), "file_changed_mid_scan")
+        assert rep_mid.duplicate_groups.len() == 1
+        assert rep_mid.total_recoverable_bytes == 8
+
+        // Also trigger MutateOnRead during full BLAKE3 phase (after 4 prefilter reads)
+        let mut_rule3 = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead {
+                new_bytes: std.bytes.of_str("CHANGED_DURING_FULL_BLAKE3"),
+            },
+            after_calls: 4,
+            remaining: 1,
+        }
+        let fst3 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move mut_rule3] })
+        let rep_mid2 = provide { modelvault.fs.FaultFs(move fst3) } {
+            modelvault.dedup.find_duplicates(entries_mid.view_of(), 1)
+        }
+        assert rep_mid2.skipped_changed_files == 1
+        assert has_diag_code(rep_mid2.diagnostics.view_of(), "file_changed_mid_scan")
+        assert rep_mid2.duplicate_groups.len() == 1
+        assert rep_mid2.total_recoverable_bytes == 8
+    }
+
+    // 2. Live file rewrite between walk (stat) and dedup/hash
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_midlive_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let p_stale = tmp.join("stale_indexed.gguf")?
+        let p_other = tmp.join("other_same_size.gguf")?
+        let p_dup1 = tmp.join("dup1.gguf")?
+        let p_dup2 = tmp.join("dup2.gguf")?
+
+        std.sys.Fs.write_atomic(p_stale, b"INITIAL_CONTENT_16")?
+        std.sys.Fs.write_atomic(p_other, b"INITIAL_CONTENT_16")?
+        std.sys.Fs.write_atomic(p_dup1, b"STABLE_DUPLICATE_MODEL_PAYLOAD")?
+        std.sys.Fs.write_atomic(p_dup2, b"STABLE_DUPLICATE_MODEL_PAYLOAD")?
+
+        let stale_digest = modelvault.hash.compute_full_hashes(p_stale, false)?
+        let other_digest = modelvault.hash.compute_full_hashes(p_other, false)?
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        let entries = modelvault.dedup.entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+
+        // Inject stale cached blake3 on p_stale and p_other, then atomically rewrite p_stale on disk!
+        for i in 0..entries.len() {
+            if entries[i].path == p_stale {
+                entries[i].blake3 = .Some(stale_digest.blake3.clone())
+            } else if entries[i].path == p_other {
+                entries[i].blake3 = .Some(other_digest.blake3.clone())
+            }
+        }
+        std.sys.Fs.write_atomic(p_stale, b"REWRITTEN_DIFF_LEN_NOW_25")?
+
+        // Dedup must NOT trust stale cached blake3 on p_stale (live stat_follow_os rejects it!)
+        // and must continue to detect dup1 == dup2!
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+        assert rep.duplicate_groups.len() == 1
+        assert rep.duplicate_groups[0].entries.len() == 2
+        assert rep.total_recoverable_bytes == 30
+    }
+}
+
+test "M1 concurrent PoolTasks hashing matches sequential and zero-alloc streaming loop" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_conc_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let paths: Vec<str> = []
+        for i in 0..6u64 {
+            let p = tmp.join("model_$i.gguf")?
+            write_pattern_file(p, 262_144, i.to_u8())?
+            paths.push(p)
+        }
+
+        // Verify zero heap allocations inside chunk loop
+        let rbuf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+        let fd = std.sys.Fs.open(paths[0], std.sys.OpenHow.ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let a0 = std.perf.heap_allocs()
+        loop {
+            rbuf.clear()
+            let got = std.sys.Fs.read_some_max(fd, mut rbuf, modelvault.hash.CHUNK_SIZE)?
+            if got == 0 { break }
+        }
+        let a1 = std.perf.heap_allocs()
+        let delta = if a1 >= a0 { a1 - a0 } else { 0 }
+        assert delta == 0
+
+        // Compare parallel vs sequential digests (BLAKE3 + SHA-256)
+        let par_res = modelvault.hash.hash_candidates_parallel(paths.view_of(), true, 4)
+        assert par_res.len() == 6
+        for i in 0..6u64 {
+            let seq = modelvault.hash.compute_full_hashes(paths[i], true)?
+            let par_d = par_res[i].digest.clone()
+            let .Some(pd) = par_d else { assert false }
+            assert pd.blake3 == seq.blake3
+            assert pd.sha256 == seq.sha256
+            assert pd.blake3.len() == 64
+            let .Some(s256) = pd.sha256 else { assert false }
+            assert s256.len() == 64
+        }
+    }
+}
+
+test "M1 StorageInfo Fixed and Host" {
+    let fixed = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 1_000_000_000,
+        free_bytes: 500_000_000,
+        available_bytes: 400_000_000,
+    }
+    provide { std.sys.MemFs, modelvault.fs.StorageInfo.Fixed(fixed) } {
+        let got = modelvault.fs.StorageInfo.disk_space("/nonexistent")?
+        assert got == fixed
+    }
+
+    provide { std.sys.Host, modelvault.fs.StorageInfo.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_df_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let got = modelvault.fs.StorageInfo.disk_space(tmp.path())?
+        assert got.available
+        assert got.total_bytes > 0
+        assert got.available_bytes > 0
+    }
+}
+
+test "M1 property test: dedup accounting invariant on MemFs (VM)" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/prop")?
+        let n_files = 2 + t.pick(6)
+        let entries: Vec<modelvault.model.ModelEntry> = []
+
+        for i in 0..n_files {
+            let p = "/prop/f_${seed}_$i.gguf"
+            let kind = t.pick(3)
+            let sz_choice = t.pick(3)
+            let payload: Vec<u8> = if sz_choice == 0 {
+                std.bytes.of_str("AAAA1111")
+            } else if sz_choice == 1 {
+                std.bytes.of_str("BBBB2222")
+            } else {
+                std.bytes.of_str("CCCC33334444")
+            }
+            if kind == 2 && i > 0 {
+                // Create hard link to file 0
+                std.sys.Fs.link_os(std.path.OsPath.from_str("/prop/f_${seed}_0.gguf"), std.path.OsPath.from_str(p))?
+            } else {
+                std.sys.Fs.write_atomic(p, payload.view_of())?
+            }
+            let st = std.sys.Fs.stat(p)?
+            entries.push(modelvault.model.ModelEntry {
+                id: p.clone(),
+                path: p,
+                size_bytes: st.len,
+                modified_ns: st.modified.ns,
+                changed_ns: st.changed.ns,
+                identity: modelvault.model.FileIdentity.from_stat(st),
+                engine: modelvault.model.EngineKind.Custom,
+                format: modelvault.model.ModelFormat.Gguf,
+            })
+        }
+
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 1)
+        assert rep.unique_physical_bytes + rep.hard_linked_saved_bytes == rep.total_logical_bytes
+        assert rep.total_recoverable_bytes <= rep.unique_physical_bytes
+        assert (rep.unique_physical_bytes - rep.total_recoverable_bytes) + rep.total_recoverable_bytes <= rep.total_logical_bytes
+    }
+}

@@ -101,6 +101,10 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
     let stack: Vec<WalkFrame> = []
     match root_stat.kind {
         .File => {
+            if options.max_entries == 0 {
+                diagnostics.push(diag_warning("max_entries_reached", root.clone(), "maximum traversal entry limit reached"))
+                return WalkResult { entries, diagnostics, dirs_visited }
+            }
             entries.push(WalkEntry {
                 path: root.clone(),
                 resolved_path: .None,
@@ -123,6 +127,10 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                     match tst.kind {
                         .File => {
                             if options.follow_file_symlinks {
+                                if options.max_entries == 0 {
+                                    diagnostics.push(diag_warning("max_entries_reached", root.clone(), "maximum traversal entry limit reached"))
+                                    return WalkResult { entries, diagnostics, dirs_visited }
+                                }
                                 let resolved = resolve_symlink_target(root)
                                 entries.push(WalkEntry {
                                     path: root.clone(),
@@ -138,9 +146,10 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                         }
                         .Dir => {
                             if options.follow_dir_symlinks {
+                                let canon_dir = resolve_symlink_target(root) ?? root.clone()
                                 stack.push(WalkFrame {
                                     is_exit: false,
-                                    path: root.clone(),
+                                    path: canon_dir,
                                     depth: 0,
                                     id_key: modelvault.model.FileIdKey.from_stat(tst),
                                 })
@@ -168,6 +177,9 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
     let visited_dirs: Set<modelvault.model.FileIdKey> = Set.new()
 
     while !stack.is_empty() {
+        if max_entries_warned {
+            break
+        }
         let frame = stack.pop() catch { std.NotFound { .. } => break }
         if frame.is_exit {
             if !ancestor_ids.is_empty() {
@@ -223,6 +235,9 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
 
         let pending: Vec<WalkFrame> = []
         for i in 0..listing.entries.len() {
+            if max_entries_warned {
+                break
+            }
             let e_opt = listing.entries.get_view(i)
             let .Some(entry) = e_opt else { continue }
             let child_path = std.path.join(frame.path, entry.name)
@@ -233,23 +248,53 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                     match st_res {
                         .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
                         .Ok(cst) => {
-                            let ck = modelvault.model.FileIdKey.from_stat(cst)
-                            if ck is .Some(k) {
-                                if contains_id(ancestor_ids.view_of(), k) {
-                                    diagnostics.push(diag_warning("symlink_loop", child_path, "directory cycle detected"))
-                                    continue
+                            if cst.kind is .Dir {
+                                let ck = modelvault.model.FileIdKey.from_stat(cst)
+                                if ck is .Some(k) {
+                                    if contains_id(ancestor_ids.view_of(), k) {
+                                        diagnostics.push(diag_warning("symlink_loop", child_path, "directory cycle detected"))
+                                        continue
+                                    }
+                                    if visited_dirs.contains(k) {
+                                        continue
+                                    }
                                 }
-                                if visited_dirs.contains(k) {
-                                    continue
+                                if frame.depth < options.max_depth {
+                                    pending.push(WalkFrame {
+                                        is_exit: false,
+                                        path: child_path,
+                                        depth: frame.depth + 1,
+                                        id_key: ck,
+                                    })
                                 }
-                            }
-                            if frame.depth < options.max_depth {
-                                pending.push(WalkFrame {
-                                    is_exit: false,
-                                    path: child_path,
-                                    depth: frame.depth + 1,
-                                    id_key: ck,
-                                })
+                            } else if cst.kind is .Symlink && options.follow_dir_symlinks {
+                                let follow_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_path))
+                                match follow_res {
+                                    .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
+                                    .Ok(tst) => {
+                                        if tst.kind is .Dir {
+                                            let tk = modelvault.model.FileIdKey.from_stat(tst)
+                                            if tk is .Some(k) {
+                                                if contains_id(ancestor_ids.view_of(), k) {
+                                                    diagnostics.push(diag_warning("symlink_loop", child_path, "symbolic link loop to ancestor directory"))
+                                                    continue
+                                                }
+                                                if visited_dirs.contains(k) {
+                                                    continue
+                                                }
+                                            }
+                                            if frame.depth < options.max_depth {
+                                                let canon_dir = resolve_symlink_target(child_path) ?? child_path
+                                                pending.push(WalkFrame {
+                                                    is_exit: false,
+                                                    path: canon_dir,
+                                                    depth: frame.depth + 1,
+                                                    id_key: tk,
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -273,9 +318,10 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                         }
                                     }
                                     if frame.depth < options.max_depth {
+                                        let canon_dir = resolve_symlink_target(child_path) ?? child_path
                                         pending.push(WalkFrame {
                                             is_exit: false,
-                                            path: child_path,
+                                            path: canon_dir,
                                             depth: frame.depth + 1,
                                             id_key: tk,
                                         })
@@ -288,7 +334,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                             max_entries_warned = true
                                             diagnostics.push(diag_warning("max_entries_reached", child_path, "maximum traversal entry limit reached"))
                                         }
-                                        continue
+                                        break
                                     }
                                     let resolved = resolve_symlink_target(child_path)
                                     entries.push(WalkEntry {
@@ -312,7 +358,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                             max_entries_warned = true
                             diagnostics.push(diag_warning("max_entries_reached", child_path, "maximum traversal entry limit reached"))
                         }
-                        continue
+                        break
                     }
                     let st_res = try std.sys.Fs.stat(child_path)
                     match st_res {
@@ -332,6 +378,10 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                 }
                 .Other => {}
             }
+        }
+
+        if max_entries_warned {
+            break
         }
 
         // Push in reverse so stack LIFO pops children in original listing order
@@ -389,6 +439,38 @@ pub struct FaultState {
     pub rules: Vec<FaultRule>
     pub call_count: u64 = 0
     pub intercepted_ops: u64 = 0
+    pub fd_paths: Map<i32, str> = Map.new()
+}
+
+priv fn track_fd_path(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    raw_fd: i32,
+    path: str,
+) {
+    state.with_mutex { mut s =>
+        s.fd_paths.insert(raw_fd, path.clone())
+    }
+}
+
+priv fn lookup_fd_path(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    raw_fd: i32,
+) -> str {
+    state.with_mutex { s =>
+        match s.fd_paths.get_view(raw_fd) {
+            .Some(p) => p.to_owned()
+            .None => ""
+        }
+    }
+}
+
+priv fn untrack_fd_path(
+    state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    raw_fd: i32,
+) {
+    state.with_mutex { mut s =>
+        let _ = s.fd_paths.remove(raw_fd)
+    }
 }
 
 priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
@@ -429,7 +511,7 @@ priv fn check_fault(
             if rule_matches(rv, path, op) {
                 if s.rules[i].after_calls > 0 {
                     s.rules[i].after_calls -= 1
-                    break
+                    continue
                 }
                 s.rules[i].remaining -= 1
                 found = .Some(s.rules[i].kind.clone())
@@ -452,17 +534,23 @@ priv fn maybe_fail(
 
 priv fn apply_mutate_if_any(
     state: view std.sync.Shared<std.sync.Mutex<FaultState>>,
+    path: str,
     mut into: std.bytes.Bytes,
     prev_len: u64,
+    max_len: Option<u64>,
 ) -> Option<u64> fails { std.sys.IoError } {
-    if check_fault(state, "", FaultOp.Read, true) is .Some(kind) {
+    if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
         match kind {
             .MutateOnRead { new_bytes } => {
                 into.truncate(prev_len)
-                into.push_bytes(new_bytes.view_of())
-                return .Some(new_bytes.len())
+                let slice_len = match max_len {
+                    .Some(cap) => std.num.min(new_bytes.len(), cap)
+                    .None => new_bytes.len()
+                }
+                into.push_bytes(new_bytes.view_of()[0..slice_len])
+                return .Some(slice_len)
             }
-            _ => fail kind_to_io_error(kind, "")
+            _ => fail kind_to_io_error(kind, path.clone())
         }
     }
     .None
@@ -473,13 +561,22 @@ priv fn apply_mutate_if_any(
 pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         maybe_fail(state, path, FaultOp.Open)?
-        std.sys.Fs.open(path, how)?
+        let fd = std.sys.Fs.open(path, how)?
+        track_fd_path(state, fd.borrow().raw_fd(), path)
+        fd
     }
 
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
         let p = path.to_str_lossy()
         maybe_fail(state, p, FaultOp.Open)?
-        std.sys.Fs.open_mode_os(path, how, mode)?
+        let fd = std.sys.Fs.open_mode_os(path, how, mode)?
+        track_fd_path(state, fd.borrow().raw_fd(), p)
+        fd
+    }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        untrack_fd_path(state, fd.borrow().raw_fd())
+        std.sys.Fs.close(move fd)?
     }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
@@ -520,45 +617,52 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
     }
 
     fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
-        maybe_fail(state, path, FaultOp.Read)?
+        if check_fault(state, path, FaultOp.Read, true) is .Some(kind) {
+            match kind {
+                .MutateOnRead { new_bytes } => {
+                    return std.text.from_utf8(new_bytes)?
+                }
+                _ => fail kind_to_io_error(kind, path.clone())
+            }
+        }
         std.sys.Fs.read_text(path)?
     }
 
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Read)?
         let prev = into.len()
         let got = std.sys.Fs.read_some(fd, mut into)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
+            if apply_mutate_if_any(state, fpath, mut into, prev, .None)? is .Some(mutated_len) {
                 return mutated_len
             }
-        } else {
-            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }
 
     fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Read)?
         let prev = into.len()
         let got = std.sys.Fs.read_some_max(fd, mut into, max_bytes)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
+            if apply_mutate_if_any(state, fpath, mut into, prev, .Some(max_bytes))? is .Some(mutated_len) {
                 return mutated_len
             }
-        } else {
-            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }
 
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Read)?
         let prev = into.len()
         let got = std.sys.Fs.read_at(fd, at, len, mut into)?
         if got > 0 {
-            if apply_mutate_if_any(state, mut into, prev)? is .Some(mutated_len) {
+            if apply_mutate_if_any(state, fpath, mut into, prev, .Some(len))? is .Some(mutated_len) {
                 return mutated_len
             }
-        } else {
-            maybe_fail(state, "", FaultOp.Read)?
         }
         got
     }
@@ -575,8 +679,33 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
     }
 
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
-        maybe_fail(state, "", FaultOp.Write)?
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Write)?
         std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Write)?
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Write)?
+        std.sys.Fs.truncate(fd, len)?
+    }
+
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Write)?
+        std.sys.Fs.lock(fd, how)?
+    }
+
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Stat)?
+        std.sys.Fs.size(fd)?
     }
 
     fn rename(from: str, to: str) fails { std.sys.IoError } {
@@ -590,6 +719,54 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
         std.sys.Fs.rename_os(from, to)?
     }
 
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let p = to.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Write)?
+        std.sys.Fs.link_os(from, to)?
+    }
+
+    fn symlink(target: str, link: str) fails { std.sys.IoError } {
+        maybe_fail(state, link, FaultOp.Write)?
+        std.sys.Fs.symlink(target, link)?
+    }
+
+    fn read_link(path: str) -> str fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Stat)?
+        std.sys.Fs.read_link(path)?
+    }
+
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Stat)?
+        std.sys.Fs.resolve(path)?
+    }
+
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Stat)?
+        std.sys.Fs.exists(path)?
+    }
+
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Stat)?
+        std.sys.Fs.exists_os(path)?
+    }
+
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Write)?
+        std.sys.Fs.make_dir_all(path)?
+    }
+
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Write)?
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+
+    fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Write)?
+        std.sys.Fs.create_dir_mode_os(path, mode)?
+    }
+
     fn remove(path: str) fails { std.sys.IoError } {
         maybe_fail(state, path, FaultOp.Remove)?
         std.sys.Fs.remove(path)?
@@ -601,9 +778,38 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
         std.sys.Fs.remove_os(path)?
     }
 
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        maybe_fail(state, path, FaultOp.Remove)?
+        std.sys.Fs.remove_tree(path)?
+    }
+
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        maybe_fail(state, from, FaultOp.Read)?
+        maybe_fail(state, to, FaultOp.Write)?
+        std.sys.Fs.copy_file_with(from, to, opts)?
+    }
+
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        let p = path.to_str_lossy()
+        maybe_fail(state, p, FaultOp.Open)?
+        std.sys.Fs.mmap_ro_os(path)?
+    }
+
+    fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Read)?
+        std.sys.Fs.mmap_ro_fd(fd)?
+    }
+
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
         maybe_fail(state, path, FaultOp.Stat)?
         std.sys.Fs.stat(path)?
+    }
+
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Stat)?
+        std.sys.Fs.stat_fd(fd)?
     }
 
     fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
@@ -629,7 +835,8 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
     }
 
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
-        maybe_fail(state, "", FaultOp.Sync)?
+        let fpath = lookup_fd_path(state, fd.borrow().raw_fd())
+        maybe_fail(state, fpath, FaultOp.Sync)?
         std.sys.Fs.sync(fd, how)?
     }
 
@@ -667,8 +874,10 @@ priv fn unavailable_disk_space() -> modelvault.model.DiskSpace {
 }
 
 priv fn find_existing_ancestor(path: str) -> str needs { std.sys.Fs } {
-    let cur = path.clone()
-    for _step in 0..32 {
+    if path.is_empty() { return "" }
+    let cur = std.path.normalize(path)
+    let is_abs = cur.starts_with("/")
+    for _step in 0..256 {
         let ex = (try std.sys.Fs.exists(cur)).ok() ?? false
         if ex { return cur }
         let parent_res = try std.path.parent(cur)
@@ -680,14 +889,103 @@ priv fn find_existing_ancestor(path: str) -> str needs { std.sys.Fs } {
             .Err(std.NotFound { .. }) => break
         }
     }
-    "."
+    if is_abs {
+        if ((try std.sys.Fs.exists("/")).ok() ?? false) {
+            return "/"
+        }
+        return ""
+    }
+    ""
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let start: u64 = 0
+    let in_tok = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        let is_ws = c == ' ' || c == '\t' || c == '\r'
+        if is_ws {
+            if in_tok {
+                let seg: view str = line[start..i]
+                tokens.push(seg.to_owned())
+                in_tok = false
+            }
+        } else if !in_tok {
+            start = i
+            in_tok = true
+        }
+    }
+    if in_tok {
+        let tail: view str = line[start..line.len()]
+        tokens.push(tail.to_owned())
+    }
+    tokens
+}
+
+priv fn is_capacity_pct_token(tok: str) -> bool {
+    if tok.len() < 2 || tok.byte(tok.len() - 1) != '%' { return false }
+    for i in 0..(tok.len() - 1) {
+        let c = tok.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Parse a single POSIX `df -Pk` data row anchored from the `Capacity%` column,
+/// returning `unavailable` on malformed lines or `u64` byte overflow.
+pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
+    let tokens = split_ws_tokens(line)
+    let cap_idx: Option<u64> = .None
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        if is_capacity_pct_token(tokens[i]) {
+            cap_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(ci) = cap_idx else { return unavailable_disk_space() }
+    // Preceding 3 columns: 1024-blocks, Used, Available
+    if ci < 3 {
+        return unavailable_disk_space()
+    }
+    let .Some(total_blocks) = (try std.num.parse_u64(tokens[ci - 3])).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(used_blocks) = (try std.num.parse_u64(tokens[ci - 2])).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(avail_blocks) = (try std.num.parse_u64(tokens[ci - 1])).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(total_bytes) = (try std.u64.checked_mul(total_blocks, 1024)).ok() else {
+        return unavailable_disk_space()
+    }
+    let free_blocks = if total_blocks >= used_blocks { total_blocks - used_blocks } else { avail_blocks }
+    let .Some(free_bytes) = (try std.u64.checked_mul(free_blocks, 1024)).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(available_bytes) = (try std.u64.checked_mul(avail_blocks, 1024)).ok() else {
+        return unavailable_disk_space()
+    }
+    modelvault.model.DiskSpace {
+        available: true,
+        total_bytes,
+        free_bytes,
+        available_bytes,
+    }
 }
 
 pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
     fn disk_space(path: str) -> modelvault.model.DiskSpace {
         let target = find_existing_ancestor(path)
+        if target.is_empty() {
+            return unavailable_disk_space()
+        }
         let cmd = std.sys.command("df")
         std.sys.arg(mut cmd, "-Pk")
+        std.sys.arg(mut cmd, "--")
         std.sys.arg(mut cmd, target)
         let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
         let .Some(out) = out_res else { return unavailable_disk_space() }
@@ -695,32 +993,6 @@ pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
         if lines.len() < 2 {
             return unavailable_disk_space()
         }
-        let line = lines[lines.len() - 1]
-        let parts = line.split(" ")
-        let nums: Vec<u64> = []
-        for p in parts {
-            if !p.is_empty() {
-                if (try std.num.parse_u64(p)).ok() is .Some(val) {
-                    nums.push(val)
-                }
-            }
-        }
-        // df -Pk numeric columns: 1024-blocks, Used, Available
-        if nums.len() < 3 {
-            return unavailable_disk_space()
-        }
-        let total_blocks = nums[0]
-        let used_blocks = nums[1]
-        let avail_blocks = nums[2]
-        let total_bytes = total_blocks * 1024
-        let free_blocks = if total_blocks >= used_blocks { total_blocks - used_blocks } else { avail_blocks }
-        let free_bytes = free_blocks * 1024
-        let available_bytes = avail_blocks * 1024
-        modelvault.model.DiskSpace {
-            available: true,
-            total_bytes,
-            free_bytes,
-            available_bytes,
-        }
+        parse_df_pk_line(lines[lines.len() - 1])
     }
 }

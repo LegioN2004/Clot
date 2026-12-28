@@ -1,0 +1,304 @@
+namespace modelvault.tests
+
+// Pure `needs`-free CPU & in-memory benchmark kernels for `blood bench`.
+//Covers Metric 2 (XXH64, BLAKE3, SHA-256), Metric 4 (VaultIndex JSON encode/decode),
+// and Metric 5 (GGUF v3 header parse + memory estimation).
+
+priv fn bench_make_buffer(len: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        let byte_val: u8 = ((i * 31u64 + 7u64) & 255u64).to_u8()
+        b.push_byte(byte_val)
+    }
+    b
+}
+
+priv fn bench_gguf_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_u64_le(s.len())
+    b.push_str(s)
+}
+
+priv fn bench_gguf_kv_str(mut b: std.bytes.Bytes, key: str, val: str) {
+    bench_gguf_str(mut b, key)
+    b.push_u32_le(8)
+    bench_gguf_str(mut b, val)
+}
+
+priv fn bench_gguf_kv_u32(mut b: std.bytes.Bytes, key: str, val: u32) {
+    bench_gguf_str(mut b, key)
+    b.push_u32_le(4)
+    b.push_u32_le(val)
+}
+
+priv fn bench_gguf_kv_str_array(mut b: std.bytes.Bytes, key: str, count: u64) {
+    bench_gguf_str(mut b, key)
+    b.push_u32_le(9)
+    b.push_u32_le(8)
+    b.push_u64_le(count)
+    for i in 0..count {
+        bench_gguf_str(mut b, "tok_$i")
+    }
+}
+
+priv fn bench_gguf_tensor(
+    mut b: std.bytes.Bytes,
+    name: str,
+    dims: [u64],
+    ggml_type: u32,
+    offset: u64,
+) {
+    bench_gguf_str(mut b, name)
+    b.push_u32_le(dims.len().to_u32())
+    for i in 0..dims.len() {
+        b.push_u64_le(dims[i])
+    }
+    b.push_u32_le(ggml_type)
+    b.push_u64_le(offset)
+}
+
+priv fn bench_make_gguf_v3_buffer() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(32_768)
+    let tensor_count: u64 = 32
+    let kv_count: u64 = 10
+
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(tensor_count)
+    b.push_u64_le(kv_count)
+
+    bench_gguf_kv_str(mut b, "general.architecture", "llama")
+    bench_gguf_kv_str(mut b, "general.name", "bench-llama-8b-q4km")
+    bench_gguf_kv_u32(mut b, "general.file_type", 15)
+    bench_gguf_kv_u32(mut b, "general.alignment", 32)
+    bench_gguf_kv_u32(mut b, "llama.context_length", 8192)
+    bench_gguf_kv_u32(mut b, "llama.embedding_length", 4096)
+    bench_gguf_kv_u32(mut b, "llama.block_count", 32)
+    bench_gguf_kv_u32(mut b, "llama.attention.head_count", 32)
+    bench_gguf_kv_u32(mut b, "llama.attention.head_count_kv", 8)
+    bench_gguf_kv_str_array(mut b, "tokenizer.ggml.tokens", 512)
+
+    // 32 synthetic tensors: alternating Q4_K (type 12, 144B/256el) and F32 (type 0, 4B/1el)
+    let cur_offset: u64 = 0
+    for i in 0..tensor_count {
+        if i % 2 == 0 {
+            // 256 x 2 = 512 elements -> 2 blocks of Q4_K = 288 bytes
+            bench_gguf_tensor(mut b, "blk.${i}.attn_q.weight", [256, 2], 12, cur_offset)
+            cur_offset += 288
+        } else {
+            // 64 elements F32 = 256 bytes
+            bench_gguf_tensor(mut b, "blk.${i}.attn_norm.weight", [64], 0, cur_offset)
+            cur_offset += 256
+        }
+        let rem = cur_offset % 32
+        if rem != 0 {
+            cur_offset += 32 - rem
+        }
+    }
+
+    let hdr_rem = b.len() % 32
+    if hdr_rem != 0 {
+        let pad = 32 - hdr_rem
+        for _p in 0..pad {
+            b.push_byte(0)
+        }
+    }
+    for _d in 0..cur_offset {
+        b.push_byte(0x2a)
+    }
+    b
+}
+
+priv fn bench_sample_gguf_summary() -> modelvault.model.GgufSummary {
+    modelvault.model.GgufSummary {
+        version: 3,
+        tensor_count: 32,
+        kv_count: 10,
+        architecture: "llama",
+        name: "bench-llama-8b-q4km",
+        file_type: .Some(15u32),
+        quantization_label: "Q4_K_M",
+        context_length: .Some(8192),
+        embedding_length: .Some(4096),
+        block_count: .Some(32),
+        head_count: .Some(32),
+        head_count_kv: .Some(8),
+        vocab_size: .Some(128_256),
+        alignment: 32,
+        data_offset: 1024,
+        total_tensor_elements: 8_030_000_000,
+        total_tensor_bytes: 4_920_733_696,
+        estimated_params: 8_030_000_000,
+        quant_breakdown: [
+            modelvault.model.QuantBucket {
+                kind: modelvault.model.QuantKind.Q4_K,
+                tensor_count: 24,
+                elements: 7_500_000_000,
+                bytes: 4_218_750_000,
+            },
+            modelvault.model.QuantBucket {
+                kind: modelvault.model.QuantKind.F32,
+                tensor_count: 8,
+                elements: 530_000_000,
+                bytes: 701_983_696,
+            },
+        ],
+    }
+}
+
+priv fn bench_make_vault_index(count: u64) -> modelvault.model.VaultIndex {
+    let entries: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(count)
+    for i in 0..count {
+        let b3 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        entries.push(modelvault.model.ModelEntry {
+            id: "blake3:$b3",
+            path: "/synthetic/models/org_$i/model_${i}.gguf",
+            resolved_path: .None,
+            is_symlink: false,
+            size_bytes: 4_920_733_696 + i * 4096,
+            modified_ns: 1_700_000_000_000_000_000,
+            changed_ns: 1_700_000_000_000_000_000,
+            identity: modelvault.model.FileIdentity {
+                dev: 64,
+                inode_low: 1000 + i,
+                inode_high: 0,
+                nlink: 1,
+            },
+            engine: modelvault.model.EngineKind.LlamaCpp,
+            extra_engines: [],
+            format: modelvault.model.ModelFormat.Gguf,
+            model_name: "bench-model-$i",
+            tag_or_revision: "Q4_K_M",
+            prefilter_xxh64: .Some("0123456789abcdef"),
+            blake3: .Some(b3),
+            sha256: .None,
+            expected_sha256: .None,
+            gguf: .Some(bench_sample_gguf_summary()),
+            memory_estimate: .Some(modelvault.model.MemoryEstimate {
+                weights_bytes: 4_920_733_696,
+                kv_cache_bytes: 1_073_741_824,
+                kv_cache_exact: true,
+                runtime_overhead_bytes: 760_508_825,
+                total_bytes: 6_754_984_345,
+                assumptions: modelvault.model.MemoryAssumptions {
+                    context_len: 8192,
+                    context_from_metadata: true,
+                },
+            }),
+        })
+    }
+
+    modelvault.model.VaultIndex {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        created_at_ns: 1_700_000_000_000_000_000,
+        updated_at_ns: 1_700_000_100_000_000_000,
+        roots: [
+            modelvault.model.RootRecord {
+                path: "/synthetic/models",
+                engine: modelvault.model.EngineKind.LlamaCpp,
+                exists: true,
+                files_found: count,
+            },
+        ],
+        entries,
+        diagnostics: [],
+    }
+}
+
+priv fn bench_run_index_json(mut b: std.perf.Bencher, count: u64) -> u64 {
+    let idx = bench_make_vault_index(count)
+    let probe = std.json.encode_pretty(idx)
+    b.set_bytes_per_iter(probe.len())
+    let acc: u64 = 0
+    while b.step() {
+        let encoded = std.json.encode_pretty(idx)
+        let dec = try std.json.decode<modelvault.model.VaultIndex>(encoded)
+        if dec is .Ok(parsed) {
+            acc = acc.wrapping_add(parsed.entries.len().black_box())
+        }
+    }
+    acc
+}
+
+pub fn bench_xxh64_1mb(mut b: std.perf.Bencher) -> u64 {
+    let buf = bench_make_buffer(1_048_576)
+    let view = buf.view_of()
+    b.set_bytes_per_iter(1_048_576)
+    let acc: u64 = 0
+    while b.step() {
+        let h = std.hash.xxh64(view, 0)
+        acc = acc.wrapping_add(h.black_box())
+    }
+    acc
+}
+
+pub fn bench_blake3_1mb(mut b: std.perf.Bencher) -> u64 {
+    let buf = bench_make_buffer(1_048_576)
+    let view = buf.view_of()
+    b.set_bytes_per_iter(1_048_576)
+    let acc: u64 = 0
+    while b.step() {
+        let d = std.hash.blake3(view)
+        let tag = d[0].to_u64() | (d[1].to_u64() << 8) | (d[31].to_u64() << 16)
+        acc = acc.wrapping_add(tag.black_box())
+    }
+    acc
+}
+
+pub fn bench_sha256_1mb(mut b: std.perf.Bencher) -> u64 {
+    let buf = bench_make_buffer(1_048_576)
+    let view = buf.view_of()
+    b.set_bytes_per_iter(1_048_576)
+    let acc: u64 = 0
+    while b.step() {
+        let d = std.crypto.sha256(view)
+        let tag = d[0].to_u64() | (d[1].to_u64() << 8) | (d[31].to_u64() << 16)
+        acc = acc.wrapping_add(tag.black_box())
+    }
+    acc
+}
+
+pub fn bench_gguf_parse_header(mut b: std.perf.Bencher) -> u64 {
+    let buf = bench_make_gguf_v3_buffer()
+    let view = buf.view_of()
+    b.set_bytes_per_iter(buf.len())
+    let acc: u64 = 0
+    while b.step() {
+        let res = try modelvault.gguf.parse_gguf_bytes(view, "bench.gguf", true)
+        if res is .Ok(parsed) {
+            let assump = modelvault.gguf.default_assumptions(parsed.summary)
+            let est = modelvault.gguf.estimate_memory(parsed.summary, assump)
+            acc = acc.wrapping_add(est.total_bytes.black_box())
+        }
+    }
+    acc
+}
+
+pub fn bench_index_json_100(mut b: std.perf.Bencher) -> u64 {
+    bench_run_index_json(mut b, 100)
+}
+
+pub fn bench_index_json_1000(mut b: std.perf.Bencher) -> u64 {
+    bench_run_index_json(mut b, 1000)
+}
+
+test "M4 bench kernels smoke verification" {
+    let buf = bench_make_buffer(1024)
+    assert buf.len() == 1024
+    let _x = std.hash.xxh64(buf.view_of(), 0)
+    let _b = std.hash.blake3(buf.view_of())
+    let _s = std.crypto.sha256(buf.view_of())
+
+    let gguf_buf = bench_make_gguf_v3_buffer()
+    let parsed = modelvault.gguf.parse_gguf_bytes(gguf_buf.view_of(), "smoke.gguf", true)?
+    assert parsed.summary.version == 3
+    assert parsed.summary.tensor_count == 32
+    assert parsed.summary.vocab_size == .Some(512)
+    let assump = modelvault.gguf.default_assumptions(parsed.summary)
+    let est = modelvault.gguf.estimate_memory(parsed.summary, assump)
+    assert est.kv_cache_exact
+
+    let idx = bench_make_vault_index(10)
+    let enc = std.json.encode_pretty(idx)
+    let dec = std.json.decode<modelvault.model.VaultIndex>(enc)?
+    assert dec.entries.len() == 10
+}

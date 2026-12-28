@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Baseline:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md`  
-**Date:** 2026-12-28 (updated with macOS Sequoia `arm64`/APFS findings & Linux reproductions)
+**Reviewed Baseline:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`) → **Re-Verified:** `agent/dev` @ `52566df42212c16e1477edf7a27652a655ab3b85` (`52566df`, baseline `a598ccb`)  
+**Full Report:** `docs/QA-REPORT.md` (§8 Re-Verification Audit)  
+**Date:** 2026-12-28 (re-verification complete)
 
 ---
 
-## 1. Summary of QA Outcome
+## 0. Re-Verification Verdict (`agent/dev` @ `52566df`)
+
+- **Release Decision: PASS — Approve `v0.1.0` Read-Only Release** *(conditional on one real-Ollama `0.40.17` macOS Sequoia smoke check for `QA-023`)*.
+- **Remediation Coverage:** **27/28** findings (`QA-001`–`QA-028`) **Verified Fixed**; **`QA-024`** **Mitigated** via explicit `recoverable_bytes_mode: "logical_upper_bound"` labeling (native APFS/FIEMAP clone detection deferred to `v0.2.0` / platform FFI); all **6** `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocol flaws **Verified Resolved**.
+- **Independent Verification Results:**
+  - `blood check` (`ok`), `blood lint` (exit `0`, `0` errors/warnings, `7` pre-existing advice items), `blood test` (`36/36`, incl. `3/3` VM `Tape` tests), release build (`2,070,920` B exact match with `docs/PROGRESS.md`).
+  - `blood bench -k bench_gguf_parse_header`: `18,633 ns/iter`, `p95=19,369 ns/iter`, `529.0 MB/s`, `2.0 MiB` peak RSS (verified vs `docs/PROGRESS.md`).
+  - **18/18** live adversarial CLI assertions passed (incl. `QA-023`, `QA-001` 4-way concurrent RMW, `QA-004` `df -Pk --`, `QA-005`–`QA-008`, `QA-010`, `QA-013`, `QA-014`, `QA-016`, `QA-018`, `QA-024`–`QA-028`).
+  - Independent QA test suite (adapted with `std.sys.Random.Fixed` in detached worktree): `18/19` passed; the single failure confirmed `QA-003`'s `max_len=65536` clamping on `FaultFs.read_at` now works as specified.
+- **Remaining Non-Blocking Backlog (Low / Follow-up):**
+  1. **`QA-029` (Low — `src/fs.blood:495-523, 631-668`):** Restrict `FaultFs.apply_mutate_if_any` to match only `.MutateOnRead` rules (without double-incrementing `call_count`/`intercepted_ops`) so `after_calls > 0` on non-mutate `FaultOp.Read` rules does not decrement twice per read.
+  2. **QA Suite Sync:** When `agent/qa` rebases/merges for `v0.2.0`, add `std.sys.Random.Fixed` to `tests/qa_fs_concurrency_tests.blood` and `tests/qa_gguf_cli_tests.blood` and replace the oversized-`MutateOnRead` assertion with a dedicated oversized-read mock layer.
+  3. **Minor Nits:** `docs/ARCHITECTURE.md:121` (`Walks manifests/**` -> `manifests/** and manifests-v2/**`); `verify blake3:` syntax check before index existence lookup (`src/ops.blood:1417`); `MAX_TENSOR_TABLE_BYTES` post-entry check (`src/gguf.blood:743`).
+  4. **macOS Re-Check:** Smoke-test `52566df` against real Ollama `0.40.17` on macOS Sequoia (`QA-023`).
+
+---
+
+## 1. Original Summary of QA Outcome (`bd89c66` Baseline)
 
 - **What Passes Today (`bd89c66`):**
   - Read-only `v0.1.0` safety boundary is **verified intact** on both Linux and macOS Sequoia (`arm64`, APFS): zero user model files are modified, unlinked, or moved across all 7 CLI commands.

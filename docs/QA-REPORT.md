@@ -5,20 +5,25 @@
 **Reviewed Branch & Commit Hash:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, wrapping baseline `e50285665a4bb3801fe41b9af08df7fb35c75790` referenced in `docs/HANDOFF.md`)  
 **QA Branch:** `agent/qa` (isolated worktree `/workspace/modelvault-qa`; `agent/dev` and `main` untouched)  
 **Pinned Blood Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Host / Verification Environment:** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 logical cores), `clang 21.1.8`, `tmpfs` (`/tmp` `dev=108`, `/dev/shm` `dev=105`), `ext4` (`/workspace` `dev=2080`)  
-**Date:** 2026-12-28
+**Host / Verification Environment:**
+- **Linux (`agent/qa`):** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 logical cores), `clang 21.1.8`, `tmpfs` (`/tmp` `dev=108`, `/dev/shm` `dev=105`), `ext4` (`/workspace` `dev=2080`)
+- **macOS (supplied external integration run):** macOS Sequoia (`arm64`, APFS) with real Hugging Face GGUF models (`646,971,264` B) and real Ollama `0.40.17` in an isolated temp dir (`/tmp/modelvault-macos-test.TerhPG`)
+**Date:** 2026-12-28 (updated with macOS Sequoia `arm64`/APFS findings & Linux reproductions)
 
 ---
 
 ## 1. Executive Summary & Release Verdict
 
-### Overall Verdict: **Read-Only Core Verified Safe Against Data Loss; Hold `v0.1.0` Sign-Off / `v0.2.0` Expansion Until High & Medium Findings Are Addressed**
+### Overall Verdict: **Read-Only Core Verified Safe Against Data Loss; Hold `v0.1.0` Sign-Off / `v0.2.0` Expansion Until Critical, High & Medium Findings Are Addressed**
 
 1. **Read-Only `v0.1.0` Boundary (PASS):** Full static audit of `src/*.blood` and empirical snapshot verification (`SHA-256`, `st_ino`, `st_size`, `st_mtime_ns`, link count) across all 7 CLI commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) confirm **zero code paths delete, unlink, rename, or modify user model files**. All writes/unlinks in `src/` are strictly scoped to `index.json`, `index.json.lock`, and ModelVault's sibling temp files. Mutating `share` and `move` commands are verified absent from `src/cli.blood` and `src/ops.blood`.
 2. **Pre-Alpha & Unaudited Crypto Disclaimers (PASS with minor CLI wording gap):** `README.md`, `AGENTS.md`, `docs/DECISIONS.md`, and `docs/HANDOFF.md` clearly state Blood `0.0.25` pre-alpha status and that `std.hash.Blake3`/`std.crypto.Sha256` are unaudited integrity-only digests (`QA-018` notes `doctor`'s `runtime_capabilities` message omits `"pre-alpha"` / `"unaudited"`).
 3. **Synthetic Isolation (PASS):** All 31 existing tests (`tests/*.blood`), 19 Phase 0 tests (`phase0/tests/phase0_tests.blood`), 13 new independent QA tests (`tests/qa_fs_concurrency_tests.blood`, `tests/qa_gguf_cli_tests.blood`), and `scripts/bench.sh` run strictly in `TempDir`, `MemFs`, `SimFs`, `Env.Test`/`Env.Empty`, or `mktemp -d`, never touching real `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, or external repositories.
 4. **Toolchain & Performance Claims (PASS):** All `blood check`, `blood lint`, `blood test`, `blood test --engine vm`, `blood bench`, and `./scripts/bench.sh` results in `docs/PROGRESS.md` and `docs/HANDOFF.md` reproduced cleanly on `blood 0.0.25` (`store vintage #e480e909`).
-5. **Actionable Defects Discovered:** Our audit and adversarial probes identified **4 High**, **11 Medium**, and **7 Low/Info** findings (plus **6 pre-implementation protocol flaws** in the deferred `v0.2.0` `share`/`move` architecture in `docs/ARCHITECTURE.md` §7). The most critical runtime issues are an unlocked `cleanup_stale_temp_files` race in `run_scan`, a walk-to-hash TOCTOU mismatch in `dedup`/`scan`, `FaultFs` bypassing 14 `std.sys.Fs` operations, `StorageInfo.Host` `df -Pk` parsing/flag-injection flaws, symlink/hard-link consolidation & classification bugs, `verify` counter/duplicate bugs, and `load_config_or_default` skipping required `schema_version` validation.
+5. **Actionable Defects Discovered:** Combined Linux audit/probes and real macOS Sequoia (`arm64`, APFS) testing identified **1 Critical**, **6 High**, **11 Medium**, and **10 Low/Info** findings (`QA-001`–`QA-028`, plus **6 pre-implementation protocol flaws** in the deferred `v0.2.0` `share`/`move` architecture in `docs/ARCHITECTURE.md` §7). The highest-impact issues are:
+   - **Critical (`QA-023`):** Real Ollama `0.40.17` writes manifests to `manifests-v2/`, which ModelVault ignores completely (`files_found: 0`, flagging live model blobs as `unreferenced_ollama_blob`).
+   - **High (`QA-001`–`QA-004`, `QA-006` escalated, `QA-024`):** Unlocked `cleanup_stale_temp_files` race in `run_scan`, walk-to-hash TOCTOU mismatch in `dedup`/`scan`, `FaultFs` bypassing 14 `std.sys.Fs` ops, `StorageInfo.Host` `df -Pk` flag-injection/parsing flaws, same-engine & directory symlinks misclassified as `HardLinkedGroup` (`+100.56 MiB` inflation on macOS), and APFS CoW clones (`cp -c`) / reflinks misclassified as recoverable duplicates.
+   - **Medium (`QA-025`):** Qwen3 KV cache underestimated 2× because `estimate_memory_with_weights` ignores `<arch>.attention.key_length` and `<arch>.attention.value_length`.
 
 ---
 
@@ -58,6 +63,22 @@ Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD
   - **Metric 7 (Binary Size):** `--dev` `5,756,928 B` (`5.49 MiB`), `--release` / `--release --opt 3` / stripped `1,952,136 B` (`1.86 MiB`) — **Verified**
   - **Metric 8 (Startup):** `--version` median `1.75 ms` (`1.31`–`2.60 ms`); `list --json` median `2.21 ms` (`1.57`–`3.19 ms`) — **Verified**
 
+### 2.3 External macOS Sequoia (`arm64`, APFS) Real-Model Verification (User-Supplied Run)
+
+Executed in an isolated temp directory (`/tmp/modelvault-macos-test.TerhPG`, `2.5G` total, real user dirs untouched) using 3 real Hugging Face GGUF models (`646,971,264` B total, verified against HF LFS SHA-256, `chmod 444`): `SmolLM2-135M-Instruct-Q4_K_M.gguf`, `SmolLM2-135M-Instruct-Q8_0.gguf`, and `Qwen3-0.6B-Q4_K_M.gguf`.
+
+- **Passed:**
+  - `26/26` indexed entries matched `/usr/bin/shasum -a 256` (`0` mismatches).
+  - Single-byte tamper detection caught by `verify` (`exit 1`).
+  - All `3` duplicate groups matched independent SHA-256 groups; renamed copies grouped accurately; identical filenames with different content and `Q4_K_M` vs `Q8_0` stayed separate.
+  - All `6` malformed GGUFs rejected cleanly; `.part`/`.incomplete` ignored; broken symlinks and loops warned without hanging; `-of-` shards and `mmproj-*` parsed cleanly.
+- **Warm OS Page Cache Throughput (`2.14 GB` logical / `26` entries):**
+  - Cold `scan --rebuild --hash --sha256`: `0.55 s` (`15.03 MiB` max RSS)
+  - Warm cached `scan`: `0.02 s` (`3.16 MiB` max RSS)
+  - BLAKE3-only scan at default width: `0.25 s` (`8.58 GB/s`)
+  - Single-file `verify` on `Qwen3-0.6B-Q4_K_M.gguf` (`396.7 MB`): `0.33 s` (vs `0.70 s` `/usr/bin/shasum -a 256`, `0.19 s` `openssl dgst -sha256`)
+- **Bugs Surfaced & Cross-Verified on Linux (`agent/qa`):** Recorded as **`QA-023`** (Critical), **`QA-006`** (escalated to High), **`QA-024`** (High), **`QA-025`** (Medium), and **`QA-026`–`QA-028`** (Low/Perf) below. *(Note: `MACOS-TEST-REPORT.md` from that macOS run is not committed on `agent/dev` or `agent/qa`.)*
+
 ---
 
 ## 3. Summary of Findings (`bd89c66`)
@@ -69,7 +90,7 @@ Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD
 | `QA-003` | **High** | Fault Injection | `FaultFs` omits 14 `std.sys.Fs` methods (`stat_fd`, `exists`, `with_lock`, `link_os`, etc.), runs read I/O before error injection, violates `max_bytes` on `MutateOnRead`, and skips `match_prefix` on fd ops | Open (Code-audited) |
 | `QA-004` | **High** | StorageInfo / CLI | `StorageInfo.Host` (`df -Pk`) lacks `--` (fails on `-h` / `./-h`), mis-parses numeric/space filesystem names, overflows `u64` on `>=16 EiB`, and falls back to `"."` after 32 steps | Open (Reproduced `./-h`) |
 | `QA-005` | **Medium** | Discover / Dedup | Cross-adapter `symlink` + `hard link` to same inode hides regular hard-linked file from index, `list`, and `HardLinkedGroup` | Open (Reproduced via CLI) |
-| `QA-006` | **Medium** | FS / Discover / Dedup | Directory symlinks across roots and same-engine symlinks cause double-counting and false `HardLinkedGroup` (`nlink: 1`) reports | Open (Reproduced via CLI) |
+| `QA-006` | **High** *(escalated)* | FS / Discover / Dedup | Same-engine symlinks, directory symlinks across roots, and cross-FS symlinks cause double-counting and false `HardLinkedGroup` (`nlink: 1`) reports (`+100.56 MiB` on macOS) | Open (Reproduced via CLI on Linux & macOS) |
 | `QA-007` | **Medium** | Ops (`verify`) | `verify` early-return skews `modified`/`hash_mismatch`/`gguf_invalid` counters vs `failures.len()`, skips GGUF magic probe on direct blobs, ignores `--all` + target, and hashes unhashed entries only to discard digest | Open (Reproduced via CLI) |
 | `QA-008` | **Medium** | Ops (`inspect`/`verify`) | `blake3:<hex>` lookup ignores corrupted duplicate entries, rejects uppercase hex, and treats `"blake3:"` as a path | Open (Reproduced via CLI) |
 | `QA-009` | **Medium** | Index / Config | `load_config_or_default` accepts `{}` missing `schema_version` due to `VaultConfig.schema_version = 1` default; lacks regular-file check; `is_lock_unsupported` swallows `IoKind.Invalid` | Open (Reproduced via Blood probe) |
@@ -86,6 +107,12 @@ Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD
 | `QA-020` | **Low** | Discover (`HF`) | `extract_hf_blob_sha256` trusts any resolved path containing `/blobs/<64-hex>` without checking confinement under `<repo>/blobs/` | Open (Code-audited) |
 | `QA-021` | **Low** | Dedup / Model | Checked `+`/`*` overflow risk in `dedup.blood` on multi-EiB sparse files; `hard_linked_groups` tie-break unspecified; uppercase `is_hex_64` cache mismatch | Open (Code-audited) |
 | `QA-022` | **Info** | Docs / Bench | Minor doc discrepancies in `ARCHITECTURE.md` §5 (`is_stale_temp_name` globs), `ROADMAP.md` (`BLOOD_CPU=generic`, unchecked gate box), `phase0/`, and `bench.sh` wrapper timing | Open (Docs/Bench audited) |
+| `QA-023` | **Critical** | Discover (`Ollama`) | Real Ollama `0.40.17` writes to `manifests-v2/`, missed by `discover_ollama_root` (`files_found: 0`, valid model blobs flagged `unreferenced_ollama_blob`) | Open (Reproduced on macOS & Linux) |
+| `QA-024` | **High** | FS / Dedup (`APFS` / CoW) | APFS clones (`cp -c`, `EF_MAY_SHARE_BLOCKS=True`, `clone_id`) / CoW reflinks misclassified as recoverable duplicates (`1.19 GiB` vs `1.09 GiB` actual freeable) | Open (Reproduced on macOS; code-audited) |
+| `QA-025` | **Medium** | GGUF Estimator (`Qwen3`) | `estimate_memory_with_weights` ignores `<arch>.attention.key_length` and `value_length`, underestimating Qwen3 KV cache 2× (`2.18 GiB` vs `4.375 GiB` actual) | Open (Reproduced on macOS & Linux) |
+| `QA-026` | **Low** | Storage / UX | `run_storage` emits duplicate `disks[]` entries per root path on the same filesystem instead of deduplicating by volume/device | Open (Reproduced on macOS & Linux) |
+| `QA-027` | **Low** | Discover / Overlap | Cross-engine overlap retains whichever adapter ran first, letting a symlink win canonical `path`/`engine`/`is_symlink` over the regular backing file | Open (Reproduced on macOS & Linux) |
+| `QA-028` | **Low** | Scan / Performance | `run_scan` hashes every entry missing a cached digest without deduplicating shared `(dev, ino)` inodes | Open (Reproduced on macOS & Linux) |
 
 ---
 
@@ -172,19 +199,20 @@ Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD
 
 ---
 
-### `QA-006` — Directory Symlinks and Same-Engine Symlinks Cause Double-Counting and False `HardLinkedGroup` (`nlink: 1`)
+### `QA-006` — Same-Engine, Directory, and Cross-FS Symlinks Cause Double-Counting and False `HardLinkedGroup` (`nlink: 1`)
 - **Reviewed Commit:** `bd89c66`
-- **Severity:** Medium
-- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines 286–352), `src/dedup.blood` (`find_duplicates`, lines 35–41, 114–145), `src/fs.blood` (`walk_tree`, lines 139–146, 257–332)
+- **Severity:** High *(escalated from Medium following real-model macOS Sequoia reproduction)*
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines 286–352, specifically lines 299–317), `src/dedup.blood` (`find_duplicates`, lines 35–41, 106–145), `src/fs.blood` (`walk_tree`, lines 139–146, 257–332)
 - **Reproduction Steps:**
-  1. Create `shared.gguf` (384 B, `nlink = 1`) and two directory symlinks `llamacpp_a/dir_link -> real_dir` and `custom_a/dir_link2 -> real_dir`.
-  2. Create a cross-FS symlink `custom_a/link_to_shm.gguf` (`/tmp`, `dev=108`) -> `/dev/shm/.../target_in_shm.gguf` (`/dev/shm`, `dev=105`, `nlink = 1`).
-  3. Run `modelvault --json scan --path <custom_a> --path <shm> --llamacpp-dir <llamacpp_a> --hash --rebuild`, `storage`, and `duplicates`.
-- **Expected Behavior:** Symlinked directory aliases and symlink-to-target aliases do not double-count logical bytes and are not reported as physical hard links (`HardLinkedGroup` should represent regular `nlink >= 2` hard links, not symlinks).
-- **Actual Behavior:** `scan` reports `models_found: 4, total_bytes: 1536` (for 2 physical files = 768 B); `storage` reports `logical_bytes: 1536, unique_physical_bytes: 768, hard_linked_saved_bytes: 768`; `duplicates` reports 2 `hard_linked_groups` both with **`"nlink": 1`** (one for `dir_link`/`dir_link2`, one for `link_to_shm.gguf`/`target_in_shm.gguf`).
-- **Test Evidence:** Reproduced empirically via CLI across `/tmp` (`dev=108`) and `/dev/shm` (`dev=105`).
-- **Proposed Fix:** Canonicalize traversed symlinked directories via `Fs.resolve` in `walk_tree` (so descendant entries carry canonical `resolved_path`s for `by_canon` consolidation), and distinguish symlink aliases (`is_symlink == true`) from regular hard links (`!is_symlink`) in `dedup.find_duplicates`.
-- **Verification Status:** Open (Reproduced via CLI).
+  1. *(Linux cross-FS/dir symlink)* Create `shared.gguf` (384 B, `nlink = 1`), two directory symlinks `llamacpp_a/dir_link -> real_dir` and `custom_a/dir_link2 -> real_dir`, and a cross-FS symlink `custom_a/link_to_shm.gguf` (`/tmp`, `dev=108`) -> `/dev/shm/.../target_in_shm.gguf` (`/dev/shm`, `dev=105`, `nlink = 1`).
+  2. *(Single-root same-engine symlink — macOS & Linux)* Create `anchor_q4.gguf` (512 B on Linux; `SmolLM2-135M-Instruct-Q4_K_M.gguf` `100.56 MiB` on macOS) and symlink `symlink_q4.gguf -> anchor_q4.gguf` in the same `custom` root, then run `scan --rebuild --path <dir>`, `duplicates`, and `storage`.
+- **Expected Behavior:** Symlinked directory aliases and same-engine or cross-FS symlink-to-target aliases do not double-count logical bytes and are not reported as physical hard links (`HardLinkedGroup` must represent regular `nlink >= 2` hard links, not symlinks).
+- **Actual Behavior:**
+  - Case 1 (Linux): `scan` reports `models_found: 4, total_bytes: 1536` (for 2 physical files = 768 B); `storage` reports `logical_bytes: 1536, unique_physical_bytes: 768, hard_linked_saved_bytes: 768`; `duplicates` reports 2 `hard_linked_groups` both with **`"nlink": 1`**.
+  - Case 2 (macOS Sequoia & Linux): `add_consolidated_entry` only consolidates symlinks when `reg.entries[cidx].engine != entry.engine` (`src/discover.blood:302,311`), so same-engine `symlink_q4.gguf` is indexed separately and grouped with `anchor_q4.gguf` in `HardLinkedGroup` (`nlink: 1`). On macOS this inflated `logical_bytes` and `hard_linked_saved_bytes` by **`+100.56 MiB`**; on Linux (512 B synthetic fixture) `logical_bytes: 1024, unique_physical_bytes: 512, hard_linked_saved_bytes: 512, hard_linked_groups: [{identity: {dev: 97, inode_low: 31, nlink: 1}, paths: [anchor_q4.gguf, symlink_q4.gguf]}]`.
+- **Test Evidence:** Reproduced empirically via CLI on Linux (`tmpfs` `/tmp` + `/dev/shm` and single-root `same_eng_sym`) and on macOS Sequoia (`arm64`, APFS) with real `SmolLM2-135M-Instruct-Q4_K_M.gguf`.
+- **Proposed Fix:** Canonicalize traversed symlinked directories via `Fs.resolve` in `walk_tree`; consolidate same-engine symlinks pointing to an already-discovered target (or track symlink aliases separately from `ModelEntry` logical totals); and restrict `HardLinkedGroup` in `dedup.find_duplicates` to `!entry.is_symlink` entries sharing `(dev, ino)` with `nlink >= 2`.
+- **Verification Status:** Open (Reproduced via CLI on both Linux and macOS Sequoia).
 
 ---
 
@@ -397,6 +425,92 @@ Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD
 
 ---
 
+### `QA-023` — Real Ollama `0.40.17` `manifests-v2/` Directory Completely Missed
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Critical
+- **Affected Files & Functions:** `src/discover.blood` (`discover_ollama_root`, lines 513–656; `parse_ollama_manifest_name_tag`, lines 483–496)
+- **Reproduction Steps:**
+  1. *(macOS real Ollama `0.40.17`)* Run `ollama create` against an isolated `ollama serve` (`127.0.0.1:18434`); it writes manifests under `<OLLAMA_MODELS>/manifests-v2/ollama.com/library/<name>/<tag>` pointing into `<OLLAMA_MODELS>/blobs/sha256-<hex>`, leaving `<OLLAMA_MODELS>/manifests/` empty.
+  2. *(Linux synthetic repro)* Create `<root>/manifests-v2/ollama.com/library/smollm2/135m` referencing `<root>/blobs/sha256-<hex>` (512 B valid GGUF payload) and run `modelvault --json scan --no-index --ollama-dir <root>`.
+- **Expected Behavior:** `discover_ollama_root` scans both `<root>/manifests` (legacy) and `<root>/manifests-v2` (Ollama `0.40.17+`), resolving blob entries, preserving model name/tag metadata, and marking referenced blobs as referenced across both trees.
+- **Actual Behavior:** `src/discover.blood:513` hardcodes `std.path.join(root, "manifests")` and never inspects `manifests-v2`. Both macOS (real `105.5 MB` Ollama model) and Linux (512 B synthetic fixture) report `files_found: 0`, `models_found: 0`, and emit an `unreferenced_ollama_blob` info diagnostic for the live model blob.
+- **Test Evidence:** Reproduced on macOS Sequoia (`ollama 0.40.17`, `105.5 MB` blob missed) and reproduced empirically on Linux via `/tmp/modelvault-qa-repro --json scan --no-index --ollama-dir ...` (`rc=0`, `models_found: 0`, `files_found: 0`, diagnostic `unreferenced_ollama_blob`).
+- **Proposed Fix:** Walk both `<root>/manifests` and `<root>/manifests-v2` (if present) inside `discover_ollama_root`, sharing a single `referenced_blobs` set across both trees (and guarding `files_found` against double-counting if both contain identical refs; see `QA-017`). Verify `parse_ollama_manifest_name_tag` yields expected `library/<model>` or `<ns>/<model>` names for `manifests-v2/ollama.com/<ns>/<model>/<tag>` (4 segments; lines 486–490 already slice the trailing 3 segments).
+- **Verification Status:** Open (Reproduced on both macOS Sequoia with real Ollama `0.40.17` and Linux).
+
+---
+
+### `QA-024` — APFS Clones (`cp -c`) / CoW Reflinks Misclassified as Recoverable Duplicates
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** High
+- **Affected Files & Functions:** `src/model.blood` (`FileIdentity`), `src/fs.blood` (stat/identity collection), `src/dedup.blood` (`find_duplicates`, lines 106–128)
+- **Reproduction Steps:**
+  1. On macOS Sequoia (`arm64`, APFS), clone `anchor_q4.gguf` (`100.56 MiB`) with `cp -c anchor_q4.gguf apfs_clone_q4.gguf`.
+  2. Confirm via `getattrlist` that `apfs_clone_q4.gguf` has a distinct inode (`83140890` vs `83140886`) while sharing `clone_id=83140886`, `priv_size=0`, and `EF_MAY_SHARE_BLOCKS=True`.
+  3. Run `modelvault scan`, `duplicates`, and `storage`.
+- **Expected Behavior:** Copy-on-write clones / reflinks (APFS `cp -c`, Btrfs/XFS/bcachefs `cp --reflink=auto`) that share underlying physical blocks are flagged as CoW clones / block-shared (not pure recoverable duplicate bytes), or explicitly labeled as estimated/upper-bound when the platform cannot expose extent-sharing metadata.
+- **Actual Behavior:** ModelVault only compares `(st_dev, st_ino)` (`FileIdentity`). Because clones have distinct inodes, `apfs_clone_q4.gguf` is reported as a separate full-size recoverable duplicate (`+100.56 MiB`), overstating `recoverable_duplicate_bytes` (`1.19 GiB` reported vs `1.09 GiB` actual APFS freeable, excluding the missed Ollama copy).
+- **Test Evidence:** Verified on macOS Sequoia (`arm64`, APFS) via `getattrlist` (`clone_id=83140886`, `priv_size=0`, `EF_MAY_SHARE_BLOCKS=True`); confirmed statically in `src/model.blood`, `src/fs.blood`, and `src/dedup.blood` (zero clone/extent/block-sharing queries anywhere in `src/`).
+- **Proposed Fix:** Extend `FileIdentity` / platform storage helper (optional FFI layer or guarded probe) to detect APFS `ATTR_CMN_EXTENDED_FLAGS` (`EF_MAY_SHARE_BLOCKS`) / `ATTR_FILE_CLONEID` on macOS and `FIEMAP` (`FIEMAP_EXTENT_SHARED`) on Linux, or clearly separate logical duplicate bytes from guaranteed-reclaimable physical bytes (`recoverable_bytes_mode: "logical_upper_bound"` when clone detection is unavailable).
+- **Verification Status:** Open (Reproduced on macOS Sequoia APFS; architectural gap confirmed statically on Linux).
+
+---
+
+### `QA-025` — Qwen3 KV Cache Underestimated 2× (`key_length` / `value_length` Ignored)
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/gguf.blood` (`is_arch_param_key`, lines 439–445; `apply_arch_kv`, lines 447–460; `estimate_memory_with_weights`, lines 957–981), `src/model.blood` (`GgufSummary`)
+- **Reproduction Steps:**
+  1. Inspect real `Qwen3-0.6B-Q4_K_M.gguf` (`unsloth/Qwen3-0.6B-GGUF`) on macOS or a synthetic 512 B GGUF v3 header on Linux containing:
+     - `general.architecture = "qwen3"`, `qwen3.block_count = 28`, `qwen3.context_length = 40960`, `qwen3.embedding_length = 1024`, `qwen3.attention.head_count = 16`, `qwen3.attention.head_count_kv = 8`, `qwen3.attention.key_length = 128`, `qwen3.attention.value_length = 128`.
+  2. Run `modelvault --json inspect <file> --ctx 40960`.
+- **Expected Behavior:** Use explicit `<arch>.attention.key_length` and `<arch>.attention.value_length` when present (falling back individually to `embd / head_count`), computing `(key_dim + value_dim) * layers * n_kv * kv_dtype_bytes * ctx` = `(128 + 128) * 28 * 8 * 2 * 40960` = **`4,697,620,480` B (`4.375 GiB`)**.
+- **Actual Behavior:** `is_arch_param_key` and `apply_arch_kv` drop `.attention.key_length` and `.attention.value_length`. `estimate_memory_with_weights` computes `let head_dim = embd / heads` (`1024 / 16 = 64`), returning **`kv_cache_bytes: 2348810240` (`2.1875 GiB`)** with **`kv_cache_exact: true`** — a **2.0× underestimate**.
+- **Test Evidence:** Reproduced on macOS Sequoia (`Qwen3-0.6B-Q4_K_M.gguf`: `2.18 GiB` vs `4.375 GiB`) and empirically on Linux with a synthetic GGUF v3 header (`reported: 2348810240`, `expected: 4697620480`, `ratio: 2.0`, `kv_cache_exact: True`).
+- **Proposed Fix:** Add `key_length: Option<u64>` and `value_length: Option<u64>` to `GgufSummary`, parse `<arch>.attention.key_length` and `<arch>.attention.value_length` in `src/gguf.blood` (also addressing `QA-014` guards for zero dims and `QA-015` `PendingArchKv` cap), and compute `(k_dim.saturating_add(v_dim)).saturating_mul(layers).saturating_mul(n_kv).saturating_mul(assumptions.kv_dtype_bytes).saturating_mul(assumptions.context_len)`.
+- **Verification Status:** Open (Reproduced on both macOS Sequoia and Linux).
+
+---
+
+### `QA-026` — `modelvault storage` Emits Duplicate `disks[]` Entries per Root on the Same Volume
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/ops.blood` (`run_storage`, lines 901–935)
+- **Reproduction Steps:** Create two directories `root1/` and `root2/` on the same filesystem (`/tmp`), place one `.gguf` in each, run `scan --rebuild --path root1 --path root2`, then `modelvault --json storage`.
+- **Expected Behavior:** Deduplicate disk capacity entries by filesystem volume / device (`st_dev` or resolved mount point), emitting one entry per underlying volume (with associated root paths if desired).
+- **Actual Behavior:** `push_unique_str(mut disk_targets, r.path)` only deduplicates identical path strings, so `storage` returns `disks.len() == 2` on Linux (and 7 duplicate entries on macOS) for roots residing on the same filesystem.
+- **Test Evidence:** Reproduced on macOS Sequoia and empirically on Linux (`disks count: 2`, paths `[.../root1, .../root2]`).
+- **Proposed Fix:** Key `disk_targets` by filesystem `st_dev` (from `stat_follow_os`) or by `df -Pk` mount point once `QA-004` is fixed.
+- **Verification Status:** Open (Reproduced on both macOS Sequoia and Linux).
+
+---
+
+### `QA-027` — Cross-Engine Overlap Retains Earlier Adapter's Symlink Path/Engine Over Backing File
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines 318–326; `merge_entry`, lines 247–268)
+- **Reproduction Steps:** Create `custom_real/real_model.gguf` (regular file) and `llamacpp_sym/alias_sym.gguf -> custom_real/real_model.gguf`. Run `scan --rebuild --llamacpp-dir llamacpp_sym --path custom_real` and `list --json`.
+- **Expected Behavior:** When consolidating a symlink entry with its regular backing file across adapters, prefer the regular backing file's `path`, `engine`, and `is_symlink: false` (while recording the symlink's engine in `extra_engines` and retaining any manifest metadata like `model_name`/`expected_sha256`).
+- **Actual Behavior:** Because `LlamaCpp` executes before `Custom`, `merge_entry` keeps the symlink as the primary entry: `engine: "LlamaCpp"`, `extra_engines: ["Custom"]`, `path: ".../llamacpp_sym/alias_sym.gguf"`, `is_symlink: true`, `resolved_path: ".../custom_real/real_model.gguf"`.
+- **Test Evidence:** Reproduced on macOS Sequoia and empirically on Linux via `list --json`.
+- **Proposed Fix:** In the `!entry.is_symlink` branch when matching an existing `is_symlink` entry (`src/discover.blood:321-325`), promote the regular file's `path`, `engine`, `is_symlink: false`, and `resolved_path: .None` (demoting the previous primary engine into `extra_engines`).
+- **Verification Status:** Open (Reproduced on both macOS Sequoia and Linux).
+
+---
+
+### `QA-028` — Redundant Disk Hashing of Shared Inodes in `run_scan`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low *(Performance)*
+- **Affected Files & Functions:** `src/ops.blood` (`run_scan`, lines 387–425)
+- **Reproduction Steps:** Create `hl1.gguf` and hard-link `hl2.gguf` to `hl1.gguf` (`os.link`). Run `modelvault --json scan --rebuild --hash --path <dir>` and inspect stderr.
+- **Expected Behavior:** Deduplicate `need_hash_paths` by `FileIdentity` (`FileIdKey`, `(dev, ino)`) so each physical inode is read and hashed once, copying the resulting `blake3`/`sha256` digest to all sibling entries sharing that inode (matching the same-inode stability check).
+- **Actual Behavior:** `run_scan` pushes both paths into `need_hash_paths` and prints `modelvault: hashing 2 file(s)...` (redundant I/O and CPU on hard-linked or symlink-aliased large model weights).
+- **Test Evidence:** Observed on macOS Sequoia and reproduced empirically on Linux (`models_found: 2`, `hashed_count: 2`, stderr: `modelvault: hashing 2 file(s)...`).
+- **Proposed Fix:** Group `need_hash_indices` by `FileIdKey` (only for entries with `.Some(fk)`), hash one representative path per inode, and propagate the digest (checking `size_bytes`/`modified_ns`/`changed_ns`/`identity` match per `QA-002`) to all members of the group.
+- **Verification Status:** Open (Reproduced on both macOS Sequoia and Linux).
+
+---
+
 ## 5. Pre-Implementation Audit of Deferred `v0.2.0` `share` / `move` Architecture (`docs/ARCHITECTURE.md` §7 & `docs/ROADMAP.md` §2)
 
 `v0.1.0` properly withholds all mutating `share` and `move` operations. Before `v0.2.0` implementation begins, the following **6 architectural protocol flaws** in `docs/ARCHITECTURE.md` §7 must be resolved:
@@ -444,7 +558,7 @@ To close test coverage gaps without touching `src/*.blood` or dev's `tests/*.blo
 1. **Pre-Alpha Maturity & Unaudited Cryptography:** Blood `0.0.25` explicitly disclaims backwards compatibility before `1.0`, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited. Teams shipping production storage tools cannot rely on Blood's stdlib crypto for security-critical verification (only non-adversarial content ID/integrity) without external audits or FFI.
 2. **Unseeded `std.Map`/`std.Set` vs. Viral `Random` Effect:** Default `@prelude` hash maps (`Map`/`Set`/`OrderedMap`) are unseeded and vulnerable to HashDoS on untrusted filesystem paths/keys. Switching to `std.SecureMap` propagates `needs { std.sys.Random }` virally through pure functions, breaking `needs`-free microbenchmarks (`blood bench`) and pure VM tests unless manually avoided (as `src/gguf.blood` did, and `src/dedup.blood`/`src/discover.blood` have not yet done).
 3. **Forwarding Layer (`..`) & Opaque `Fd` Footguns:** Layer authors must manually intercept every `*_os` and fd-based method used internally by `std.sys.Fs` (`write_durable` -> `open_mode_os`/`rename_os`/`sync_dir_os`), omit `from {}` on signatures, and track `fd -> path` manually because `std.os.Fd` exposes no path metadata (`QA-003`).
-4. **Missing POSIX Storage Primitives & Subprocess Fallbacks:** `std.sys.Fs` lacks `statvfs`/`statfs` and `st_blocks` (sparse physical disk block accounting). Avoiding C struct ABI fragility forced `StorageInfo.Host` to shell out to `df -Pk`, reintroducing CLI flag-injection (`-h`) and text-parsing fragility (`QA-004`).
+4. **Missing POSIX Storage Primitives & Subprocess Fallbacks:** `std.sys.Fs` lacks `statvfs`/`statfs`, `st_blocks` (sparse physical disk block accounting), and CoW clone / extent-sharing metadata (macOS APFS `getattrlist`/`EF_MAY_SHARE_BLOCKS`/`ATTR_FILE_CLONEID`, Linux `FIEMAP`/`FIEMAP_EXTENT_SHARED`). Avoiding C struct ABI fragility forced `StorageInfo.Host` to shell out to `df -Pk`, reintroducing CLI flag-injection (`-h`) and text-parsing fragility (`QA-004`), and left APFS clones indistinguishable from independent duplicates (`QA-024`).
 5. **No Guaranteed Tail-Call Optimization & Collection Ergonomics:** Lack of guaranteed TCO requires manual explicit `Vec` stacks with exit sentinels (`walk_tree` in `src/fs.blood`, `SkipFrame` in `src/gguf.blood`). Lack of a mutable `Map` entry API also forces `remove` -> mutate -> `insert` churn when building buckets (`src/dedup.blood`).
 6. **VM & Cross-Compilation Boundaries:** `--engine vm` refuses `Host`, `Shared.new_mutex` (`FaultFs`), `SimFs`, and `Stdio.Capture`; `par_map_dynamic` disallows `Fs` effects in closures (forcing manual `scope`/`fork`/`Shared<Mutex<u64>>` work-stealing). Cross-target builds (`aarch64-linux-gnu`, `wasm32-wasip1`, `x86_64-apple-darwin`) emit IR only without target sysroots/linkers, and prebuilt Linux binaries target `/lib64/ld-linux-x86-64.so.2` (requiring glibc or ELF interpreter patching on musl/Nix systems).
 

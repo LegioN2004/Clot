@@ -75,32 +75,6 @@ priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
     std.Ordering.Equal
 }
 
-/// Convert `WalkResult` entries into `ModelEntry` records for deduplication or scanning.
-pub fn entries_from_walk(
-    walk: modelvault.fs.WalkResult,
-    engine: modelvault.model.EngineKind,
-) -> Vec<modelvault.model.ModelEntry> {
-    let out: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(walk.entries.len())
-    for i in 0..walk.entries.len() {
-        let w = walk.entries.get_view(i)
-        let .Some(we) = w else { continue }
-        let fmt = modelvault.model.ModelFormat.from_path(we.path)
-        out.push(modelvault.model.ModelEntry {
-            id: we.path.clone(),
-            path: we.path.clone(),
-            resolved_path: we.resolved_path.clone(),
-            is_symlink: we.is_symlink,
-            size_bytes: we.size_bytes,
-            modified_ns: we.modified_ns,
-            changed_ns: we.changed_ns,
-            identity: we.identity,
-            engine,
-            format: fmt,
-        })
-    }
-    out
-}
-
 /// Detect hard-linked groups and byte-identical duplicate groups across `entries`.
 /// Pipeline:
 /// 1. Collapse identical physical inodes via `FileIdentity` (`HardLinkedGroup`, 0 recoverable).

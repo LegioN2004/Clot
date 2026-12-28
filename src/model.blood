@@ -382,6 +382,7 @@ pub struct ModelEntry {
     pub expected_sha256: Option<str> = .None
     pub gguf: Option<GgufSummary> = .None
     pub memory_estimate: Option<MemoryEstimate> = .None
+    pub gguf_invalid: bool = false
 }
 
 /// Member of a byte-identical duplicate group.

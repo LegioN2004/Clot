@@ -1,0 +1,452 @@
+# ModelVault `v0.1.0` Independent QA, Security, Performance & Blood Suitability Report (`docs/QA-REPORT.md`)
+
+**Prepared By:** Independent QA, Security & Performance Review Team  
+**Target Repository:** `/workspace/modelvault` (`LegioN2004/ModelVault`)  
+**Reviewed Branch & Commit Hash:** `agent/dev` @ `bd89c664f6c30061a8277204c1bcdd58df9be064` (`bd89c66`, wrapping baseline `e50285665a4bb3801fe41b9af08df7fb35c75790` referenced in `docs/HANDOFF.md`)  
+**QA Branch:** `agent/qa` (isolated worktree `/workspace/modelvault-qa`; `agent/dev` and `main` untouched)  
+**Pinned Blood Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
+**Host / Verification Environment:** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 logical cores), `clang 21.1.8`, `tmpfs` (`/tmp` `dev=108`, `/dev/shm` `dev=105`), `ext4` (`/workspace` `dev=2080`)  
+**Date:** 2026-12-28
+
+---
+
+## 1. Executive Summary & Release Verdict
+
+### Overall Verdict: **Read-Only Core Verified Safe Against Data Loss; Hold `v0.1.0` Sign-Off / `v0.2.0` Expansion Until High & Medium Findings Are Addressed**
+
+1. **Read-Only `v0.1.0` Boundary (PASS):** Full static audit of `src/*.blood` and empirical snapshot verification (`SHA-256`, `st_ino`, `st_size`, `st_mtime_ns`, link count) across all 7 CLI commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) confirm **zero code paths delete, unlink, rename, or modify user model files**. All writes/unlinks in `src/` are strictly scoped to `index.json`, `index.json.lock`, and ModelVault's sibling temp files. Mutating `share` and `move` commands are verified absent from `src/cli.blood` and `src/ops.blood`.
+2. **Pre-Alpha & Unaudited Crypto Disclaimers (PASS with minor CLI wording gap):** `README.md`, `AGENTS.md`, `docs/DECISIONS.md`, and `docs/HANDOFF.md` clearly state Blood `0.0.25` pre-alpha status and that `std.hash.Blake3`/`std.crypto.Sha256` are unaudited integrity-only digests (`QA-018` notes `doctor`'s `runtime_capabilities` message omits `"pre-alpha"` / `"unaudited"`).
+3. **Synthetic Isolation (PASS):** All 31 existing tests (`tests/*.blood`), 19 Phase 0 tests (`phase0/tests/phase0_tests.blood`), 13 new independent QA tests (`tests/qa_fs_concurrency_tests.blood`, `tests/qa_gguf_cli_tests.blood`), and `scripts/bench.sh` run strictly in `TempDir`, `MemFs`, `SimFs`, `Env.Test`/`Env.Empty`, or `mktemp -d`, never touching real `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, or external repositories.
+4. **Toolchain & Performance Claims (PASS):** All `blood check`, `blood lint`, `blood test`, `blood test --engine vm`, `blood bench`, and `./scripts/bench.sh` results in `docs/PROGRESS.md` and `docs/HANDOFF.md` reproduced cleanly on `blood 0.0.25` (`store vintage #e480e909`).
+5. **Actionable Defects Discovered:** Our audit and adversarial probes identified **4 High**, **11 Medium**, and **7 Low/Info** findings (plus **6 pre-implementation protocol flaws** in the deferred `v0.2.0` `share`/`move` architecture in `docs/ARCHITECTURE.md` §7). The most critical runtime issues are an unlocked `cleanup_stale_temp_files` race in `run_scan`, a walk-to-hash TOCTOU mismatch in `dedup`/`scan`, `FaultFs` bypassing 14 `std.sys.Fs` operations, `StorageInfo.Host` `df -Pk` parsing/flag-injection flaws, symlink/hard-link consolidation & classification bugs, `verify` counter/duplicate bugs, and `load_config_or_default` skipping required `schema_version` validation.
+
+---
+
+## 2. Independent Verification & Benchmark Evidence
+
+### 2.1 Canonical Check, Lint, Build & Test Gates (on `agent/qa` with 13 New QA Tests)
+
+| Check | Command | Outcome | Evidence Summary |
+|---|---|---|---|
+| Compiler Pin | `blood --version` | **PASS** | `blood 0.0.25 (store vintage #e480e909)` |
+| Phase 0 Suite | `(cd phase0 && blood check && blood lint && blood test)` | **PASS** | `ok: check` \| `ok: 0 lint findings` \| `picked=19 executed=16 passed=19 failed=0 cached=3` (plus `19/19` fresh on initial run) |
+| Workspace Bind | `blood load .` | **PASS** | `ok: load` |
+| Root Type/Effect | `blood check` | **PASS** | `ok: check` |
+| Root Lexicon Lint | `blood lint` | **PASS** | Exit `0`; `0` errors/warnings; `7` pre-existing `src/*.blood` advice items (`6` `lex_stutter_type`, `1` `large_copy_struct`); `0` findings in `tests/qa_*.blood` |
+| Full Test Suite | `blood test` | **PASS** | `picked=44 executed=35 passed=44 failed=0 cached=9` (`31` dev tests + `13` new independent QA tests) |
+| VM Property Suite | `blood test --engine vm -k "(VM)"` | **PASS** | `picked=3 executed=3 passed=3 failed=0` (8 `Tape` cases each) |
+| Release Binary | `blood build modelvault.main --release --opt 3 -o target/modelvault` | **PASS** | `1,952,136` bytes (`1.86 MiB`); `./target/modelvault --version` -> `0.1.0` |
+
+### 2.2 Benchmark Reproduction (`blood bench` & `./scripts/bench.sh` vs `docs/PROGRESS.md`)
+
+Executed sequentially on an idle workspace (`tmpfs` `/tmp`, `2.0 GiB` free; `AMD Ryzen 5 3500U`, `clang 21.1.8`):
+
+- **`blood bench` (`-O3`, 6 kernels):**
+  - `bench_blake3_1mb`: `565,418 ns/iter` (`1,854.5 MB/s`, `2.9 MiB` RSS) vs `docs/PROGRESS.md` `587,385 ns/iter` (`1,785.2 MB/s`) — **Verified**
+  - `bench_gguf_parse_header`: `16,180 ns/iter` (`1,147.1 MB/s`, `2.2 MiB` RSS) vs `16,827 ns/iter` (`1,103.0 MB/s`) — **Verified** *(Note `QA-022`: throughput uses total ~18.5 KiB buffer including trailing tensor pad)*
+  - `bench_index_json_100`: `1,056,921 ns/iter` (`206.1 MB/s`, `2.8 MiB` RSS) vs `1,120,181 ns/iter` (`194.5 MB/s`) — **Verified**
+  - `bench_index_json_1000`: `11,072,943 ns/iter` (`196.8 MB/s`, `10.9 MiB` RSS) vs `10,771,771 ns/iter` (`202.3 MB/s`) — **Verified**
+  - `bench_sha256_1mb`: `624,395 ns/iter` (`1,679.3 MB/s`, `2.9 MiB` RSS) vs `633,961 ns/iter` (`1,654.0 MB/s`) — **Verified**
+  - `bench_xxh64_1mb`: `85,501 ns/iter` (`12,264.0 MB/s`, `3.0 MiB` RSS) vs `85,873 ns/iter` (`12,210.8 MB/s`) — **Verified**
+- **`./scripts/bench.sh` (8 Metrics, isolated `mktemp -d`):**
+  - **Metric 1 (Scan):** `1,000` files `21.03 ms` cold / `20.81 ms` warm (`47.5k`–`48.1k files/s`); `5,000` files `81.72 ms` cold / `74.87 ms` warm (`61.2k`–`66.8k files/s`, Max RSS `12,228 KiB` / `11.94 MiB`) — **Verified**
+  - **Metric 2 (256 MiB Hash):** `scan --hash` `333.05 ms` (`768.66 MiB/s`); `duplicates --live` `180.64 ms` (`1,417.15 MiB/s`) — **Verified**
+  - **Metric 3 (Peak RSS):** `512 MiB` streaming hash `653.35 ms` (`783.66 MiB/s`), Max RSS = `4,472 KiB` (`4.37 MiB`) — **Verified constant `O(CHUNK_SIZE)` memory**
+  - **Metric 4 (Index):** `100` (`7.80 ms` write / `3.70 ms` load), `1,000` (`24.18 ms` / `20.11 ms`), `5,000` (`102.40 ms` / `76.81 ms`, `5,583,710 B`) — **Verified**
+  - **Metric 5 (Sparse 2 GiB GGUF):** `inspect --json` `4.51 ms`, Max RSS = `3,548 KiB` (`3.46 MiB`), `1,120 B` header parsed — **Verified**
+  - **Metric 6 (Concurrency 16x32 MiB = 512 MiB):** `c=1` `655.76 ms` (`780.78 MiB/s`), `c=4` `263.59 ms` (`1,942.44 MiB/s`, `2.49x`), `auto` `222.55 ms` (`2,300.59 MiB/s`, `2.95x`) — **Verified**
+  - **Metric 7 (Binary Size):** `--dev` `5,756,928 B` (`5.49 MiB`), `--release` / `--release --opt 3` / stripped `1,952,136 B` (`1.86 MiB`) — **Verified**
+  - **Metric 8 (Startup):** `--version` median `1.75 ms` (`1.31`–`2.60 ms`); `list --json` median `2.21 ms` (`1.57`–`3.19 ms`) — **Verified**
+
+---
+
+## 3. Summary of Findings (`bd89c66`)
+
+| ID | Severity | Area | Summary | Status |
+|---|---|---|---|---|
+| `QA-001` | **High** | Index / Concurrency | Unlocked `cleanup_stale_temp_files` in `run_scan` can delete another process's active `write_durable` temp file; concurrent `scan` read-modify-write loses updates | Open (Race audited; lost update reproduced) |
+| `QA-002` | **High** | Dedup / TOCTOU | Walk-to-hash metadata mismatch (`HashDigest` vs `ModelEntry`) silently pairs mismatched `size_bytes`/stale `VaultIndex` metadata | Open (Code-audited) |
+| `QA-003` | **High** | Fault Injection | `FaultFs` omits 14 `std.sys.Fs` methods (`stat_fd`, `exists`, `with_lock`, `link_os`, etc.), runs read I/O before error injection, violates `max_bytes` on `MutateOnRead`, and skips `match_prefix` on fd ops | Open (Code-audited) |
+| `QA-004` | **High** | StorageInfo / CLI | `StorageInfo.Host` (`df -Pk`) lacks `--` (fails on `-h` / `./-h`), mis-parses numeric/space filesystem names, overflows `u64` on `>=16 EiB`, and falls back to `"."` after 32 steps | Open (Reproduced `./-h`) |
+| `QA-005` | **Medium** | Discover / Dedup | Cross-adapter `symlink` + `hard link` to same inode hides regular hard-linked file from index, `list`, and `HardLinkedGroup` | Open (Reproduced via CLI) |
+| `QA-006` | **Medium** | FS / Discover / Dedup | Directory symlinks across roots and same-engine symlinks cause double-counting and false `HardLinkedGroup` (`nlink: 1`) reports | Open (Reproduced via CLI) |
+| `QA-007` | **Medium** | Ops (`verify`) | `verify` early-return skews `modified`/`hash_mismatch`/`gguf_invalid` counters vs `failures.len()`, skips GGUF magic probe on direct blobs, ignores `--all` + target, and hashes unhashed entries only to discard digest | Open (Reproduced via CLI) |
+| `QA-008` | **Medium** | Ops (`inspect`/`verify`) | `blake3:<hex>` lookup ignores corrupted duplicate entries, rejects uppercase hex, and treats `"blake3:"` as a path | Open (Reproduced via CLI) |
+| `QA-009` | **Medium** | Index / Config | `load_config_or_default` accepts `{}` missing `schema_version` due to `VaultConfig.schema_version = 1` default; lacks regular-file check; `is_lock_unsupported` swallows `IoKind.Invalid` | Open (Reproduced via Blood probe) |
+| `QA-010` | **Medium** | CLI / Ops | Empty `--index ""`, `--config ""`, and `--path ""` silently fall back to `$HOME`/XDG or empty results | Open (Reproduced via CLI) |
+| `QA-011` | **Medium** | FS (`walk_tree`) | `WalkOptions.max_entries` does not stop outer loop traversal; `lstat`->`readdir` race pushes symlink inode; `id_key == .None` skips cycle detection | Open (Code-audited) |
+| `QA-012` | **Medium** | Security / HashDoS | Unseeded `std.Map`/`std.Set` keyed on untrusted filesystem paths, sizes, and unseeded XXH64 strings in `dedup.blood`, `discover.blood`, `ops.blood` | Open (Code-audited) |
+| `QA-013` | **Medium** | GGUF Parser | `general.alignment` uncapped up to `2^63` with `tensor_count == 0`, overlapping tensor offsets unchecked, and `MAX_METADATA_BYTES` unchecked on final KV / tensor table | Open (Reproduced via CLI) |
+| `QA-014` | **Medium** | GGUF Estimator | `estimate_memory_with_weights` marks `kv_cache_exact: true` with `0` bytes when `head_count_kv == 0` / `block_count == 0` / `head_dim == 0`, and saturates before division | Open (Reproduced via CLI) |
+| `QA-015` | **Medium** | GGUF / Hash | `PendingArchKv` cap (`32`) drops out-of-order arch keys if 32+ matching suffix keys precede `general.architecture`; growing files read to EOF before `FileChangedMidScan` | Open (Code-audited) |
+| `QA-016` | **Low** | Ops (`doctor`) | `doctor --path <file>` falsely warns `unreadable root: Not a directory` | Open (Reproduced via CLI) |
+| `QA-017` | **Low** | Discover (`Ollama`) | Secondary Ollama manifests sharing a `blobs/sha256-*` silently drop alias metadata and inflate `RootRecord.files_found` | Open (Code-audited) |
+| `QA-018` | **Low** | Ops (`doctor`) | `doctor` `runtime_capabilities` omits `"pre-alpha"` / `"unaudited"` wording; `run_duplicates --live` drops discovery diagnostics | Open (Code-audited) |
+| `QA-019` | **Low** | Discover (`ignore`) | `matches_ignore` matches un-anchored patterns (e.g. `"tmp"`) against full paths rather than filenames/relative paths, and treats internal `*` literally | Open (Code-audited) |
+| `QA-020` | **Low** | Discover (`HF`) | `extract_hf_blob_sha256` trusts any resolved path containing `/blobs/<64-hex>` without checking confinement under `<repo>/blobs/` | Open (Code-audited) |
+| `QA-021` | **Low** | Dedup / Model | Checked `+`/`*` overflow risk in `dedup.blood` on multi-EiB sparse files; `hard_linked_groups` tie-break unspecified; uppercase `is_hex_64` cache mismatch | Open (Code-audited) |
+| `QA-022` | **Info** | Docs / Bench | Minor doc discrepancies in `ARCHITECTURE.md` §5 (`is_stale_temp_name` globs), `ROADMAP.md` (`BLOOD_CPU=generic`, unchecked gate box), `phase0/`, and `bench.sh` wrapper timing | Open (Docs/Bench audited) |
+
+---
+
+## 4. Detailed Findings Log
+
+### `QA-001` — Unlocked `cleanup_stale_temp_files` in `run_scan` Races with Active `save_index` + Concurrent `scan` Lost Updates
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** High
+- **Affected Files & Functions:** `src/ops.blood` (`run_scan`, lines 348–363), `src/index.blood` (`cleanup_stale_temp_files`, lines 295–308; `is_stale_temp_name`, lines 252–266; `save_index`, lines 225–249)
+- **Reproduction Steps:**
+  1. Process A runs `modelvault scan` and holds `<index>.lock` inside `save_index`, where `Fs.write_durable` creates `.<index_leaf>.blood-tmp-<pid>-<nonce>`.
+  2. Concurrently, Process B starts `modelvault scan` (or `scan` fails immediately after on `IndexCorrupt`). At `src/ops.blood:349`, Process B executes `cleanup_stale_temp_files(index_path)` **before** acquiring `<index>.lock` or loading the index.
+  3. Separately, run 2 concurrent `modelvault scan --path <rootA>` and 2 concurrent `modelvault scan --path <rootB>` processes targeting the same `--index` (`4` processes total, 30 files per root).
+- **Expected Behavior:** Stale temp cleanup must only unlink temp files under `<index>.lock` (and after validating index readability/ownership) so it never deletes an in-flight writer's temp file; concurrent `scan` invocations should not silently overwrite distinct root scans without serialization or locking across read-modify-write.
+- **Actual Behavior:** Process B matches `.<index_leaf>.blood-tmp-*` and can unlink Process A's active staged temp file mid-write, causing Process A's `rename_os` to fail `ENOENT`. Additionally, in the 4-process concurrent CLI probe on `--index`, all 4 exited `0` with no leftover `.blood-tmp-*` files, and the final index contained only `30` entries instead of `60` (last writer overwrote prior scan). Note also that `run_scan` deletes stale temp files even when `load_index` subsequently fails `IndexCorrupt` (`ops.blood:349` runs before `ops.blood:354`).
+- **Test Evidence:** Code inspection of `src/ops.blood:348-363` & `src/index.blood:252-308`; empirical 4-way concurrent CLI probe (`exit=0`, final `models=30` instead of `60`) and `idx_3c.json` interrupted-index probe (where `scan` deleted `.idx_3c.json.blood-tmp-99999-1` before failing `IndexCorrupt`).
+- **Proposed Fix:** Acquire `<index>.lock` inside `cleanup_stale_temp_files` (or run cleanup inside `save_index` while holding the exclusive lock), and serialize `run_scan`'s index read-modify-write under `<index>.lock` when `!options.no_index`.
+- **Verification Status:** Open (Lost update & pre-failure cleanup reproduced via CLI; race window verified by code inspection).
+
+---
+
+### `QA-002` — Walk-to-Hash TOCTOU Metadata Mismatch Corrupts Dedup Accounting & `VaultIndex`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** High
+- **Affected Files & Functions:** `src/dedup.blood` (`find_duplicates`, lines 232–246, 275–282), `src/ops.blood` (`run_scan`, lines 426–437), `src/hash.blood` (`compute_full_hashes_with_buf`, lines 131–225)
+- **Reproduction Steps:**
+  1. `walk_tree` captures `size_bytes = 1000`, `identity = (dev, ino1)` on `/dir/a.gguf` and `/dir/b.gguf`.
+  2. Before `hash_candidates_parallel` opens `/dir/a.gguf`, replace `/dir/a.gguf` with a 2000-byte file matching another 2000-byte file (or `/dir/b.gguf` also replaced with the same 2000-byte file).
+  3. `compute_full_hashes_with_buf` sees `pre_stat == post_stat` on the 2000-byte file and returns `HashDigest { size_bytes: 2000, blake3: H_2000, ... }`.
+- **Expected Behavior:** `find_duplicates` and `run_scan` compare `HashDigest.{size_bytes, modified_ns, changed_ns, identity}` against the `ModelEntry` metadata from discovery and flag `file_changed_mid_scan` if they differ.
+- **Actual Behavior:** `dedup.blood:243` keys `digest_buckets` by `"${d.size_bytes}:${d.blake3}"` (`2000:H_2000`), while lines 278–280 compute `DuplicateGroup.size_bytes` and `recoverable_bytes` from `first_pg.size_bytes` (`1000`). In `ops.blood:430-436`, `run_scan` stores the new `blake3` onto an `entries[e_idx]` that still carries the stale `size_bytes`, `modified_ns`, `changed_ns`, and `identity`.
+- **Test Evidence:** Verified by code audit of `src/dedup.blood:232-282` and `src/ops.blood:426-437`.
+- **Proposed Fix:** Reject `HashDigest` as `FileChangedMidScan` whenever `d.size_bytes != entry.size_bytes || d.modified_ns != entry.modified_ns || d.changed_ns != entry.changed_ns || d.identity.key() != entry.identity.key()`.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-003` — `FaultFs` Bypasses 14 `std.sys.Fs` Methods and Exhibits Pre-Error Read Execution & Prefix Gaps
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** High
+- **Affected Files & Functions:** `src/fs.blood` (`FaultFs`, lines 355–643; `check_fault`, lines 413–441; `apply_mutate_if_any`, lines 453–469; `read_text`, lines 522–525; `read_some`/`read_some_max`/`read_at`, lines 527–564)
+- **Reproduction Steps:**
+  1. Inject a `FaultRule` on `FaultOp.Stat` or `FaultOp.Open` with `match_prefix: "/dir/file"` and invoke `compute_full_hashes` or `inspect_gguf_file` (`stat_fd` is called via `..`, bypassing `FaultFs`).
+  2. Inject `FaultOp.Read` -> `FaultKind.Io` with `match_prefix: "/dir/file"` on `read_some_max`: `FaultFs` executes `std.sys.Fs.read_some_max` first (mutating `into` and advancing `fd` offset) and never matches `match_prefix` because `apply_mutate_if_any` passes `path = ""`.
+  3. Inject `MutateOnRead` with `new_bytes.len() > max_bytes` on `read_some_max` or against `Fs.read_text`: `read_text` ignores `MutateOnRead`, and `read_some_max` returns more bytes than `max_bytes`.
+- **Expected Behavior:** All `std.sys.Fs` operations (including `stat_fd`, `exists`, `read_link`, `resolve`, `make_dir_all`, `create_dir`, `with_lock`, `write_at`, `link_os`, `symlink`, `mmap_ro_*`, `copy_file`) respect `FaultFs` rules; non-`MutateOnRead` faults fail *before* performing real I/O; fd-based operations preserve `match_prefix` via tracked `fd -> path`; `after_calls > 0` does not block subsequent rules.
+- **Actual Behavior:** 14 `std.sys.Fs` operations delegate straight through `..`; `read_some`/`read_some_max`/`read_at` perform underlying reads before failing; `read_text` ignores `MutateOnRead`; fd ops pass `""` for `path`; `check_fault` `break`s on `after_calls > 0`.
+- **Test Evidence:** Code audit of `src/fs.blood:355-643` cross-checked against `std.sys.Fs` callers in `src/hash.blood`, `src/gguf.blood`, `src/index.blood`, `src/discover.blood`.
+- **Proposed Fix:** Override the 14 missing `std.sys.Fs` methods in `FaultFs`, track `fd -> path` in `FaultState` across `open`/`open_mode_os`/`close`, check non-`MutateOnRead` errors before underlying reads, support `MutateOnRead` in `read_text` (and clamp/slice to `max_bytes` unless testing oversized short-read guards), and use `continue` when `after_calls > 0`.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-004` — `StorageInfo.Host` (`df -Pk`) Lacks `--`, Mis-parses Numeric Filesystems, Overflows `u64`, and Falls Back to `"."`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** High
+- **Affected Files & Functions:** `src/fs.blood` (`find_existing_ancestor`, lines 669–684; `StorageInfo.Host.disk_space`, lines 686–726)
+- **Reproduction Steps:**
+  1. From a temp directory `cd $TMP`, create directory `-h` and run `modelvault --json doctor --path ./-h` and `modelvault --json storage --live --path ./-h`.
+  2. (By audit) Mount/path on a filesystem whose `df -Pk` `Filesystem` column ends with a space + numeric token (e.g., `"NAS 1"` or `"1000"`), tab-separated `df`, a `>= 16 EiB` volume (`total_blocks * 1024` overflows checked `u64`), or a missing path > 32 segments deep.
+- **Expected Behavior:** `df -Pk -- <target>` treats `-h` as a path, parses `1024-blocks / Used / Available` anchored from `Capacity%` rather than scanning every `u64` token, uses `checked_mul(1024)`, and normalizes paths before ancestor walking without silently falling back to `"."` for deep missing absolute paths.
+- **Actual Behavior:** `./-h` normalizes to `"-h"`, `df -Pk -h` treats `-h` as a flag, `doctor` emits `[warn] disk_space: disk space unavailable for '-h'`, and `storage --live --path ./-h` returns `"available": false, "total_bytes": 0`.
+- **Test Evidence:** Reproduced empirically with `/workspace/modelvault-qa/target/modelvault`:
+  - `modelvault --json doctor --path ./-h` -> `exit=0`, `disk_space: warn ("disk space unavailable for '-h'")`
+  - `modelvault --json storage --live --path ./-h` -> `exit=0`, `"available": false, "total_bytes": 0`
+- **Proposed Fix:** Pass `"--"` to `df -Pk`, split on `' '` and `'\t'`, locate the `%` capacity column from the right to extract the preceding 3 `u64` columns, use `checked_mul(1024)` (returning `unavailable_disk_space()` on overflow), and normalize `path` in `find_existing_ancestor` with `256` max steps and no `"."` fallback for absolute paths.
+- **Verification Status:** Open (Reproduced `./-h` via CLI; overflow & column shift verified by code audit).
+
+---
+
+### `QA-005` — Cross-Adapter Symlink + Hard Link to Same Inode Hides Regular Hard-Linked File
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines 286–352, specifically lines 327–336 and 344–348)
+- **Reproduction Steps:**
+  1. Create `custom_b/a.gguf` (384 B regular file) and hard-link `custom_b/b.gguf` to `custom_b/a.gguf` (`nlink = 2`).
+  2. Create `llamacpp_b/sym_a.gguf` as a symlink pointing to `custom_b/a.gguf`.
+  3. Run `modelvault --json scan --path <custom_b> --llamacpp-dir <llamacpp_b> --hash --rebuild`, then `list`, `duplicates`, and `storage`.
+- **Expected Behavior:** `sym_a.gguf` consolidates with `a.gguf` (canonical overlap), while distinct regular hard link `b.gguf` remains a separate `ModelEntry` so `duplicates` reports a `HardLinkedGroup` (`[a.gguf/sym_a.gguf, b.gguf]`) and `storage` accounts for hard-link shared savings.
+- **Actual Behavior:** Because `LlamaCpp` runs before `Custom`, `sym_a.gguf` registers the target inode in `by_symlink_inode`. When `Custom` discovers `b.gguf` (`is_symlink: false`), `add_consolidated_entry` matches `by_symlink_inode` and collapses `b.gguf` into `sym_a.gguf`. Result: `scanned_roots` reports `LlamaCpp: 1, Custom: 2`, yet `models_found: 1`, `list` omits `b.gguf`, `hard_linked_groups: []`, and `hard_linked_saved_bytes: 0`.
+- **Test Evidence:** Reproduced empirically via CLI (`scanned_roots` `1 + 2`, `models_found: 1`, `hard_linked_groups: []`, `hard_linked_saved_bytes: 0`).
+- **Proposed Fix:** Remove the `by_symlink_inode` merge in the `!entry.is_symlink` branch (`src/discover.blood:327-336`); only consolidate a regular file with a symlink when its normalized path matches `by_canon`.
+- **Verification Status:** Open (Reproduced via CLI).
+
+---
+
+### `QA-006` — Directory Symlinks and Same-Engine Symlinks Cause Double-Counting and False `HardLinkedGroup` (`nlink: 1`)
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/discover.blood` (`add_consolidated_entry`, lines 286–352), `src/dedup.blood` (`find_duplicates`, lines 35–41, 114–145), `src/fs.blood` (`walk_tree`, lines 139–146, 257–332)
+- **Reproduction Steps:**
+  1. Create `shared.gguf` (384 B, `nlink = 1`) and two directory symlinks `llamacpp_a/dir_link -> real_dir` and `custom_a/dir_link2 -> real_dir`.
+  2. Create a cross-FS symlink `custom_a/link_to_shm.gguf` (`/tmp`, `dev=108`) -> `/dev/shm/.../target_in_shm.gguf` (`/dev/shm`, `dev=105`, `nlink = 1`).
+  3. Run `modelvault --json scan --path <custom_a> --path <shm> --llamacpp-dir <llamacpp_a> --hash --rebuild`, `storage`, and `duplicates`.
+- **Expected Behavior:** Symlinked directory aliases and symlink-to-target aliases do not double-count logical bytes and are not reported as physical hard links (`HardLinkedGroup` should represent regular `nlink >= 2` hard links, not symlinks).
+- **Actual Behavior:** `scan` reports `models_found: 4, total_bytes: 1536` (for 2 physical files = 768 B); `storage` reports `logical_bytes: 1536, unique_physical_bytes: 768, hard_linked_saved_bytes: 768`; `duplicates` reports 2 `hard_linked_groups` both with **`"nlink": 1`** (one for `dir_link`/`dir_link2`, one for `link_to_shm.gguf`/`target_in_shm.gguf`).
+- **Test Evidence:** Reproduced empirically via CLI across `/tmp` (`dev=108`) and `/dev/shm` (`dev=105`).
+- **Proposed Fix:** Canonicalize traversed symlinked directories via `Fs.resolve` in `walk_tree` (so descendant entries carry canonical `resolved_path`s for `by_canon` consolidation), and distinguish symlink aliases (`is_symlink == true`) from regular hard links (`!is_symlink`) in `dedup.find_duplicates`.
+- **Verification Status:** Open (Reproduced via CLI).
+
+---
+
+### `QA-007` — `modelvault verify` Counter Mismatch, Unhashed-Entry Overhead, `--all` Conflict, and Direct Blob GGUF Skip
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/ops.blood` (`verify_single_entry`, lines 986–1147; `run_verify`, lines 1149–1223)
+- **Reproduction Steps:**
+  1. Index a valid `v.gguf` with `--hash --sha256`, then overwrite it on disk changing size (`448->453`), mtime, magic (`BAD!`), and hashes. Run `modelvault --json verify --all`.
+  2. Run `modelvault verify <target> --all` or `modelvault verify ""`.
+  3. Index a GGUF file *without* `--hash` (`blake3: .None`, `sha256: .None`, `expected_sha256: .None`) and run `verify`.
+  4. Run `modelvault verify /path/to/ollama/blobs/sha256-<hex>` directly (without an index).
+- **Expected Behavior:** Summary counters match `failures` counts; `verify <target> --all` and `verify ""` reject invalid argument combinations; unhashed entries report `"unhashed"` or avoid reading GiBs of bytes only to discard the hash; direct `verify` on extensionless GGUF blobs probes GGUF magic.
+- **Actual Behavior:** Step 1 exits `1` with `failures` containing **4** items (`modified`, `hash_mismatch` BLAKE3, `hash_mismatch` SHA-256, `gguf_invalid`), yet summary counters report `modified: 0, hash_mismatch: 1, gguf_invalid: 0` because lines 1134–1145 return early on the first failing flag. Step 2 silently ignores `--all` (or treats `""` as no target). Step 3 computes full BLAKE3 (`ops.blood:1069`) and discards it. Step 4 sets `format = ModelFormat.from_path(t)` = `Unknown`, skipping GGUF validation.
+- **Test Evidence:** Reproduced Step 1 empirically via CLI (`failures.len() == 4` vs `modified=0, hash_mismatch=1, gguf_invalid=0`); Steps 2–4 verified by code audit of `src/ops.blood:986-1223`.
+- **Proposed Fix:** Increment each active failure counter (`modified`, `hash_mismatch`, `gguf_invalid`) independently; reject `target.is_some() && options.all` and empty `target`; probe GGUF magic for direct extensionless files; skip/report unhashed entries when no expected digest exists.
+- **Verification Status:** Open (Counter mismatch reproduced via CLI; remaining parts verified by code audit).
+
+---
+
+### `QA-008` — `blake3:<hex>` Lookup Ignores Corrupted Duplicates, Rejects Uppercase Hex, and Misroutes `"blake3:"`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/ops.blood` (`extract_blake3_target_hex`, lines 282–292; `resolve_entry_from_index`, lines 294–312; `run_inspect`, lines 732–748; `run_verify`, lines 1158–1170)
+- **Reproduction Steps:**
+  1. Scan two duplicate files `dup1.gguf` and `dup2.gguf` sharing `<hex>` with `--hash`. Corrupt `dup2.gguf` on disk and run `modelvault --json verify blake3:<hex>`.
+  2. Run `modelvault inspect blake3:<UPPERCASE_HEX>` or `modelvault inspect blake3:`.
+- **Expected Behavior:** `verify blake3:<hex>` verifies *all* indexed entries with that BLAKE3 digest; hex comparison is case-insensitive; `"blake3:"` or malformed `blake3:<non-hex>` fails with `InvalidConfig` rather than falling back to `std.path.normalize("blake3:")`.
+- **Actual Behavior:** `verify blake3:<hex>` returns `exit=0`, `checked: 1, ok: 1, failures: []` (ignoring corrupted `dup2.gguf`); `inspect blake3:<UPPERCASE>` fails `NotFound`; `inspect blake3:` falls through to path lookup and fails `not found: 'blake3:'`.
+- **Test Evidence:** Reproduced all 3 cases empirically via CLI.
+- **Proposed Fix:** Parse/validate `blake3:<64-hex>` case-insensitively in `extract_blake3_target_hex` (failing `InvalidConfig` if prefix `blake3:` has invalid hex), and verify all matching entries in `run_verify`.
+- **Verification Status:** Open (Reproduced via CLI).
+
+---
+
+### `QA-009` — `load_config_or_default` Silently Accepts `{}` Missing `schema_version` & Non-Regular Files; `is_lock_unsupported` Swallows `IoKind.Invalid`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/index.blood` (`load_config_or_default`, lines 68–103; `is_lock_unsupported`, lines 190–196), `src/model.blood` (`VaultConfig`, line 444)
+- **Reproduction Steps:**
+  1. Write `"{}"` (or `{"custom_dirs": ["/a"]}`) to `config.json` and call `modelvault.index.load_config_or_default`.
+  2. Pass a directory as `--config <dir>`, or observe `Fs.with_lock` returning `IoKind.Invalid` on a real host filesystem.
+- **Expected Behavior:** `load_config_or_default` requires `"schema_version"` in JSON (matching `load_index`) and verifies `st.kind is .File` -> `InvalidConfig`; `is_lock_unsupported` only falls back on `ENOTSUP`/`ENOSYS` (not `Invalid`).
+- **Actual Behavior:** `VaultConfig { schema_version: u32 = 1, ... }` supplies default `1` when `"schema_version"` is omitted, so `{}` returns `Ok(...)` instead of `InvalidConfig`; directory `--config` returns `Io (IsDir)`; `IoKind.Invalid` silently disables advisory locking.
+- **Test Evidence:** Confirmed via standalone Blood probe (`load_config_or_default` returned `Ok` on `{}`); locking check verified by code audit of `src/index.blood:190-196`.
+- **Proposed Fix:** Add `stat_follow_os` `.File` check and `std.json.Cursor.new(bytes).field("schema_version")` check in `load_config_or_default` (matching `load_index`); remove `IoKind.Invalid` from `is_lock_unsupported` (or check why `MemFs`/`SimFs` return `Invalid`).
+- **Verification Status:** Open (Missing `schema_version` reproduced via Blood probe; `Invalid` fallback verified by code audit).
+
+---
+
+### `QA-010` — Empty `--index ""`, `--config ""`, and `--path ""` Silently Fall Back or Exit `0`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/index.blood` (`resolve_index_path`, lines 27–32; `resolve_config_path`, lines 48–53), `src/ops.blood` (`build_discovery_options`, lines 236–254), `src/discover.blood` (`resolve_roots`, lines 441–446)
+- **Reproduction Steps:** Run `modelvault scan --index "" --path <dir>`, `modelvault list --config ""`, or `modelvault scan --path ""`.
+- **Expected Behavior:** Explicit empty CLI string arguments fail with exit `1` (`InvalidConfig`) or `2` (`Usage`).
+- **Actual Behavior:** `--index ""` and `--config ""` silently fall back to env/`$HOME` paths (risking reading/writing `$HOME/.local/state/modelvault/index.json` when isolation was intended via `--index`); `--path ""` suppresses env defaults and exits `0` scanning 0 roots.
+- **Test Evidence:** Reproduced empirically via CLI (`scan --path ""` -> `exit=0`, `scanned 0 root(s)`; `list --config ""` -> `exit=0`).
+- **Proposed Fix:** Validate `!p.is_empty()` for explicit `--index`, `--config`, and `--path` values in `src/ops.blood` before falling back.
+- **Verification Status:** Open (Reproduced via CLI).
+
+---
+
+### `QA-011` — `walk_tree` `max_entries` Does Not Stop Outer Loop; `readdir`->`stat` Race & `id_key == .None` Edge Cases
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/fs.blood` (`walk_tree`, lines 103–138, 179–188, 231–335; `classify_io_diagnostic`, line 64)
+- **Reproduction Steps:** Call `walk_tree` with `WalkOptions { max_entries: 10, .. }` on a deep tree with thousands of subdirectories, or `max_entries: 0` on a single file; or replace a dir returned by `list_lossless` with a symlink before `Fs.stat(child_path)`.
+- **Expected Behavior:** `walk_tree` terminates both loops once `max_entries` is reached, respects `max_entries == 0` for single-file roots, and handles directory-to-symlink replacement cleanly without pushing the symlink's own inode into `ancestor_ids`.
+- **Actual Behavior:** `max_entries` only `continue`s the inner listing loop while continuing to push subdirectories onto `stack` and `list_lossless` the remaining tree; `max_entries == 0` is ignored on `.File`/`.Symlink` roots; a dir->symlink race pushes the symlink inode (`lstat`) into `ancestor_ids`; if `FileIdKey.from_stat` returns `.None`, cycle detection is bypassed (`O(2^max_depth)` fanout).
+- **Test Evidence:** Verified by code audit of `src/fs.blood:103-335`.
+- **Proposed Fix:** Enforce `max_entries` on root file/symlink paths and `break` out of the outer `while !stack.is_empty()` loop once `max_entries_warned` is set; verify `cst.kind is .Dir` before pushing dir frames (redirecting `.Symlink` to `stat_follow_os`).
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-012` — Unseeded `std.Map` / `std.Set` Used on Untrusted Filesystem Keys (HashDoS Risk)
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/dedup.blood` (`find_duplicates`, lines 94–95, 148, 173, 264), `src/discover.blood` (`EntryRegistry`, lines 270–275; `discover_ollama_root`, line 518), `src/ops.blood` (`run_scan`, line 346)
+- **Reproduction Steps:** Scan directories containing thousands of adversarial filenames/paths crafted to collide in Blood's deterministic unseeded `std.Map`/`std.Set`.
+- **Expected Behavior:** Collections keyed on untrusted filesystem paths, file sizes, or unseeded XXH64 strings use `std.SecureMap` (consistent with `SKILL.md` line 125 and `src/gguf.blood`'s HashDoS avoidance).
+- **Actual Behavior:** `dedup.blood`, `discover.blood`, and `ops.blood` use unseeded `Map<str, ...>`, `Map<u64, ...>`, and `Set<str>`.
+- **Test Evidence:** Verified by code audit against `.agents/skills/blood/SKILL.md:125` and `docs/ARCHITECTURE.md` §4.2.
+- **Proposed Fix:** Use `std.SecureMap` (with `std.sys.Random` provided in `src/main.blood` / tests) for untrusted-key lookup tables in `dedup`, `discover`, and `ops`.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-013` — Uncapped `general.alignment` (up to `2^63`), Unchecked Overlapping Tensors, and `MAX_METADATA_BYTES` Tail Overshoot in GGUF Parser
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/gguf.blood` (`parse_gguf_core`, lines 614, 638–652, 669–692, 717–719, 756–776, 793–812), `estimate_memory` (lines 927–937)
+- **Reproduction Steps:**
+  1. Inspect a 128-byte GGUF v3 file with `tensor_count = 0` and `general.alignment = 1 << 63` (`9223372036854775808` u64).
+  2. Inspect a 192-byte GGUF v3 file with `tensor_count = 4`, each declaring 64 bytes at `offset = 0`, and a 64-byte tensor payload.
+- **Expected Behavior:** Reject absurd/oversized `general.alignment` (e.g. `> 1_048_576`) and non-integer/negative `general.alignment` values; reject overlapping tensor ranges (or `total_tensor_bytes > file_size - data_offset`); enforce `MAX_METADATA_BYTES` after every KV read and cap total tensor-table bytes.
+- **Actual Behavior:** Case 1 exits `0` reporting `"alignment": 9223372036854775808, "data_offset": 9223372036854775808` (`weights_bytes = 8 EiB`); Case 2 exits `0` reporting `total_tensor_bytes: 256` on a 64-byte payload (`estimated_params` inflated 4x, up to 262,144x).
+- **Test Evidence:** Reproduced both cases empirically with `/workspace/modelvault-qa/target/modelvault inspect --json`.
+- **Proposed Fix:** Cap `general.alignment <= 1_048_576` (and fail `MalformedGguf` on wrong `vtype` / negative alignment), verify `total_tensor_bytes <= file_size - data_offset` (and optionally reject overlapping `[offset, end)` intervals), check `r.pos <= MAX_METADATA_BYTES` after KV reads, and bound tensor-table bytes.
+- **Verification Status:** Open (Alignment & overlap reproduced via CLI; metadata tail overshoot verified by code audit).
+
+---
+
+### `QA-014` — `estimate_memory_with_weights` Reports `kv_cache_exact: true` with `0` Bytes on Zero `head_count_kv`/`block_count`/`head_dim` and Under-Saturates Before Division
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/gguf.blood` (`estimate_memory_with_weights`, lines 957–1000)
+- **Reproduction Steps:** Inspect a GGUF file with `llama.block_count = 32`, `llama.embedding_length = 4096`, `llama.attention.head_count = 32`, and `llama.attention.head_count_kv = 0` (or `block_count = 0` / `embedding_length < head_count`); or pass huge `context_length` with heuristic fallback (`(base_kv.saturating_mul(ctx)) / 4096`).
+- **Expected Behavior:** Zero `head_count_kv`, `block_count`, or `head_dim` falls back to heuristic estimation (`kv_cache_exact = false`); saturated fallback/overhead products saturate to `u64.MAX` rather than `u64.MAX / 4096` or `u64.MAX / 100`.
+- **Actual Behavior:** `inspect --json` exits `0` with `"kv_cache_bytes": 0, "kv_cache_exact": true` when `head_count_kv = 0`.
+- **Test Evidence:** Reproduced empirically via CLI `inspect --json` on synthetic GGUF with `llama.attention.head_count_kv = 0`.
+- **Proposed Fix:** Require `layers > 0 && n_kv > 0 && head_dim > 0 && assumptions.kv_dtype_bytes > 0` for `kv_cache_exact = true`, and check overflow before dividing in lines 985 and 988.
+- **Verification Status:** Open (`head_count_kv = 0` reproduced via CLI; saturation order verified by code audit).
+
+---
+
+### `QA-015` — `PendingArchKv` Cap (`32`) Drops Architecture Keys; Growing Files Read to EOF Before Failing
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Medium
+- **Affected Files & Functions:** `src/gguf.blood` (`parse_gguf_core`, lines 610, 653–665, 699–705), `src/hash.blood` (`compute_prefilter_xxh64`, lines 90–103; `compute_full_hashes_with_buf`, lines 166–181)
+- **Reproduction Steps:**
+  1. Place 32+ keys matching `is_arch_param_key` (e.g., `clip.*.context_length`) AND `llama.context_length` *before* `general.architecture = "llama"` in GGUF KV metadata. (Note: keys placed *after* `general.architecture` still resolve.)
+  2. Continuously append to a file while `compute_full_hashes_with_buf` streams it.
+- **Expected Behavior:** `PendingArchKv` handles realistic pre-`general.architecture` metadata without silently dropping `llama.*` keys; streaming hash fails `FileChangedMidScan` immediately once `total_read > pre_stat.len`.
+- **Actual Behavior:** After 32 buffered entries, subsequent `<arch>.*` keys before `general.architecture` are silently ignored (`kv_cache_exact` degrades to heuristic). Growing files read until EOF before failing `total_read != pre_stat.len`.
+- **Test Evidence:** Verified by code audit of `src/gguf.blood:653-665` and `src/hash.blood:166-181`.
+- **Proposed Fix:** Increase `pending_arch` cap (e.g., `1024`) and break early with `FileChangedMidScan` inside the streaming loop when `total_read > pre_stat.len`.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-016` — `doctor --path <regular file>` Falsely Warns `unreadable root: Not a directory`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/ops.blood` (`run_doctor`, lines 1381–1406)
+- **Reproduction Steps:** Run `modelvault --json doctor --path /path/to/model.gguf`.
+- **Expected Behavior:** `doctor` handles a regular file passed via `--path` cleanly (`ok`), matching `scan --path <file>`.
+- **Actual Behavior:** `doctor` exits `0` with `status: "warn"` and `[warn] root:custom: unreadable root: Not a directory` because `list_lossless` is called unconditionally on `st.kind is .File`.
+- **Test Evidence:** Reproduced empirically via CLI (`modelvault --json doctor --path .../dup1.gguf`).
+- **Proposed Fix:** Branch on `st.kind is .Dir` vs `.File` before calling `Fs.list_lossless` in `run_doctor`.
+- **Verification Status:** Open (Reproduced via CLI).
+
+---
+
+### `QA-017` — `discover_ollama_root` Drops Secondary Manifest Metadata and Inflates `RootRecord.files_found`
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`discover_ollama_root`, lines 520–633; `merge_entry`, lines 247–268)
+- **Reproduction Steps:** Create two Ollama manifests (`llama3:8b` and `mymodel:custom`) referencing the same `blobs/sha256-<hex>`.
+- **Expected Behavior:** Either preserve secondary manifest tag/name aliases or ensure `RootRecord.files_found` matches consolidated distinct entries rather than counting overwritten aliases.
+- **Actual Behavior:** `add_consolidated_entry` merges into the first entry (dropping the second `model_name`/`tag_or_revision`) while `found_count += 1` still increments (`files_found == 2` for 1 entry).
+- **Test Evidence:** Verified by code audit of `src/discover.blood:247-268, 520-633`.
+- **Proposed Fix:** Return whether insertion was new from `add_consolidated_entry` (or record secondary manifest tags).
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-018` — `doctor` `runtime_capabilities` Wording Gap & `run_duplicates --live` Drops Discovery Diagnostics
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/ops.blood` (`run_doctor`, lines 1510–1517; `run_duplicates`, lines 649–674)
+- **Detail:** `doctor` prints `"modelvault 0.1.0 (Blood 0.0.25), scheduler_width=..., hashes=BLAKE3/SHA256 (integrity-only, non-cryptographic)"` without explicitly including `"pre-alpha"` and `"unaudited"` (listed in `docs/HANDOFF.md` §5 item 3). Separately, `run_duplicates --live` discards `disc.diagnostics` from `discover_models`.
+- **Proposed Fix:** Update `runtime_capabilities` wording to `"experimental pre-alpha Blood 0.0.25 ... unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)"`, and merge `disc.diagnostics` into `run_duplicates`'s `diagnostics` output.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-019` — `matches_ignore` Matches Un-Anchored Patterns Against Full Path and Treats Internal `*` Literally
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`matches_ignore`, lines 100–123)
+- **Detail:** Patterns without `/` (such as `"tmp"` or `"*test*"`) call `path.contains(...)` on the full normalized path, unintentionally skipping all models stored under `/tmp/...` or `.../test_models/...`. Patterns with internal `*` (e.g., `"foo*.gguf"`) fall into `else { path.contains(pat) }` literally.
+- **Proposed Fix:** Match patterns without `/` against `fname` (or path relative to discovery root) and support basic `*` wildcard matching.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-020` — `extract_hf_blob_sha256` Lacks `<repo_dir>/blobs/` Confinement Check
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/discover.blood` (`extract_hf_blob_sha256`, lines 750–765; `discover_hf_root`, line 849)
+- **Detail:** A symlink under `snapshots/<rev>/` pointing outside the HF repo to `/external/blobs/<64-hex>` receives `expected_sha256` from the external filename. Note: `verify` still verifies actual file bytes against that digest, so there is no security bypass, only misleading `expected_sha256` attribution.
+- **Proposed Fix:** Pass `repo_dir` and require `norm_target.starts_with("${blobs_dir}/")`.
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-021` — Checked Arithmetic Overflow in `dedup.blood`, Unsorted `hard_linked_groups` Tie-Break, and Uppercase `is_hex_64` Cache Mismatch
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Low
+- **Affected Files & Functions:** `src/dedup.blood` (lines 112, 126, 138, 215–220, 280–281, 321–325), `src/model.blood` (`is_hex_64`, lines 557–569)
+- **Detail:** `dedup.blood` uses `+`/`*` instead of `.saturating_add`/`.saturating_mul` on byte totals (risking `integer_overflow` traps on multiple sparse multi-EiB files); `hard_linked_groups` lacks a deterministic path/inode tie-breaker; `is_hex_64` accepts uppercase `A-F`, which mismatches lowercase `d.blake3` in `digest_buckets` if a manually edited index contains uppercase hex.
+- **Proposed Fix:** Use `.saturating_add`/`.saturating_mul` in `dedup.blood`, add a deterministic tie-breaker for `hard_linked_groups`, and lowercase cached `blake3` (or restrict `is_hex_64` / normalize on load).
+- **Verification Status:** Open (Verified by code audit).
+
+---
+
+### `QA-022` — Documentation, Benchmark & Phase 0 Minor Discrepancies
+- **Reviewed Commit:** `bd89c66`
+- **Severity:** Info
+- **Affected Files & Functions:** `docs/ARCHITECTURE.md` (line 201), `docs/ROADMAP.md` (lines 24–25, 61), `docs/REQUIREMENTS.md` (line 86), `docs/BLOOD-RESEARCH.md` (§1–3 Topics 5, 15, 16), `scripts/bench.sh` (lines 239–257), `tests/bench_tests.blood` (lines 207–220, 260–274), `src/gguf.blood` (`batch_size`)
+- **Detail:**
+  1. `ARCHITECTURE.md` §5 states `find_stale_temp_files` detects `*.tmp`, `*.tmp.*`, `*.tmp-*`, and `tmp-*`, whereas `src/index.blood` intentionally narrows matching to `.<leaf>.blood-tmp-*`, `<leaf>.tmp*`, and `modelvault-tmp-*` (verified by `tests/index_crash_tests.blood`).
+  2. `ROADMAP.md` §1 keeps the Final Benchmark & QA Handoff checkbox unchecked and §3 cites `BLOOD_CPU=generic` from `BLOOD-RESEARCH.md` (absent there); `REQUIREMENTS.md` `R4.9` still reads `"Finalized after benchmark suite & final gate pass"`.
+  3. `BLOOD-RESEARCH.md` Topic 5 references an uncommitted scratch `statvfs` FFI probe; Topic 15's `probe_memfs_gaps` hardcodes `empty_fs_denied: false` (actual `Fs.Empty` test is in `phase0_tests.blood`); `--dev` `blood run` output omits `T15`/`T17` lines printed by `phase0/src/main.blood`.
+  4. `scripts/bench.sh` includes `/usr/bin/time -v` inside the Python timing window when `measure_rss=True`; `bench_gguf_parse_header` passes total ~18.5 KiB buffer length (including trailing tensor pad) to `set_bytes_per_iter`.
+  5. `--batch` (`MemoryAssumptions.batch_size`) is validated `> 0` and displayed in output, but unused in `estimate_memory_with_weights`.
+- **Verification Status:** Open (Verified by audit).
+
+---
+
+## 5. Pre-Implementation Audit of Deferred `v0.2.0` `share` / `move` Architecture (`docs/ARCHITECTURE.md` §7 & `docs/ROADMAP.md` §2)
+
+`v0.1.0` properly withholds all mutating `share` and `move` operations. Before `v0.2.0` implementation begins, the following **6 architectural protocol flaws** in `docs/ARCHITECTURE.md` §7 must be resolved:
+
+1. **`move` (§7.3) commits `rename_os` *before* the source stability gate:** If `src` changed mid-copy (`FileChangedMidScan`) and `--force` overwrote an existing `final_dst`, unlinking `final_dst` destroys the prior destination; without `--force`, corrupt bytes are temporarily exposed at `final_dst`. Source stability MUST pass *before* `rename_os(tmp_dst, final_dst)`.
+2. **`move` (§7.3) same-FS `--force` race & bind-mount `EXDEV`:** Checking `exists(dst)` before `Fs.rename_os(src, dst)` is a TOCTOU race (POSIX `rename` silently clobbers `dst`); same-FS non-overwrite requires `link_os` + `remove_os`. Furthermore, `src.dev == dst_parent.dev` does not preclude `EXDEV` across Linux bind mounts/subvolumes, so `rename_os` must always handle `EXDEV`.
+3. **`move` (§7.3) post-sync destination verification:** Re-reading `tmp_dst` after `Fs.sync(dst_fd)` (not merely hashing the in-memory write buffer) is required to confirm written disk bytes match source `BLAKE3`.
+4. **`move` (§7.1 / §7.3) multi-shard atomicity:** `*-NNNNN-of-MMMMM.gguf` shards require a two-phase protocol (capacity check for total shard bytes, stage & sync all $N$ destinations, verify all $N$ sources, commit all $N$ renames, then unlink all $N$ sources); a single-file loop strands partial shard groups on `ENOSPC`/`EIO`.
+5. **Symlink & `nlink > 1` semantics (`share` & `move`):** Neither §7.2 nor §7.3 specifies behavior when `<src>`/`<dup>` is a symlink (e.g. HF `snapshots/<rev>/... -> ../../blobs/...`), nor `EMLINK`/`fs.protected_hardlinks`, nor moving an `nlink > 1` hard-linked file across filesystems (which unlinks one path and duplicates storage unless warned/handled).
+6. **`share` (§7.2) rollback WAL ordering & post-delete contradiction:** Writing `rollback/<tx_id>.json` *after* `rename_os` leaves an unrecorded crash window; it must be persisted before mutating `<dup>`. Also, deleting `<dup>.mv-bak-<nonce>` immediately after linking contradicts `ROADMAP.md` §2's `modelvault rollback <tx_id>` (once the backup link is unlinked, independent restoration requires copying from `canonical`). Hard-linking immutable Ollama/HF blobs with writable Custom/LM Studio paths also creates silent cross-engine mutation risk unless targets are read-only/verified.
+
+---
+
+## 6. Independent QA Test Suites Added on `agent/qa`
+
+To close test coverage gaps without touching `src/*.blood` or dev's `tests/*.blood`, two new Blood test suites (**13 tests total**) were created on `agent/qa` using exclusively `TempDir`, `MemFs`, `SimFs`, `FaultFs`, `Env.Test`, `Stdio.Capture`, and `StorageInfo.Fixed`:
+
+1. **`tests/qa_fs_concurrency_tests.blood` (8 tests):**
+   - `QA walk_tree max_depth, symlink follow flags, and non-dir/special roots`
+   - `QA 0-byte file dedup exclusion and 0-byte hard-link preservation`
+   - `QA PREFILTER_FULL_THRESHOLD exact boundaries and multi-chunk >1MiB streaming` (`196_607`, `196_608`, `196_609` B at gap offset `131_072`, plus `1_572_864` B with 1-byte diff at `1_100_000`)
+   - `QA read_at_exact short-read resilience and MutateOnRead on >192 KiB prefilter`
+   - `QA stale-cache same-length in-place overwrite vs valid cache hit in find_duplicates`
+   - `QA hash_candidates_parallel edge cases and order preservation` (`[]`, `concurrency = 0, 1, 4`, mixed errors)
+   - `QA cross-FS EXDEV on rename preserves prior index and read-only ops leave model files untouched`
+   - `QA IndexCorrupt edge cases, stale temp symlink/dir preservation, and empty env vars`
+2. **`tests/qa_gguf_cli_tests.blood` (5 tests):**
+   - `QA GGUF FileGgufSource crossing READ_WINDOW_BYTES (65536) and rejecting directory`
+   - `QA adversarial GGUF: bad UTF-8, QuantKind.Unknown, dim=0, overflows, and alignment`
+   - `QA estimate_memory head_count=0 fallback and estimate_memory_with_file_size`
+   - `QA discovery env precedence, traversal rejection, non-UTF-8 Ollama/HF, and extensionless GGUF`
+   - `QA CLI E2E: flags, corrupt index/config, doctor warnings, verify mismatches, list sort, JSON escaping`
+
+---
+
+## 7. Honest Evaluation of Blood (`v0.0.25`) for Real-World Filesystem-Heavy Systems Programming
+
+### Where Blood Excels
+1. **Typed Effects & Layer Substitution (`needs`/`provide`/`layer ... ..`):** Running the exact production CLI, traversal, GGUF, dedup, and index modules unchanged over `Host`, `MemFs`, `SimFs`, `FaultFs`, `Env.Test`, `Stdio.Capture`, and `StorageInfo.Fixed` is a major engineering advantage over traditional systems languages (C/C++/Rust/Go), where mocking POSIX calls or testing `ENOSPC`/`EXDEV`/power-loss cuts (`sim_fs_cut_sweep`) typically requires LD_PRELOAD, FUSE, or intrusive trait generics everywhere.
+2. **Compile-Time Linear Resource Safety (`Fd`, `ReadMap`, `AtomicFile`, `TempDir`, `Shared<Mutex<T>>`, `Task`):** Single-consumption linear types paired with `defer` prevented descriptor/tempdir/lock leaks across `?` error exits, a perennial source of bugs in C/Rust systems daemons.
+3. **Native Binary & Streaming Performance:** With `--release --opt 3`, Blood compiles to a self-contained `1.86 MiB` binary with `~1.75 ms` startup, `1.85 GB/s` BLAKE3, `12.26 GB/s` XXH64, `0` loop heap allocations, and `4.37 MiB` Max RSS while hashing a `512 MiB` file.
+4. **Batteries-Included Systems Ergonomics:** Built-in `Fs.list_lossless` (non-UTF-8 filename isolation), `Fs.write_durable(..., SyncMode.Ordered)`, `Fs.with_lock`, `@derive(cli.Command)`, `@derive(std.Json)` + zero-copy `Cursor`, and deterministic `std.Tape` VM property tests cover most CLI systems boilerplate with zero third-party packages.
+
+### Where Blood Creates Friction or Real-World Limitations
+1. **Pre-Alpha Maturity & Unaudited Cryptography:** Blood `0.0.25` explicitly disclaims backwards compatibility before `1.0`, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited. Teams shipping production storage tools cannot rely on Blood's stdlib crypto for security-critical verification (only non-adversarial content ID/integrity) without external audits or FFI.
+2. **Unseeded `std.Map`/`std.Set` vs. Viral `Random` Effect:** Default `@prelude` hash maps (`Map`/`Set`/`OrderedMap`) are unseeded and vulnerable to HashDoS on untrusted filesystem paths/keys. Switching to `std.SecureMap` propagates `needs { std.sys.Random }` virally through pure functions, breaking `needs`-free microbenchmarks (`blood bench`) and pure VM tests unless manually avoided (as `src/gguf.blood` did, and `src/dedup.blood`/`src/discover.blood` have not yet done).
+3. **Forwarding Layer (`..`) & Opaque `Fd` Footguns:** Layer authors must manually intercept every `*_os` and fd-based method used internally by `std.sys.Fs` (`write_durable` -> `open_mode_os`/`rename_os`/`sync_dir_os`), omit `from {}` on signatures, and track `fd -> path` manually because `std.os.Fd` exposes no path metadata (`QA-003`).
+4. **Missing POSIX Storage Primitives & Subprocess Fallbacks:** `std.sys.Fs` lacks `statvfs`/`statfs` and `st_blocks` (sparse physical disk block accounting). Avoiding C struct ABI fragility forced `StorageInfo.Host` to shell out to `df -Pk`, reintroducing CLI flag-injection (`-h`) and text-parsing fragility (`QA-004`).
+5. **No Guaranteed Tail-Call Optimization & Collection Ergonomics:** Lack of guaranteed TCO requires manual explicit `Vec` stacks with exit sentinels (`walk_tree` in `src/fs.blood`, `SkipFrame` in `src/gguf.blood`). Lack of a mutable `Map` entry API also forces `remove` -> mutate -> `insert` churn when building buckets (`src/dedup.blood`).
+6. **VM & Cross-Compilation Boundaries:** `--engine vm` refuses `Host`, `Shared.new_mutex` (`FaultFs`), `SimFs`, and `Stdio.Capture`; `par_map_dynamic` disallows `Fs` effects in closures (forcing manual `scope`/`fork`/`Shared<Mutex<u64>>` work-stealing). Cross-target builds (`aarch64-linux-gnu`, `wasm32-wasip1`, `x86_64-apple-darwin`) emit IR only without target sysroots/linkers, and prebuilt Linux binaries target `/lib64/ld-linux-x86-64.so.2` (requiring glibc or ELF interpreter patching on musl/Nix systems).
+
+### Suitability Verdict
+Blood `0.0.25` is **remarkably well-suited for verifiable, crash-consistent, single-binary local systems tools** (especially where `FaultFs`, `SimFs`, `MemFs`, linear `Fd`/`AtomicFile`, and `sim_fs_cut_sweep` replace fragile OS mocking) — **provided** teams respect its pre-alpha status, audit `std.Map` HashDoS surfaces (`std.SecureMap`), maintain read-only/durable-write safety boundaries, and avoid claiming production cryptographic guarantees until Blood reaches `1.0`.

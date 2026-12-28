@@ -476,3 +476,29 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
         assert modelvault.index.load_index(p)? == idx
     }
 }
+
+test "QA M3 config schema_version check, non-regular config rejection, and locked stale cleanup" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/qa_cfg/dir_as_cfg")?
+        std.sys.write_text("/qa_cfg/empty_obj.json", "{}")?
+        let r_missing = try modelvault.index.load_config_or_default("/qa_cfg/empty_obj.json")
+        assert match r_missing {
+            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => true
+            _ => false
+        }
+
+        let r_dir = try modelvault.index.load_config_or_default("/qa_cfg/dir_as_cfg")
+        assert match r_dir {
+            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => true
+            _ => false
+        }
+
+        let idx_p = "/qa_cfg/index.json"
+        std.sys.write_text("/qa_cfg/.index.json.blood-tmp-999-1", "stale")?
+        std.sys.write_text("/qa_cfg/keep-other.tmp", "keep")?
+        let removed = modelvault.index.cleanup_stale_temp_files(idx_p)
+        assert removed.len() == 1
+        assert !std.sys.Fs.exists("/qa_cfg/.index.json.blood-tmp-999-1")?
+        assert std.sys.Fs.exists("/qa_cfg/keep-other.tmp")?
+    }
+}

@@ -1,0 +1,148 @@
+# ModelVault Architectural Decision Records (`docs/DECISIONS.md`)
+
+This document captures the foundational architectural decisions made during Phase 0 research and `v0.1.0` implementation, along with their trade-offs and codebase references.
+
+---
+
+## ADR-001: Pin Blood `0.0.25` and Zero External Package Dependencies (`std`-Only Offline Resilience)
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+- `ORIGINAL_REQUEST.md` (`R1`) requires writing ModelVault entirely in Blood with a pinned compiler version and no silent language substitution.
+- In the development and build environment, `github.com` DNS is unreachable, and Blood's precompiled `std-store` (`~/.blood/toolchains/v0.0.25/std-store`) bundles `std` modules (`std.sys`, `std.hash`, `std.crypto`, `std.bytes`, `std.json`, `cli`, `std.tasks`, `std.sim`, `std.r#test`, `std.Tape`, `std.perf`) without external `pkg/*` packages (`gguf`, `walk`, `verify`, etc.).
+- Phase 0 Topic 5 also evaluated `ffi: Ffi { symbols: ["statvfs"] }` for disk capacity queries: while `statvfs` compiled on Linux `x86_64`, `struct statvfs` has ABI-fragile field widths across OSes (`fsblkcnt_t` is 8 bytes on Linux `x86_64` vs 4 bytes on Darwin, absent on Windows).
+
+### Decision
+1. Pin `toolchain: "0.0.25"` (`store vintage #e480e909`) in `package.blood` and `phase0/package.blood`.
+2. Build ModelVault with **zero external `pkg/*` dependencies** and **zero FFI symbols** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`), implementing GGUF parsing, iterative directory walking, fault injection, and discovery directly over `std`.
+3. Implement `StorageInfo.Host` (`src/fs.blood`) using `std.sys.Process.run` (`df -Pk`) with a graceful `available: false` fallback instead of `statvfs` C-struct FFI.
+
+### Alternatives Considered
+- *Adding external `pkg/*` via `blood pkg add`:* Impossible in offline builds and introduces external supply-chain surface.
+- *Adding `statvfs` FFI in `package.blood`:* Couples the build to Linux `x86_64` C struct offsets and breaks pure-Blood portability.
+
+### Consequences
+- **Positive:** 100% offline reproducible builds; single self-contained Blood codebase; no C ABI layout bugs.
+- **Negative:** We maintain our own GGUF parser (`src/gguf.blood`) and traversal (`src/fs.blood`), and `StorageInfo.Host` assumes POSIX `df -Pk` availability on host OSes (mitigated by `StorageInfo.Fixed` in tests and `available: false` fallback).
+
+---
+
+## ADR-002: Typed `std.sys.Fs` Effects + `FaultFs` Forwarding Layer + `SimFs` Crash Simulation
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+ModelVault must test permission errors, broken symlinks, symlink loops, `ENOSPC`, `EIO`, `EXDEV`, mid-scan file mutation, and unexpected process termination deterministically without corrupting host filesystems or relying on fragile `chmod 000` / root-only tricks.
+
+### Decision
+1. Require **every** filesystem operation below `src/main.blood` to declare `needs { std.sys.Fs }` (never calling raw `std.os` filesystem paths directly).
+2. Implement `FaultFs` (`src/fs.blood`) as a forwarding layer over `std.sys.Fs` (`pub layer FaultFs(move state: Shared<Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } { ... .. }`) that intercepts both high-level path ops and low-level `*_os`/fd ops (`open_mode_os`, `rename_os`, `remove_os`, `stat_os`, `stat_follow_os`, `read_some_max`, `read_at`, `write_all`, `sync`, `sync_dir_os`), plus `FaultKind.MutateOnRead` for mid-scan race injection.
+3. Combine `std.sys.MemFs` for fast in-memory parity tests, `std.sys.SimFs` (`SimDisk()`, `SimFsFaults`) + `std.sim.sim_fs_cut_sweep` (`VaultIndexCutTarget` in `tests/index_crash_tests.blood`) for exhaustive crash-cut testing, and `std.r#test.TempDir` (`Host`) for real POSIX behavior (non-UTF-8 entries, sparse 2 GiB files, `PoolTasks`).
+
+### Alternatives Considered
+- *Mocking filesystem traits via ad-hoc wrapper structs:* Would bypass `std.sys.Fs.write_durable`, `write_atomic`, and `copy_file` unless all stdlib helpers were reimplemented.
+- *Host-only temp-dir tests:* Cannot deterministically inject `EIO`/`ENOSPC` inside `write_durable` or sweep every power-loss edge.
+
+### Consequences
+- **Positive:** 100% of `std.sys.Fs` calls — including stdlib `AtomicFile` internals — pass through `FaultFs` and `SimFs`.
+- **Negative:** Layer implementations must carefully intercept all `*_os` variants used by `AtomicFile` and omit `from {}` on layer method signatures (documented in `docs/BLOOD-RESEARCH.md`).
+
+---
+
+## ADR-003: Two-Phase Deduplication (Identity Collapse -> Size -> Partial XXH64 Prefilter -> Mandatory Streaming BLAKE3 + Live `stat` Freshness)
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+AI model files routinely span gigabytes. Reading every file twice or loading entire files into memory is prohibitively slow and risks OOM, yet relying on file size or partial hashes alone risks catastrophic false-positive duplicate claims (especially across quantized variants or files that differ only in middle tensor blocks). Additionally, files may be modified concurrently while a scan or dedup runs.
+
+### Decision
+Implement a 5-stage pipeline in `src/dedup.blood` (`find_duplicates`) and `src/hash.blood`:
+1. **Identity Collapse:** Collapse paths sharing `FileIdentity.key()` (`dev`, `inode_high`, `inode_low`) into `HardLinkedGroup` (`0` recoverable bytes) so existing hard links are never double-counted or misclassified as duplicates.
+2. **Size Grouping:** Skip `0`-byte files and unique-size singletons without reading file contents.
+3. **XXH64 Partial Prefilter (`compute_prefilter_xxh64`):** Hash full file if `<= 192 KiB`, or three `64 KiB` windows (head, mid, tail) via `Fs.read_at` plus `u64` length tag. Prefilters **only** eliminate non-matching candidates and **never** declare files identical.
+4. **Mandatory Full Streaming BLAKE3 + Live `stat` Freshness:** Candidates surviving prefiltering must have a verified full streaming BLAKE3 digest (`1 MiB` reusable `Bytes` buffer, `0` loop allocations, parallelized via `hash_candidates_parallel`). Cached `blake3` entries in `VaultIndex` are reused **only** if a live `Fs.stat_follow_os` check matches `size_bytes`, `modified_ns`, `changed_ns`, and `FileIdKey`.
+5. **Mid-Scan Mutation Guard:** `compute_full_hashes_with_buf` compares `pre_stat` (`stat_fd`), `post_stat` (`stat_fd`), and `stat_follow_os` before/after streaming. Any mismatch fails with `ModelVaultError.FileChangedMidScan`, which `find_duplicates` and `run_scan` record per-file in `diagnostics` (`skipped_changed_files`) without aborting sibling files or caching stale hashes.
+
+### Alternatives Considered
+- *Full-file hashing of every discovered file:* Wastes I/O on unique-size models.
+- *Declaring duplicates from head/mid/tail partial hashes alone:* Unsafe; explicitly refuted by `tests/hash_dedup_tests.blood` (`M1 negative control: identical XXH64 prefilter windows rejected by full BLAKE3`).
+
+### Consequences
+- **Positive:** `O(CHUNK_SIZE)` (`1 MiB`) RAM per worker, near-zero I/O on unique models, zero false positives, and TOCTOU resilience.
+- **Negative:** Requires two passes over prefilter-colliding files (`192 KiB` prefilter + full BLAKE3) when no cached index digest exists, and relies on Blood's pre-alpha unaudited `std.hash.Blake3` (integrity/content-ID only, not cryptographic guarantees).
+
+---
+
+## ADR-004: Streaming GGUF v1/v2/v3 Parser with Direct Key Matching (Avoiding HashDoS & Viral `Random` Effect)
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+GGUF files contain arbitrary untrusted metadata keys and huge token arrays (`tokenizer.ggml.tokens` with 32K–256K+ strings) followed by multi-gigabyte tensor payloads. Blood's `std.Map` and `std.Set` use an unseeded hash function (vulnerable to HashDoS on untrusted keys), whereas `std.SecureMap.new` introduces a viral `needs { std.sys.Random }` effect across parsing functions (which would also disqualify pure slice parsing from `needs`-free `blood bench` and pure VM tests).
+
+### Decision
+In `src/gguf.blood`:
+1. Stream headers, KV metadata, and tensor tables through a bounded `64 KiB` `StreamReader` window (`Fs.open(ReadNonBlock)` + `Fs.stat_fd` regular-file check + `Fs.read_at`), never calling `Fs.read` on the file.
+2. Match the ~10 target metadata keys directly during streaming (`general.architecture`, `general.name`, `general.file_type`, `general.alignment`, `<arch>.{context_length,embedding_length,block_count,attention.head_count,attention.head_count_kv}`, `tokenizer.ggml.tokens`) using a small bounded `PendingArchKv` `Vec` (max 32) for out-of-order keys — **avoiding inserting untrusted keys into any `Map`**.
+3. Skip fixed-width scalar arrays in `O(1)` and stream-skip `STRING`/nested `ARRAY` payloads iteratively (`SkipFrame` stack bounded by `MAX_NESTED_DEPTH = 16`, `MAX_ARRAY_SKIP_BYTES = 64 MiB`, `MAX_METADATA_BYTES = 128 MiB`) without allocating token strings.
+4. Separate the core parser over a `GgufSource` service (`FileGgufSource` for files; `DummyGgufSource` for pure `[u8]` `parse_gguf_bytes`), keeping `parse_gguf_bytes` `needs`-free.
+
+### Alternatives Considered
+- *Materializing all GGUF KVs into `std.SecureMap`:* Wastes memory on unused metadata, exposes `Random` effect virally, and blocks `needs`-free `blood bench` microbenchmarks.
+- *Materializing all KVs into unseeded `std.Map`:* Vulnerable to collision-flooding HashDoS on crafted GGUF files.
+
+### Consequences
+- **Positive:** Immune to KV HashDoS, constant-bounded memory even on multi-GiB GGUF files, pure `parse_gguf_bytes` benchmarkable and fuzzable under `std.Tape` (VM).
+- **Negative:** Inspecting arbitrary non-standard GGUF KV keys beyond ModelVault's target schema requires extending the direct key matcher in `src/gguf.blood`.
+
+---
+
+## ADR-005: Atomic Durable JSON Index (`O_EXCL` Temp + Ordered Sync + Advisory Sibling Lock with Virtual-FS Fallback)
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+ModelVault's index (`index.json`) caches discovered roots, model identities, GGUF summaries, and hashes. An interrupted write or concurrent `scan` must never leave a truncated or partially overwritten `index.json`, and corrupt indexes must be surfaced explicitly rather than silently discarded.
+
+### Decision
+In `src/index.blood`:
+1. Persist `VaultIndex` (`schema_version = 1`) as pretty-printed RFC 8259 JSON (`std.json.encode_pretty`) for human inspectability and straightforward external QA auditing.
+2. Wrap writes in an exclusive sibling advisory lock (`<index_path>.lock` via `Fs.with_lock(..., FlockMode.Exclusive)`), falling back cleanly **only** when the underlying FS layer reports `ENOTSUP`, `ENOSYS`, or `Invalid` (e.g., `MemFs` / `SimFs`).
+3. Write via `std.sys.Fs.write_durable(..., SyncMode.Ordered)` (`O_EXCL` sibling temp file -> write -> flush -> atomic rename -> parent dir sync).
+4. On load (`load_index`), fail with `ModelVaultError.IndexCorrupt` on empty/truncated/bad-UTF-8/wrong-schema files (directing users to `modelvault scan --rebuild`) and provide `find_stale_temp_files` / `cleanup_stale_temp_files` to detect and clean interrupted write artifacts.
+
+### Alternatives Considered
+- *SQLite or custom binary index:* Adds FFI/C dependency (`bsqlite`) or obscures index state from manual inspection, violating `ADR-001`.
+- *Unordered `write_atomic` without `SyncMode.Ordered` or locking:* Risks torn visibility across crashes or concurrent writer races.
+
+### Consequences
+- **Positive:** Crash-safe atomic updates proven via `sim_fs_cut_sweep` (`VaultIndexCutTarget`), human-auditable state, and explicit corruption diagnostics in `doctor`.
+- **Negative:** JSON encoding/decoding scales linearly with total indexed entries (sufficient for thousands of local models; benchmarked in `tests/bench_tests.blood` and `scripts/bench.sh`).
+
+---
+
+## ADR-006: Deferring Mutating `share` and `move` Until Post-QA `v0.2.0`
+
+**Status:** Accepted  
+**Date:** 2026-12-28
+
+### Context
+Model weights are multi-gigabyte user assets often managed by external runtimes (Ollama manifests/blobs, Hugging Face snapshot symlinks/locks, LM Studio folders, llama.cpp split shards). Mutating user directories before the core discovery, hashing, GGUF, and crash-recovery primitives undergo external QA and security review poses unacceptable data-loss risk — especially on a pre-alpha `0.0.25` language runtime.
+
+### Decision
+1. Restrict `v0.1.0` strictly to read-only and analytical commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`), writing only ModelVault's own config/index/lock files.
+2. Research and document the full safety boundaries (`FileIdentity.dev` checks, Ollama/HF immutability rules, `EXDEV` copy+verify+atomic-commit protocol, and rollback tokens) in `docs/ARCHITECTURE.md` §7 and `docs/ROADMAP.md` §2, deferring implementation of `share` and `move` to `v0.2.0` after external QA sign-off.
+
+### Alternatives Considered
+- *Shipping `share` and `move` in `v0.1.0`:* Violates `ORIGINAL_REQUEST.md` (`R2`) and increases blast radius prior to QA review.
+
+### Consequences
+- **Positive:** Zero risk of `v0.1.0` corrupting or deleting user model files; simpler security audit surface for initial release.
+- **Negative:** Storage reclamation (`duplicates`) is advisory-only in `v0.1.0` until `v0.2.0` ships.

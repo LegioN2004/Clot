@@ -899,19 +899,38 @@ priv fn parse_llamacpp_name_tag(fname: str) -> (str, str) {
     }
     // Check suffix "-NNNNN-of-MMMMM" (at least 15 chars: -00001-of-00002)
     if stem.len() > 15 {
-        let of_pos_opt = (try stem.find("-of-")).ok()
+        let of_pos_opt: Option<u64> = .None
+        let search_pos: u64 = 0
+        while search_pos < stem.len() {
+            match (try stem.find_from("-of-", search_pos)).ok() {
+                .Some(idx) => {
+                    of_pos_opt = .Some(idx)
+                    search_pos = idx + 4
+                }
+                .None => break
+            }
+        }
         if of_pos_opt is .Some(of_idx) {
-            if of_idx >= 6 {
-                let dash_before = of_idx - 6
-                if stem.byte(dash_before) == '-' {
-                    let part_a: view str = stem[(dash_before + 1)..of_idx]
-                    let part_b: view str = stem[(of_idx + 4)..stem.len()]
-                    let pa = part_a.to_owned()
-                    let pb = part_b.to_owned()
-                    if is_ascii_digits(pa) && is_ascii_digits(pb) {
-                        let base: view str = stem[0..dash_before]
-                        return (base.to_owned(), "shard ${pa}/${pb}")
-                    }
+            let cur = of_idx
+            let digits_before: u64 = 0
+            while cur > 0 {
+                let c = stem.byte(cur - 1)
+                if c >= '0' && c <= '9' {
+                    cur -= 1
+                    digits_before += 1
+                } else {
+                    break
+                }
+            }
+            if digits_before >= 5 && cur >= 2 && stem.byte(cur - 1) == '-' {
+                let dash_before = cur - 1
+                let part_a: view str = stem[cur..of_idx]
+                let part_b: view str = stem[(of_idx + 4)..stem.len()]
+                let pa = part_a.to_owned()
+                let pb = part_b.to_owned()
+                if pb.len() >= 5 && is_ascii_digits(pa) && is_ascii_digits(pb) {
+                    let base: view str = stem[0..dash_before]
+                    return (base.to_owned(), "shard ${pa}/${pb}")
                 }
             }
         }

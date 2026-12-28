@@ -1,0 +1,346 @@
+namespace modelvault.hash
+
+// Streaming chunked hashing (XXH64 prefilter + BLAKE3 + optional SHA-256)
+// with zero-allocation buffer reuse and TOCTOU / mid-scan change detection.
+
+pub const CHUNK_SIZE: u64 = 1_048_576
+pub const PREFILTER_FULL_THRESHOLD: u64 = 196_608
+pub const PREFILTER_WINDOW_SIZE: u64 = 65_536
+
+/// Verified full-file hash digest and metadata snapshot at completion.
+@derive(Eq, Show, std.Json)
+pub struct HashDigest {
+    pub blake3: str
+    pub sha256: Option<str>
+    pub size_bytes: u64
+    pub modified_ns: i64
+    pub changed_ns: i64
+    pub identity: modelvault.model.FileIdentity
+}
+
+/// Per-file outcome from `hash_candidates_parallel` (never aborts sibling files).
+@derive(Eq, Show)
+pub struct CandidateHashOutcome {
+    pub path: str
+    pub digest: Option<HashDigest>
+    pub changed_mid_scan: bool
+    pub error: Option<modelvault.model.ModelVaultError>
+}
+
+struct IndexedHashOutcome {
+    idx: u64
+    outcome: CandidateHashOutcome
+}
+
+priv fn io_to_mv(err: std.sys.IoError, path: str) -> modelvault.model.ModelVaultError {
+    modelvault.model.ModelVaultError.from_io(err, path)
+}
+
+priv fn read_at_exact(
+    fd: std.os.Fd,
+    offset: u64,
+    len: u64,
+    mut buf: std.bytes.Bytes,
+    path: str,
+) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    buf.clear()
+    let remaining = len
+    let cur_off = offset
+    while remaining > 0 {
+        let got = std.sys.Fs.read_at(fd, cur_off, remaining, mut buf) catch {
+            std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+        }
+        if got == 0 {
+            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        }
+        cur_off += got
+        remaining -= got
+    }
+}
+
+/// Compute a 16-hex XXH64 prefilter digest over `path`.
+/// Reads the full file if <= 192 KiB, or three 64 KiB windows (head, mid, tail)
+/// plus the 64-bit little-endian file length tag.
+/// NEVER used alone to declare files identical; only eliminates non-matches.
+pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let st = std.sys.Fs.stat_fd(fd) catch {
+        std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+    }
+    if !(st.kind is .File) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: path.clone(),
+            message: "prefilter target is not a regular file",
+        }
+    }
+
+    let buf_cap = if st.len < PREFILTER_WINDOW_SIZE {
+        if st.len < 64 { 64 } else { st.len }
+    } else {
+        PREFILTER_WINDOW_SIZE
+    }
+    let buf = std.bytes.Bytes.with_capacity(buf_cap)
+    let h = std.hash.Xxh64.new(0)
+
+    if st.len <= PREFILTER_FULL_THRESHOLD {
+        let total_read: u64 = 0
+        loop {
+            buf.clear()
+            let got = std.sys.Fs.read_some_max(fd, mut buf, PREFILTER_WINDOW_SIZE) catch {
+                std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+            }
+            if got == 0 { break }
+            h.update(buf.view_of())
+            total_read += got
+        }
+        if total_read != st.len {
+            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        }
+    } else {
+        // Head 64 KiB
+        read_at_exact(fd, 0, PREFILTER_WINDOW_SIZE, mut buf, path)?
+        h.update(buf.view_of())
+
+        // Middle 64 KiB centered at len / 2
+        let mid_offset = (st.len / 2) - (PREFILTER_WINDOW_SIZE / 2)
+        read_at_exact(fd, mid_offset, PREFILTER_WINDOW_SIZE, mut buf, path)?
+        h.update(buf.view_of())
+
+        // Tail 64 KiB
+        let tail_offset = st.len - PREFILTER_WINDOW_SIZE
+        read_at_exact(fd, tail_offset, PREFILTER_WINDOW_SIZE, mut buf, path)?
+        h.update(buf.view_of())
+    }
+
+    // Mix exact byte length into prefilter digest
+    buf.clear()
+    buf.push_u64_le(st.len)
+    h.update(buf.view_of())
+
+    modelvault.model.u64_to_hex_16(h.finish())
+}
+
+/// Stream-hash `path` with BLAKE3 (and optionally SHA-256) reusing caller's `buf`
+/// (zero heap allocations inside the read loop). Verifies pre/post `stat_fd` and
+/// `stat_follow_os` to catch mid-scan modification or atomic replacement.
+pub fn compute_full_hashes_with_buf(
+    path: str,
+    want_sha256: bool,
+    mut buf: std.bytes.Bytes,
+) -> HashDigest needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let pre_stat = std.sys.Fs.stat_fd(fd) catch {
+        std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+    }
+    if !(pre_stat.kind is .File) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: path.clone(),
+            message: "hash target is not a regular file",
+        }
+    }
+
+    let pre_follow = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, path: ep } => match kind {
+            .NotFound => fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            _ => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+        }
+    }
+    if pre_follow.file_id() != pre_stat.file_id() {
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+    }
+
+    let b3 = std.hash.Blake3.new()
+    let s256 = std.crypto.Sha256.new()
+    let total_read: u64 = 0
+
+    loop {
+        buf.clear()
+        let got = std.sys.Fs.read_some_max(fd, mut buf, CHUNK_SIZE) catch {
+            std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+        }
+        if got == 0 { break }
+        b3.update(buf.view_of())
+        if want_sha256 {
+            s256.update(buf.view_of())
+        }
+        total_read += got
+    }
+
+    if total_read != pre_stat.len {
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+    }
+
+    let post_stat = std.sys.Fs.stat_fd(fd) catch {
+        std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+    }
+    if post_stat.len != pre_stat.len
+        || post_stat.modified != pre_stat.modified
+        || post_stat.changed != pre_stat.changed
+        || post_stat.file_id() != pre_stat.file_id()
+    {
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+    }
+
+    let post_follow = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, path: ep } => match kind {
+            .NotFound => fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            _ => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
+        }
+    }
+    if post_follow.file_id() != pre_stat.file_id()
+        || post_follow.len != pre_stat.len
+        || post_follow.modified != pre_stat.modified
+        || post_follow.changed != pre_stat.changed
+    {
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+    }
+
+    let b3_bytes = b3.finish()
+    let blake3_hex = modelvault.model.to_hex_lower(b3_bytes)
+    let sha256_hex: Option<str> = if want_sha256 {
+        let s_bytes = s256.finish()
+        .Some(modelvault.model.to_hex_lower(s_bytes))
+    } else {
+        .None
+    }
+
+    HashDigest {
+        blake3: blake3_hex,
+        sha256: sha256_hex,
+        size_bytes: pre_stat.len,
+        modified_ns: pre_stat.modified.ns,
+        changed_ns: pre_stat.changed.ns,
+        identity: modelvault.model.FileIdentity.from_stat(pre_stat),
+    }
+}
+
+/// Convenience wrapper allocating a single 1 MiB reusable buffer to hash `path`.
+pub fn compute_full_hashes(path: str, want_sha256: bool) -> HashDigest needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let buf = std.bytes.Bytes.with_capacity(CHUNK_SIZE)
+    compute_full_hashes_with_buf(path, want_sha256, mut buf)?
+}
+
+priv fn hash_one_outcome(
+    path: str,
+    want_sha256: bool,
+    mut buf: std.bytes.Bytes,
+) -> CandidateHashOutcome needs { std.sys.Fs } {
+    let res = try compute_full_hashes_with_buf(path, want_sha256, mut buf)
+    match res {
+        .Ok(d) => CandidateHashOutcome {
+            path: path.clone(),
+            digest: .Some(d),
+            changed_mid_scan: false,
+            error: .None,
+        }
+        .Err(e) => {
+            let is_mid = e is .FileChangedMidScan { .. }
+            CandidateHashOutcome {
+                path: path.clone(),
+                digest: .None,
+                changed_mid_scan: is_mid,
+                error: .Some(e),
+            }
+        }
+    }
+}
+
+/// Hash a slice of candidate file paths in parallel using bounded `Tasks` workers
+/// with per-worker reusable `CHUNK_SIZE` buffers, preserving input order.
+pub fn hash_candidates_parallel(
+    paths: [str],
+    want_sha256: bool,
+    max_concurrency: u64,
+) -> Vec<CandidateHashOutcome> needs { std.sys.Fs, std.tasks.Tasks } {
+    let total = paths.len()
+    if total == 0 { return [] }
+
+    let width = std.tasks.Tasks.width()
+    let cap_w = if max_concurrency == 0 { width } else { std.num.min(max_concurrency, width) }
+    let workers = std.num.min(total, std.num.max(1u64, cap_w))
+
+    if workers <= 1 {
+        let buf = std.bytes.Bytes.with_capacity(CHUNK_SIZE)
+        let out: Vec<CandidateHashOutcome> = Vec.with_capacity(total)
+        for i in 0..total {
+            out.push(hash_one_outcome(paths[i], want_sha256, mut buf))
+        }
+        return out
+    }
+
+    let slots: Vec<Option<CandidateHashOutcome>> = Vec.with_capacity(total)
+    for _i in 0..total {
+        slots.push(.None)
+    }
+
+    let cursor = std.sync.Shared.new_mutex<u64>(0)
+    let worker_results: Vec<Vec<IndexedHashOutcome>> = scope {
+        let tasks = std.Vec.new_linear<std.tasks.Task<Vec<IndexedHashOutcome>, std.tasks.NoError>>()
+        for _w in 0..workers {
+            let t = fork {
+                let c = cursor.share()
+                defer std.sync.Shared.release_mutex(move c)
+                let buf = std.bytes.Bytes.with_capacity(CHUNK_SIZE)
+                let local_out: Vec<IndexedHashOutcome> = []
+                loop {
+                    let next_idx = c.with_mutex { mut cur =>
+                        let idx = cur
+                        if idx < total {
+                            cur += 1
+                        }
+                        idx
+                    }
+                    if next_idx >= total { break }
+                    let outcome = hash_one_outcome(paths[next_idx], want_sha256, mut buf)
+                    local_out.push(IndexedHashOutcome { idx: next_idx, outcome })
+                }
+                local_out
+            }
+            tasks.push_linear(move t)
+        }
+
+        let collected: Vec<Vec<IndexedHashOutcome>> = Vec.with_capacity(workers)
+        std.Vec.drain_with(move tasks) { move t =>
+            collected.push(t.join_ok())
+        }
+        collected
+    }
+    std.sync.Shared.release_mutex(move cursor)
+
+    for batch in move worker_results {
+        for item in move batch {
+            if item.idx < total {
+                slots[item.idx] = .Some(item.outcome)
+            }
+        }
+    }
+
+    let ordered: Vec<CandidateHashOutcome> = Vec.with_capacity(total)
+    for i in 0..total {
+        let slot = std.mem.take(mut slots[i])
+        match slot {
+            .Some(o) => ordered.push(move o)
+            .None => ordered.push(CandidateHashOutcome {
+                path: paths[i].clone(),
+                digest: .None,
+                changed_mid_scan: false,
+                error: .Some(modelvault.model.ModelVaultError.Io {
+                    kind: "Other",
+                    path: paths[i].clone(),
+                    message: "worker did not return hash outcome",
+                }),
+            })
+        }
+    }
+    ordered
+}

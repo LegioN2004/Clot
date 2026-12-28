@@ -549,6 +549,33 @@ test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and
             }
         }
         assert got_denied
+
+        // QA-029: non-mutate FaultOp.Read with after_calls=1 succeeds on first read (counting 1 op)
+        // and fails Io on the second read (apply_mutate_if_any must not match non-mutate rules).
+        let read_after_one = modelvault.fs.FaultRule {
+            match_prefix: "/qa/a.gguf",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.Io,
+            after_calls: 1,
+            remaining: 1,
+        }
+        let fst4 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move read_after_one] })
+        let fst4_ref = fst4.share()
+        defer std.sync.Shared.release_mutex(move fst4_ref)
+        let (first_ok, second_err, call_delta, op_delta) = provide { modelvault.fs.FaultFs(move fst4) } {
+            let fd = std.sys.Fs.open("/qa/a.gguf", std.sys.OpenHow.ReadNonBlock)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let (c0, o0) = fst4_ref.with_mutex { s => (s.call_count, s.intercepted_ops) }
+            let buf = std.bytes.Bytes.with_capacity(16)
+            let r1 = try std.sys.Fs.read_some_max(fd, mut buf, 4)
+            let (c1, o1) = fst4_ref.with_mutex { s => (s.call_count, s.intercepted_ops) }
+            let r2 = try std.sys.Fs.read_some_max(fd, mut buf, 4)
+            (r1 is .Ok(4) && buf.len() == 4, r2.is_err(), c1 - c0, o1 - o0)
+        }
+        assert first_ok
+        assert second_err
+        assert call_delta == 1
+        assert op_delta == 1
     }
 
     // 2. QA-004: parse_df_pk_line handles spaces/numeric FS names, tabs, and u64 overflow

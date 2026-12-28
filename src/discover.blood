@@ -1,0 +1,1070 @@
+namespace modelvault.discover
+
+// Engine discovery adapters for Ollama, LM Studio, Hugging Face cache, llama.cpp,
+// and custom directories, with overlap consolidation and non-fatal diagnostics.
+
+/// Root path and associated engine kind resolved from config/env/defaults.
+@derive(Eq, Show)
+pub struct ResolvedRoot {
+    pub path: str
+    pub engine: modelvault.model.EngineKind
+}
+
+/// Configuration for model discovery across local AI runtimes and custom paths.
+@derive(Eq, Show)
+pub struct DiscoveryOptions {
+    pub config: modelvault.model.VaultConfig = modelvault.model.VaultConfig {}
+    pub extra_paths: Vec<str> = []
+    pub use_env_defaults: bool = true
+    pub parse_gguf: bool = false
+    pub walk_options: modelvault.fs.WalkOptions = modelvault.fs.WalkOptions {}
+}
+
+/// Consolidated discovery output across all configured and default roots.
+@derive(Eq, Show)
+pub struct DiscoveryResult {
+    pub roots: Vec<modelvault.model.RootRecord>
+    pub entries: Vec<modelvault.model.ModelEntry>
+    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+}
+
+priv fn file_name_of(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) catch {
+        std.NotFound { .. } => path.clone()
+    }
+}
+
+priv fn strip_extension(name: str) -> str {
+    let last_dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            last_dot = .Some(i)
+        }
+    }
+    if last_dot is .Some(idx) {
+        if idx > 0 {
+            let head: view str = name[0..idx]
+            return head.to_owned()
+        }
+    }
+    name.clone()
+}
+
+priv fn to_lower_ascii(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            let lower: u8 = c + 32
+            b.push_byte(lower)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.into_str_lossy()
+}
+
+priv fn split_non_empty(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            if i > start {
+                let seg: view str = s[start..i]
+                out.push(seg.to_owned())
+            }
+            start = i + 1
+        }
+    }
+    if s.len() > start {
+        let tail: view str = s[start..s.len()]
+        out.push(tail.to_owned())
+    }
+    out
+}
+
+priv fn rel_path_under(base: str, full: str) -> str {
+    let nb = std.path.normalize(base)
+    let nf = std.path.normalize(full)
+    if nf == nb {
+        return file_name_of(nf)
+    }
+    let prefix = if nb.ends_with("/") { nb.clone() } else { "${nb}/" }
+    if nf.starts_with(prefix) {
+        let tail: view str = nf[prefix.len()..nf.len()]
+        return tail.to_owned()
+    }
+    std.path.relative(nb, nf)
+}
+
+priv fn matches_ignore(path: str, patterns: [str]) -> bool {
+    if patterns.is_empty() { return false }
+    let fname = file_name_of(path)
+    for i in 0..patterns.len() {
+        let pat = patterns[i]
+        if pat.is_empty() { continue }
+        if pat.starts_with("*") && pat.ends_with("*") && pat.len() >= 2 {
+            let mid: view str = pat[1..(pat.len() - 1)]
+            let mid_owned = mid.to_owned()
+            if path.contains(mid_owned) { return true }
+        } else if pat.starts_with("*") {
+            let suf: view str = pat[1..pat.len()]
+            let suf_owned = suf.to_owned()
+            if path.ends_with(suf_owned) || fname.ends_with(suf_owned) { return true }
+        } else if pat.ends_with("*") {
+            let pre: view str = pat[0..(pat.len() - 1)]
+            let pre_owned = pre.to_owned()
+            if path.starts_with(pre_owned) || fname.starts_with(pre_owned) { return true }
+        } else {
+            if path.contains(pat) { return true }
+        }
+    }
+    false
+}
+
+priv fn diag_warn(move code: str, move path: str, move message: str) -> modelvault.model.ScanDiagnostic {
+    modelvault.model.ScanDiagnostic {
+        severity: modelvault.model.DiagnosticSeverity.Warning,
+        code,
+        path,
+        message,
+    }
+}
+
+priv fn diag_info(move code: str, move path: str, move message: str) -> modelvault.model.ScanDiagnostic {
+    modelvault.model.ScanDiagnostic {
+        severity: modelvault.model.DiagnosticSeverity.Info,
+        code,
+        path,
+        message,
+    }
+}
+
+priv fn io_err_to_diag(err: std.sys.IoError, fallback_path: str) -> modelvault.model.ScanDiagnostic {
+    let p = if err.path.is_empty() { fallback_path.clone() } else { err.path.clone() }
+    match err.kind {
+        .Denied | .NotPermitted => diag_warn("permission_denied", move p, "permission denied: ${err.kind.message()}")
+        .NotFound | .NotDir => diag_warn("broken_symlink", move p, "missing target: ${err.kind.message()}")
+        .Other { code } if code == std.os.ELOOP => diag_warn("symlink_loop", move p, "symbolic link loop detected")
+        _ => diag_warn("io_error", move p, "I/O error: ${err.kind.message()}")
+    }
+}
+
+priv fn probe_gguf_magic(path: str) -> bool needs { std.sys.Fs } {
+    let fd_res = try std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)
+    let fd = match fd_res {
+        .Ok(f) => f
+        .Err(std.sys.IoError { .. }) => { return false }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let st_res = try std.sys.Fs.stat_fd(fd)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(std.sys.IoError { .. }) => { return false }
+    }
+    if !(st.kind is .File) || st.len < 4 {
+        return false
+    }
+    let buf = std.bytes.Bytes.with_capacity(4)
+    let got = (try std.sys.Fs.read_at(fd, 0, 4, mut buf)).ok() ?? 0
+    if got < 4 || buf.len() < 4 {
+        return false
+    }
+    buf.byte(0) == 'G' && buf.byte(1) == 'G' && buf.byte(2) == 'U' && buf.byte(3) == 'F'
+}
+
+priv fn read_small_file_bytes(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let st = std.sys.Fs.stat_fd(fd) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+    }
+    if !(st.kind is .File) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: path.clone(),
+            message: "manifest target is not a regular file",
+        }
+    }
+    if st.len > max_bytes {
+        fail modelvault.model.ModelVaultError.Json {
+            path: path.clone(),
+            message: "manifest exceeds maximum size ($max_bytes bytes)",
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(if st.len < 256 { 256 } else { st.len })
+    loop {
+        let rem = max_bytes + 1 - out.len()
+        let chunk = std.num.min(65_536u64, rem)
+        if chunk == 0 { break }
+        let got = std.sys.Fs.read_some_max(fd, mut out, chunk) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+        if got == 0 { break }
+    }
+    if out.len() > max_bytes {
+        fail modelvault.model.ModelVaultError.Json {
+            path: path.clone(),
+            message: "manifest exceeds maximum size ($max_bytes bytes)",
+        }
+    }
+    out
+}
+
+priv fn maybe_enrich_gguf(
+    mut entry: modelvault.model.ModelEntry,
+    parse_gguf: bool,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) needs { std.sys.Fs } {
+    if !parse_gguf { return }
+    if !(entry.format is .Gguf) { return }
+    let res = try modelvault.gguf.inspect_gguf_file(entry.path, false)
+    match res {
+        .Ok(parsed) => {
+            let assump = modelvault.gguf.default_assumptions(parsed.summary)
+            let est = modelvault.gguf.estimate_memory_with_file_size(parsed.summary, entry.size_bytes, assump)
+            entry.gguf = .Some(parsed.summary)
+            entry.memory_estimate = .Some(est)
+        }
+        .Err(e) => {
+            diags.push(diag_warn("malformed_gguf", entry.path.clone(), e.message()))
+        }
+    }
+}
+
+priv fn push_extra_engine(mut existing: modelvault.model.ModelEntry, eng: modelvault.model.EngineKind) {
+    if existing.engine == eng { return }
+    for i in 0..existing.extra_engines.len() {
+        if existing.extra_engines[i] == eng { return }
+    }
+    existing.extra_engines.push(eng)
+}
+
+priv fn merge_entry(mut existing: modelvault.model.ModelEntry, incoming: modelvault.model.ModelEntry) {
+    push_extra_engine(mut existing, incoming.engine)
+    for i in 0..incoming.extra_engines.len() {
+        push_extra_engine(mut existing, incoming.extra_engines[i])
+    }
+    if existing.model_name.is_empty() && !incoming.model_name.is_empty() {
+        existing.model_name = incoming.model_name.clone()
+    }
+    if existing.tag_or_revision.is_empty() && !incoming.tag_or_revision.is_empty() {
+        existing.tag_or_revision = incoming.tag_or_revision.clone()
+    }
+    if existing.expected_sha256.is_none() && incoming.expected_sha256.is_some() {
+        existing.expected_sha256 = incoming.expected_sha256.clone()
+    }
+    if existing.format is .Unknown && !(incoming.format is .Unknown) {
+        existing.format = incoming.format
+    }
+    if existing.gguf.is_none() && incoming.gguf.is_some() {
+        existing.gguf = incoming.gguf.clone()
+        existing.memory_estimate = incoming.memory_estimate
+    }
+}
+
+struct EntryRegistry {
+    entries: Vec<modelvault.model.ModelEntry>
+    by_path: Map<str, u64>
+    by_canon: Map<str, u64>
+    by_symlink_inode: Map<modelvault.model.FileIdKey, u64>
+}
+
+priv fn registry_new() -> EntryRegistry {
+    EntryRegistry {
+        entries: [],
+        by_path: Map.new(),
+        by_canon: Map.new(),
+        by_symlink_inode: Map.new(),
+    }
+}
+
+priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.model.ModelEntry) {
+    let norm_path = std.path.normalize(entry.path)
+    if reg.by_path.get_view(norm_path) is .Some(idx_v) {
+        let idx = idx_v
+        merge_entry(mut reg.entries[idx], entry)
+        return
+    }
+
+    let canon_raw = entry.resolved_path.clone() ?? entry.path.clone()
+    let norm_canon = std.path.normalize(canon_raw)
+
+    // Consolidate cross-adapter overlaps via symlinks (same canonical path or same symlink target inode)
+    // while keeping distinct regular hard-linked paths separate for HardLinkedGroup detection.
+    if entry.is_symlink {
+        if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
+            let cidx: u64 = cidx_v.to_owned()
+            if reg.entries[cidx].engine != entry.engine {
+                merge_entry(mut reg.entries[cidx], entry)
+                reg.by_path.insert(norm_path, cidx)
+                return
+            }
+        }
+        if entry.identity.key() is .Some(fk) {
+            if reg.by_symlink_inode.get_view(fk) is .Some(sidx_v) {
+                let sidx: u64 = sidx_v.to_owned()
+                if reg.entries[sidx].engine != entry.engine {
+                    merge_entry(mut reg.entries[sidx], entry)
+                    reg.by_path.insert(norm_path, sidx)
+                    return
+                }
+            }
+        }
+    } else {
+        if reg.by_canon.get_view(norm_path) is .Some(cidx_v) {
+            let cidx: u64 = cidx_v.to_owned()
+            if reg.entries[cidx].is_symlink && reg.entries[cidx].engine != entry.engine {
+                merge_entry(mut reg.entries[cidx], entry)
+                reg.by_path.insert(norm_path, cidx)
+                return
+            }
+        }
+        if entry.identity.key() is .Some(fk) {
+            if reg.by_symlink_inode.get_view(fk) is .Some(sidx_v) {
+                let sidx: u64 = sidx_v.to_owned()
+                if reg.entries[sidx].is_symlink && reg.entries[sidx].engine != entry.engine {
+                    merge_entry(mut reg.entries[sidx], entry)
+                    reg.by_path.insert(norm_path, sidx)
+                    return
+                }
+            }
+        }
+    }
+
+    let new_idx = reg.entries.len()
+    let is_sym = entry.is_symlink
+    let fk_opt = entry.identity.key()
+    reg.entries.push(move entry)
+    reg.by_path.insert(move norm_path, new_idx)
+    if is_sym {
+        reg.by_canon.insert(move norm_canon, new_idx)
+        if fk_opt is .Some(fk) {
+            reg.by_symlink_inode.insert(fk, new_idx)
+        }
+    } else if !reg.by_canon.contains(norm_canon) {
+        reg.by_canon.insert(move norm_canon, new_idx)
+    }
+}
+
+priv fn append_diags(mut dst: Vec<modelvault.model.ScanDiagnostic>, move src: Vec<modelvault.model.ScanDiagnostic>) {
+    for d in move src {
+        dst.push(move d)
+    }
+}
+
+priv fn resolve_env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}
+
+priv fn push_unique_root(mut roots: Vec<ResolvedRoot>, path: str, engine: modelvault.model.EngineKind) {
+    let norm = std.path.normalize(path)
+    for i in 0..roots.len() {
+        if std.path.normalize(roots[i].path) == norm && roots[i].engine == engine {
+            return
+        }
+    }
+    roots.push(ResolvedRoot { path: norm, engine })
+}
+
+/// Resolve all configured, environment-derived, and default engine discovery roots
+/// plus `custom_dirs` and `extra_paths`.
+pub fn resolve_roots(options: DiscoveryOptions) -> Vec<ResolvedRoot> needs { std.sys.Env, std.sys.Fs } {
+    let roots: Vec<ResolvedRoot> = []
+    let home: Option<str> = if options.use_env_defaults { resolve_env_var("HOME") } else { .None }
+
+    // 1. Ollama
+    if options.config.ollama_dir is .Some(od) {
+        if !od.is_empty() { push_unique_root(mut roots, od, modelvault.model.EngineKind.Ollama) }
+    } else if options.use_env_defaults {
+        if resolve_env_var("OLLAMA_MODELS") is .Some(env_od) {
+            push_unique_root(mut roots, env_od, modelvault.model.EngineKind.Ollama)
+        } else if home is .Some(h) {
+            push_unique_root(mut roots, std.path.join(h, ".ollama/models"), modelvault.model.EngineKind.Ollama)
+        }
+    }
+
+    // 2. LM Studio
+    if options.config.lmstudio_dir is .Some(ld) {
+        if !ld.is_empty() { push_unique_root(mut roots, ld, modelvault.model.EngineKind.LmStudio) }
+    } else if options.use_env_defaults {
+        if resolve_env_var("LMSTUDIO_MODELS_DIR") is .Some(env_ld) {
+            push_unique_root(mut roots, env_ld, modelvault.model.EngineKind.LmStudio)
+        } else if home is .Some(h) {
+            let primary = std.path.join(h, ".lmstudio/models")
+            let fallback = std.path.join(h, ".cache/lm-studio/models")
+            let has_primary = (try std.sys.Fs.exists(primary)).ok() ?? false
+            let has_fallback = (try std.sys.Fs.exists(fallback)).ok() ?? false
+            if has_primary || !has_fallback {
+                push_unique_root(mut roots, primary, modelvault.model.EngineKind.LmStudio)
+            } else {
+                push_unique_root(mut roots, fallback, modelvault.model.EngineKind.LmStudio)
+            }
+        }
+    }
+
+    // 3. Hugging Face cache
+    if options.config.hf_cache_dir is .Some(hd) {
+        if !hd.is_empty() { push_unique_root(mut roots, hd, modelvault.model.EngineKind.HuggingFace) }
+    } else if options.use_env_defaults {
+        if resolve_env_var("HUGGINGFACE_HUB_CACHE") is .Some(env_hc) {
+            push_unique_root(mut roots, env_hc, modelvault.model.EngineKind.HuggingFace)
+        } else if resolve_env_var("HF_HOME") is .Some(env_hf) {
+            push_unique_root(mut roots, std.path.join(env_hf, "hub"), modelvault.model.EngineKind.HuggingFace)
+        } else if home is .Some(h) {
+            push_unique_root(mut roots, std.path.join(h, ".cache/huggingface/hub"), modelvault.model.EngineKind.HuggingFace)
+        }
+    }
+
+    // 4. llama.cpp
+    if options.config.llamacpp_dir is .Some(cd) {
+        if !cd.is_empty() { push_unique_root(mut roots, cd, modelvault.model.EngineKind.LlamaCpp) }
+    } else if options.use_env_defaults {
+        if resolve_env_var("LLAMA_CACHE") is .Some(env_lc) {
+            push_unique_root(mut roots, env_lc, modelvault.model.EngineKind.LlamaCpp)
+        } else if home is .Some(h) {
+            push_unique_root(mut roots, std.path.join(h, ".cache/llama.cpp"), modelvault.model.EngineKind.LlamaCpp)
+        }
+    }
+
+    // 5. Custom dirs + explicit extra_paths
+    for i in 0..options.config.custom_dirs.len() {
+        let d = options.config.custom_dirs[i]
+        if !d.is_empty() {
+            push_unique_root(mut roots, d, modelvault.model.EngineKind.Custom)
+        }
+    }
+    for i in 0..options.extra_paths.len() {
+        let d = options.extra_paths[i]
+        if !d.is_empty() {
+            push_unique_root(mut roots, d, modelvault.model.EngineKind.Custom)
+        }
+    }
+
+    roots
+}
+
+priv fn check_root_exists(root: str) -> (bool, Option<modelvault.model.ScanDiagnostic>) needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))
+    match st_res {
+        .Ok(_) => (true, .None)
+        .Err(e) => {
+            if e.kind is .NotFound {
+                (false, .None)
+            } else {
+                (true, .Some(io_err_to_diag(e, root)))
+            }
+        }
+    }
+}
+
+priv fn extract_ollama_model_digest(manifest_bytes: [u8]) -> Option<str> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(manifest_bytes)
+    let layers_opt = cur.opt_field("layers")?
+    let .Some(layers) = layers_opt else { return .None }
+    while layers.next_elem()? is .Some(elem) {
+        let mt = elem.opt_str("mediaType")?
+        if mt is .Some(mt_str) {
+            if mt_str == "application/vnd.ollama.image.model" {
+                let dg = elem.opt_str("digest")?
+                if dg is .Some(dg_str) {
+                    return .Some(dg_str)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_ollama_manifest_name_tag(manifests_dir: str, manifest_path: str) -> (str, str) {
+    let rel = rel_path_under(manifests_dir, manifest_path)
+    let segs = split_non_empty(rel, '/')
+    if segs.len() >= 3 {
+        let tag = segs[segs.len() - 1].clone()
+        let ns = segs[segs.len() - 3]
+        let model = segs[segs.len() - 2]
+        ("${ns}/${model}", tag)
+    } else if segs.len() == 2 {
+        (segs[0].clone(), segs[1].clone())
+    } else {
+        (file_name_of(manifest_path), "latest")
+    }
+}
+
+priv fn discover_ollama_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists: false, files_found: 0 }
+    }
+
+    let manifests_dir = std.path.join(root, "manifests")
+    let walk = modelvault.fs.walk_tree(manifests_dir, options.walk_options)
+    append_diags(mut diags, move walk.diagnostics)
+
+    let found_count: u64 = 0
+    let referenced_blobs: Set<str> = Set.new()
+
+    for i in 0..walk.entries.len() {
+        let we_v = walk.entries.get_view(i)
+        let .Some(we) = we_v else { continue }
+        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+            continue
+        }
+
+        let (model_name, tag) = parse_ollama_manifest_name_tag(manifests_dir, we.path)
+
+        let bytes_res = try read_small_file_bytes(we.path, 1_048_576)
+        let mbytes = match bytes_res {
+            .Ok(b) => b
+            .Err(e) => {
+                diags.push(diag_warn("malformed_ollama_manifest", we.path.clone(), e.message()))
+                continue
+            }
+        }
+
+        let digest_res = try extract_ollama_model_digest(mbytes.view_of())
+        let digest_opt = match digest_res {
+            .Ok(d) => d
+            .Err(jb) => {
+                diags.push(diag_warn("malformed_ollama_manifest", we.path.clone(), jb.format()))
+                continue
+            }
+        }
+
+        let .Some(digest_raw) = digest_opt else {
+            diags.push(diag_warn(
+                "malformed_ollama_manifest",
+                we.path.clone(),
+                "Ollama manifest missing 'application/vnd.ollama.image.model' layer digest",
+            ))
+            continue
+        }
+
+        if !digest_raw.starts_with("sha256:") {
+            diags.push(diag_warn(
+                "malformed_ollama_manifest",
+                we.path.clone(),
+                "unsupported Ollama layer digest '$digest_raw'",
+            ))
+            continue
+        }
+        let hex_slice: view str = digest_raw[7..digest_raw.len()]
+        let hex_owned = to_lower_ascii(hex_slice.to_owned())
+        if !modelvault.model.is_hex_64(hex_owned) {
+            diags.push(diag_warn(
+                "malformed_ollama_manifest",
+                we.path.clone(),
+                "invalid SHA-256 hex digest in Ollama manifest: '$digest_raw'",
+            ))
+            continue
+        }
+
+        let blob_path = std.path.join(root, "blobs/sha256-${hex_owned}")
+        referenced_blobs.insert(std.path.normalize(blob_path))
+
+        let bst_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(blob_path))
+        let bst = match bst_res {
+            .Ok(s) => s
+            .Err(e) => {
+                if e.kind is .NotFound {
+                    diags.push(diag_warn(
+                        "missing_ollama_blob",
+                        blob_path,
+                        "Ollama manifest '${we.path}' references missing blob 'sha256-${hex_owned}'",
+                    ))
+                } else {
+                    diags.push(io_err_to_diag(e, blob_path))
+                }
+                continue
+            }
+        }
+        if !(bst.kind is .File) {
+            diags.push(diag_warn("missing_ollama_blob", blob_path, "Ollama blob path is not a regular file"))
+            continue
+        }
+
+        let is_sym = match try std.sys.Fs.stat(blob_path) {
+            .Ok(lst) => lst.kind is .Symlink
+            .Err(std.sys.IoError { .. }) => false
+        }
+        let resolved: Option<str> = if is_sym {
+            (try std.sys.Fs.resolve(blob_path)).ok()
+        } else {
+            .None
+        }
+
+        let fmt = if probe_gguf_magic(blob_path) {
+            modelvault.model.ModelFormat.Gguf
+        } else {
+            modelvault.model.ModelFormat.from_path(blob_path)
+        }
+
+        let entry = modelvault.model.ModelEntry {
+            id: blob_path.clone(),
+            path: blob_path,
+            resolved_path: resolved,
+            is_symlink: is_sym,
+            size_bytes: bst.len,
+            modified_ns: bst.modified.ns,
+            changed_ns: bst.changed.ns,
+            identity: modelvault.model.FileIdentity.from_stat(bst),
+            engine: modelvault.model.EngineKind.Ollama,
+            format: fmt,
+            model_name,
+            tag_or_revision: tag,
+            expected_sha256: .Some(hex_owned),
+        }
+        maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
+        add_consolidated_entry(mut reg, move entry)
+        found_count += 1
+    }
+
+    // Surface unreferenced blobs under <root>/blobs/ as non-fatal Info diagnostics
+    let blobs_dir = std.path.join(root, "blobs")
+    let blobs_exists = (try std.sys.Fs.exists(blobs_dir)).ok() ?? false
+    if blobs_exists {
+        let bwalk = modelvault.fs.walk_tree(blobs_dir, options.walk_options)
+        append_diags(mut diags, move bwalk.diagnostics)
+        for i in 0..bwalk.entries.len() {
+            let bwe_v = bwalk.entries.get_view(i)
+            let .Some(bwe) = bwe_v else { continue }
+            let norm_b = std.path.normalize(bwe.path)
+            if !referenced_blobs.contains(norm_b) {
+                let bname = file_name_of(bwe.path)
+                if bname.starts_with("sha256-") {
+                    diags.push(diag_info(
+                        "unreferenced_ollama_blob",
+                        bwe.path.clone(),
+                        "Ollama blob is not referenced by any discovered manifest",
+                    ))
+                }
+            }
+        }
+    }
+
+    modelvault.model.RootRecord {
+        path: root.clone(),
+        engine: modelvault.model.EngineKind.Ollama,
+        exists: true,
+        files_found: found_count,
+    }
+}
+
+priv fn is_lmstudio_weight(fmt: modelvault.model.ModelFormat) -> bool {
+    fmt is .Gguf | .Safetensors | .PyTorchBin | .Mlx
+}
+
+priv fn discover_lmstudio_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.LmStudio, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.LmStudio, exists: false, files_found: 0 }
+    }
+
+    let walk = modelvault.fs.walk_tree(root, options.walk_options)
+    append_diags(mut diags, move walk.diagnostics)
+
+    let found_count: u64 = 0
+    for i in 0..walk.entries.len() {
+        let we_v = walk.entries.get_view(i)
+        let .Some(we) = we_v else { continue }
+        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+            continue
+        }
+        let fmt = modelvault.model.ModelFormat.from_path(we.path)
+        if !is_lmstudio_weight(fmt) {
+            continue
+        }
+
+        let rel = rel_path_under(root, we.path)
+        let segs = split_non_empty(rel, '/')
+        let model_name = if segs.len() >= 3 {
+            "${segs[0]}/${segs[1]}"
+        } else if segs.len() == 2 {
+            segs[0].clone()
+        } else {
+            strip_extension(file_name_of(we.path))
+        }
+
+        let entry = modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine: modelvault.model.EngineKind.LmStudio,
+            format: fmt,
+            model_name,
+        }
+        maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
+        add_consolidated_entry(mut reg, move entry)
+        found_count += 1
+    }
+
+    modelvault.model.RootRecord {
+        path: root.clone(),
+        engine: modelvault.model.EngineKind.LmStudio,
+        exists: true,
+        files_found: found_count,
+    }
+}
+
+priv fn parse_hf_repo_name(dir_name: str) -> str {
+    if !dir_name.starts_with("models--") {
+        return dir_name.clone()
+    }
+    let rest: view str = dir_name[8..dir_name.len()]
+    let rest_owned = rest.to_owned()
+    if (try rest_owned.find("--")).ok() is .Some(sep_idx) {
+        let org: view str = rest_owned[0..sep_idx]
+        let repo: view str = rest_owned[(sep_idx + 2)..rest_owned.len()]
+        return "${org}/${repo}"
+    }
+    rest_owned
+}
+
+priv fn extract_hf_blob_sha256(path: str, resolved_path: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let target = match resolved_path {
+        .Some(rp) => rp.clone()
+        .None => {
+            match try std.sys.Fs.read_link(path) {
+                .Ok(rl) => rl
+                .Err(std.sys.IoError { .. }) => { return .None }
+            }
+        }
+    }
+    let bname = file_name_of(target)
+    if (target.contains("/blobs/") || target.contains("\\blobs\\")) && modelvault.model.is_hex_64(bname) {
+        return .Some(to_lower_ascii(bname))
+    }
+    .None
+}
+
+priv fn discover_hf_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.HuggingFace, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.HuggingFace, exists: false, files_found: 0 }
+    }
+
+    let root_listing_res = try std.sys.Fs.list_lossless(root)
+    let root_listing = match root_listing_res {
+        .Ok(l) => l
+        .Err(e) => {
+            diags.push(io_err_to_diag(e, root))
+            return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.HuggingFace, exists: true, files_found: 0 }
+        }
+    }
+    for inv_i in 0..root_listing.invalid.len() {
+        let nb = match root_listing.invalid.get_view(inv_i) {
+            .Some(b) => b.len()
+            .None => 0
+        }
+        diags.push(diag_warn("non_utf8_filename", root.clone(), "skipped non-UTF-8 HF cache entry ($nb bytes)"))
+    }
+
+    let found_count: u64 = 0
+    for i in 0..root_listing.entries.len() {
+        let de_v = root_listing.entries.get_view(i)
+        let .Some(de) = de_v else { continue }
+        if !de.name.starts_with("models--") { continue }
+        if !(de.kind is .Dir || de.kind is .Symlink) { continue }
+
+        let model_name = parse_hf_repo_name(de.name)
+        let repo_dir = std.path.join(root, de.name)
+        let snapshots_dir = std.path.join(repo_dir, "snapshots")
+
+        let snap_list_res = try std.sys.Fs.list_lossless(snapshots_dir)
+        let snap_list = match snap_list_res {
+            .Ok(l) => l
+            .Err(e) => {
+                if !(e.kind is .NotFound) {
+                    diags.push(io_err_to_diag(e, snapshots_dir))
+                }
+                continue
+            }
+        }
+        for sinv_i in 0..snap_list.invalid.len() {
+            let nb = match snap_list.invalid.get_view(sinv_i) {
+                .Some(b) => b.len()
+                .None => 0
+            }
+            diags.push(diag_warn("non_utf8_filename", snapshots_dir.clone(), "skipped non-UTF-8 HF snapshot entry ($nb bytes)"))
+        }
+
+        for r_idx in 0..snap_list.entries.len() {
+            let re_v = snap_list.entries.get_view(r_idx)
+            let .Some(re) = re_v else { continue }
+            if !(re.kind is .Dir || re.kind is .Symlink) { continue }
+            let rev = re.name.clone()
+            let rev_dir = std.path.join(snapshots_dir, rev)
+
+            let walk = modelvault.fs.walk_tree(rev_dir, options.walk_options)
+            append_diags(mut diags, move walk.diagnostics)
+
+            for w_idx in 0..walk.entries.len() {
+                let we_v = walk.entries.get_view(w_idx)
+                let .Some(we) = we_v else { continue }
+                if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+                    continue
+                }
+                let fmt = modelvault.model.ModelFormat.from_path(we.path)
+                if fmt is .Unknown {
+                    continue
+                }
+
+                let exp_sha: Option<str> = if we.is_symlink {
+                    extract_hf_blob_sha256(we.path, we.resolved_path.clone())
+                } else {
+                    .None
+                }
+
+                let entry = modelvault.model.ModelEntry {
+                    id: we.path.clone(),
+                    path: we.path.clone(),
+                    resolved_path: we.resolved_path.clone(),
+                    is_symlink: we.is_symlink,
+                    size_bytes: we.size_bytes,
+                    modified_ns: we.modified_ns,
+                    changed_ns: we.changed_ns,
+                    identity: we.identity,
+                    engine: modelvault.model.EngineKind.HuggingFace,
+                    format: fmt,
+                    model_name: model_name.clone(),
+                    tag_or_revision: rev.clone(),
+                    expected_sha256: exp_sha,
+                }
+                maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
+                add_consolidated_entry(mut reg, move entry)
+                found_count += 1
+            }
+        }
+    }
+
+    modelvault.model.RootRecord {
+        path: root.clone(),
+        engine: modelvault.model.EngineKind.HuggingFace,
+        exists: true,
+        files_found: found_count,
+    }
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Recognize llama.cpp split shards (`<base>-00001-of-00003`) and `mmproj-*`.
+priv fn parse_llamacpp_name_tag(fname: str) -> (str, str) {
+    let stem = strip_extension(fname)
+    if stem.starts_with("mmproj-") && stem.len() > 7 {
+        let tail: view str = stem[7..stem.len()]
+        return (tail.to_owned(), "mmproj")
+    }
+    // Check suffix "-NNNNN-of-MMMMM" (at least 15 chars: -00001-of-00002)
+    if stem.len() > 15 {
+        let of_pos_opt = (try stem.find("-of-")).ok()
+        if of_pos_opt is .Some(of_idx) {
+            if of_idx >= 6 {
+                let dash_before = of_idx - 6
+                if stem.byte(dash_before) == '-' {
+                    let part_a: view str = stem[(dash_before + 1)..of_idx]
+                    let part_b: view str = stem[(of_idx + 4)..stem.len()]
+                    let pa = part_a.to_owned()
+                    let pb = part_b.to_owned()
+                    if is_ascii_digits(pa) && is_ascii_digits(pb) {
+                        let base: view str = stem[0..dash_before]
+                        return (base.to_owned(), "shard ${pa}/${pb}")
+                    }
+                }
+            }
+        }
+    }
+    (stem, "")
+}
+
+priv fn discover_llamacpp_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.LlamaCpp, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.LlamaCpp, exists: false, files_found: 0 }
+    }
+
+    let walk = modelvault.fs.walk_tree(root, options.walk_options)
+    append_diags(mut diags, move walk.diagnostics)
+
+    let found_count: u64 = 0
+    for i in 0..walk.entries.len() {
+        let we_v = walk.entries.get_view(i)
+        let .Some(we) = we_v else { continue }
+        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+            continue
+        }
+        let fmt = modelvault.model.ModelFormat.from_path(we.path)
+        if !(fmt is .Gguf) {
+            continue
+        }
+
+        let fname = file_name_of(we.path)
+        let (model_name, tag) = parse_llamacpp_name_tag(fname)
+
+        let entry = modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine: modelvault.model.EngineKind.LlamaCpp,
+            format: fmt,
+            model_name,
+            tag_or_revision: tag,
+        }
+        maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
+        add_consolidated_entry(mut reg, move entry)
+        found_count += 1
+    }
+
+    modelvault.model.RootRecord {
+        path: root.clone(),
+        engine: modelvault.model.EngineKind.LlamaCpp,
+        exists: true,
+        files_found: found_count,
+    }
+}
+
+priv fn discover_custom_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Custom, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Custom, exists: false, files_found: 0 }
+    }
+
+    let walk = modelvault.fs.walk_tree(root, options.walk_options)
+    append_diags(mut diags, move walk.diagnostics)
+
+    let found_count: u64 = 0
+    for i in 0..walk.entries.len() {
+        let we_v = walk.entries.get_view(i)
+        let .Some(we) = we_v else { continue }
+        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+            continue
+        }
+        let fmt = modelvault.model.ModelFormat.from_path(we.path)
+        if fmt is .Unknown {
+            // If user explicitly passed a single file path that has GGUF magic, include it
+            if std.path.normalize(we.path) == std.path.normalize(root) && probe_gguf_magic(we.path) {
+                fmt = modelvault.model.ModelFormat.Gguf
+            } else {
+                continue
+            }
+        }
+
+        let model_name = strip_extension(file_name_of(we.path))
+        let entry = modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine: modelvault.model.EngineKind.Custom,
+            format: fmt,
+            model_name,
+        }
+        maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
+        add_consolidated_entry(mut reg, move entry)
+        found_count += 1
+    }
+
+    modelvault.model.RootRecord {
+        path: root.clone(),
+        engine: modelvault.model.EngineKind.Custom,
+        exists: true,
+        files_found: found_count,
+    }
+}
+
+/// Discover models across all configured/default engine adapters and custom directories,
+/// consolidating cross-adapter overlaps into `extra_engines` without double-counting.
+pub fn discover_models(options: DiscoveryOptions) -> DiscoveryResult needs { std.sys.Fs, std.sys.Env } {
+    let resolved = resolve_roots(options)
+    let roots: Vec<modelvault.model.RootRecord> = []
+    let reg = registry_new()
+    let diags: Vec<modelvault.model.ScanDiagnostic> = []
+
+    for i in 0..resolved.len() {
+        let rr_v = resolved.get_view(i)
+        let .Some(rr) = rr_v else { continue }
+        let rec = match rr.engine {
+            .Ollama => discover_ollama_root(rr.path.clone(), options, mut reg, mut diags)
+            .LmStudio => discover_lmstudio_root(rr.path.clone(), options, mut reg, mut diags)
+            .HuggingFace => discover_hf_root(rr.path.clone(), options, mut reg, mut diags)
+            .LlamaCpp => discover_llamacpp_root(rr.path.clone(), options, mut reg, mut diags)
+            .Custom => discover_custom_root(rr.path.clone(), options, mut reg, mut diags)
+        }
+        roots.push(move rec)
+    }
+
+    DiscoveryResult {
+        roots,
+        entries: reg.entries,
+        diagnostics: diags,
+    }
+}

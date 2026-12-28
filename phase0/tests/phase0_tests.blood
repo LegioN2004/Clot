@@ -1,0 +1,402 @@
+namespace phase0.tests
+
+test "T1 creation on SystemFs and MemFs" {
+    // Host TempDir
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t1_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r_sys = phase0.fs_ops.probe_creation(tmp.path())?
+        assert r_sys.make_dir_all_idempotent
+        assert r_sys.create_dir_existing_fails_exists
+        assert r_sys.create_new_fails_exists
+        assert r_sys.truncate_resets_len
+        assert r_sys.rw_create_preserves_existing
+    }
+
+    // In-memory MemFs
+    provide { std.sys.MemFs } {
+        let r_mem = phase0.fs_ops.probe_creation("/t1")?
+        assert r_mem.make_dir_all_idempotent
+        assert r_mem.create_dir_existing_fails_exists
+        assert r_mem.create_new_fails_exists
+        assert r_mem.truncate_resets_len
+        assert r_mem.rw_create_preserves_existing
+    }
+}
+
+test "T2 iterative traversal and non-UTF-8 entry via list_lossless" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t2_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub/deep"))?
+        std.sys.Fs.write_atomic(std.path.join(root, "a.gguf"), b"1")?
+        std.sys.Fs.write_atomic(std.path.join(root, "sub/b.gguf"), b"2")?
+        std.sys.Fs.write_atomic(std.path.join(root, "sub/deep/c.gguf"), b"3")?
+
+        // Create a non-UTF-8 filename in root/sub using OsPath.from_bytes
+        let bad_leaf: [u8; 9] = [0x62, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]
+        let bad_path = std.path.OsPath.from_str(std.path.join(root, "sub")).join(bad_leaf)
+        let fd = std.sys.Fs.open_mode_os(bad_path, std.sys.OpenHow.CreateNew, 420u32)?
+        std.sys.Fs.close(move fd)?
+
+        let ws = phase0.fs_ops.walk_iterative(root, 8)?
+        assert ws.files == 3
+        assert ws.dirs == 2
+        assert ws.invalid_names == 1
+        assert ws.max_depth_seen == 2
+    }
+}
+
+test "T3 streaming reads and writes with zero-alloc buffer reuse" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t3_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = tmp.join("stream.bin")?
+        let sr = phase0.fs_ops.probe_streaming(p, 262_144, 65_536)?
+        assert sr.bytes_written == 262_144
+        assert sr.bytes_read_stream == 262_144
+        assert sr.bytes_read_at == 64
+        assert sr.loop_heap_allocs == 0
+        assert sr.buffer_cap_final >= 65_536
+    }
+}
+
+test "T4 binary reader and UTF-8 validation" {
+    let br = phase0.parse_hash.probe_binary_reader()
+    assert br.magic_str == "GGUF"
+    assert br.version == 3
+    assert br.tensor_count == 42
+    assert br.load_u64_matches
+    assert br.truncated_returns_none
+    assert br.bad_utf8_fails_malformed
+}
+
+test "T5 metadata and df fallback" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t5_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = tmp.join("meta.bin")?
+        std.sys.Fs.write_atomic(p, b"0123456789")?
+        let mr = phase0.fs_ops.probe_metadata(p, tmp.path())?
+        assert mr.lstat_kind is .File
+        assert mr.follow_kind is .File
+        assert mr.fd_kind is .File
+        assert mr.len == 10
+        assert mr.dev > 0
+        assert mr.inode > 0
+        assert mr.nlink == 1
+        assert mr.mode > 0u16
+        assert mr.df_total_bytes > 0
+        assert mr.df_avail_bytes > 0
+    }
+}
+
+test "T6 and T7 symlinks, ELOOP, hard links, and FileId on SystemFs and MemFs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t67_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r_sys = phase0.fs_ops.probe_links_and_identity(tmp.path())?
+        assert r_sys.link_lstat_is_symlink
+        assert r_sys.link_follow_is_file
+        assert r_sys.broken_lstat_is_symlink
+        assert r_sys.broken_follow_not_found
+        assert r_sys.loop_detected_eloop
+        assert r_sys.hardlink_id_match
+        assert r_sys.hardlink_nlink == 2
+        assert r_sys.hardlink_dev > 0
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/links")?
+        let r_mem = phase0.fs_ops.probe_links_and_identity("/links")?
+        assert r_mem.link_lstat_is_symlink
+        assert r_mem.link_follow_is_file
+        assert r_mem.broken_lstat_is_symlink
+        assert r_mem.broken_follow_not_found
+        assert r_mem.loop_detected_eloop
+        assert r_mem.hardlink_id_match
+        assert r_mem.hardlink_nlink == 2
+        assert r_mem.hardlink_dev == 0
+    }
+}
+
+test "T8 streaming hashing Blake3 Sha256 Xxh64 constant memory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t8_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = tmp.join("hash_2m.bin")?
+        let hr = phase0.parse_hash.probe_streaming_hashing(p, 2_097_152, 262_144)?
+        assert hr.bytes_hashed == 2_097_152
+        assert hr.blake3_hex.len() == 64
+        assert hr.sha256_hex.len() == 64
+        assert hr.xxh64_val != 0
+        assert hr.stream_heap_allocs == 0
+    }
+}
+
+test "T9 atomic rename and symlink replacement" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t9_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ar = phase0.fs_ops.probe_atomic(tmp.path())?
+        assert ar.write_atomic_replaced
+        assert ar.write_durable_ok
+        assert ar.atomic_file_committed
+        assert ar.atomic_file_aborted_clean
+        assert ar.symlink_replaced_not_followed
+    }
+}
+
+test "T10 cross-FS EXDEV fallback via FaultFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/xfs")?
+        std.sys.Fs.write_atomic("/xfs/src.gguf", b"model-payload-bytes")?
+
+        let rule = phase0.effects_faults.FaultRule {
+            match_prefix: "/xfs/dst.gguf",
+            op: phase0.effects_faults.FaultOp.Rename,
+            kind: phase0.effects_faults.FaultKind.Exdev,
+            after_calls: 0,
+            remaining: 1,
+        }
+        let st = std.sync.Shared.new_mutex(phase0.effects_faults.FaultState { rules: [rule] })
+        let used_fb = provide { phase0.effects_faults.FaultFs(move st) } {
+            phase0.fs_ops.move_with_exdev_fallback("/xfs/src.gguf", "/xfs/dst.gguf")?
+        }
+        assert used_fb
+        assert !(std.sys.Fs.exists("/xfs/src.gguf")?)
+        assert std.sys.Fs.read_text("/xfs/dst.gguf")? == "model-payload-bytes"
+    }
+}
+
+test "T11 TempDir and temp_seed" {
+    provide { std.sys.Host } {
+        let tr = phase0.fs_ops.probe_tempfiles()?
+        assert tr.seed_pid > 0
+        assert tr.seed_nonce_a != tr.seed_nonce_b
+        assert tr.cleaned_up
+    }
+
+    provide { std.sys.MemFs } {
+        let (pid, n1) = std.sys.Fs.temp_seed("x")
+        let (_, n2) = std.sys.Fs.temp_seed("x")
+        assert pid == 0
+        assert n1 == 0
+        assert n2 == 0
+    }
+}
+
+test "T12 mmap_ro_fd and mmap_ro_os on SystemFs and MemFs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t12_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let mr_sys = phase0.fs_ops.probe_mmap(tmp.path())?
+        assert mr_sys.fd_map_len == 16
+        assert mr_sys.fd_magic_u32_le == 0x46554747
+        assert mr_sys.os_map_len == 16
+        assert mr_sys.empty_file_handled_cleanly
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mm")?
+        let mr_mem = phase0.fs_ops.probe_mmap("/mm")?
+        assert mr_mem.fd_map_len == 16
+        assert mr_mem.fd_magic_u32_le == 0x46554747
+        assert mr_mem.os_map_len == 16
+        assert mr_mem.empty_file_handled_cleanly
+    }
+}
+
+test "T13 concurrent file ops under PoolTasks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_t13_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cr = phase0.effects_faults.probe_concurrency(tmp.path())?
+        assert cr.tasks_width >= 1
+        assert cr.parallel_files_ok
+        assert cr.par_map_sum == 204
+        assert cr.flock_ok
+        assert cr.mutex_counter == 2
+    }
+}
+
+test "T13/15 deterministic concurrency under Tasks.Deterministic and MemFs (VM-safe)" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/det")?
+        let cr = phase0.effects_faults.probe_concurrency("/det")?
+        assert cr.tasks_width == 1
+        assert cr.parallel_files_ok
+        assert cr.par_map_sum == 204
+        assert cr.flock_ok
+        assert cr.mutex_counter == 2
+    }
+}
+
+test "T14 and T15 typed effects, MemFs gaps, Fs.Empty, and SimFs" {
+    provide { std.sys.MemFs } {
+        let s = phase0.effects_faults.write_and_read_typed("/typed.txt", "memfs-ok")?
+        assert s == "memfs-ok"
+        let r = phase0.effects_faults.probe_memfs_gaps()?
+        assert r.memfs_nlink == 1
+        assert r.memfs_dev == 0
+        assert r.memfs_mode == 0u16
+        assert r.memfs_changed_ns == 0
+        assert r.memfs_hardlink_nlink == 2
+        assert r.memfs_hardlink_id_match
+        assert r.standalone_memfs_ok
+    }
+
+    provide { std.sys.Fs.Empty } {
+        let root_entries = std.sys.Fs.list("/")?
+        assert root_entries.is_empty()
+        let missing = try {
+            let _ = std.sys.Fs.read("/x")?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .NotFound
+        }
+        assert missing
+        let denied = try {
+            std.sys.Fs.write_atomic("/x", b"hi")?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .Denied
+        }
+        assert denied
+    }
+}
+
+test "T16 FaultFs intercepts Denied, NoSpace, and MutateOnRead" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/vault")?
+        std.sys.Fs.write_atomic("/vault/index.json", b"{\"v\":1}")?
+        std.sys.Fs.write_atomic("/vault/model.bin", b"AAAAAAAA")?
+
+        let rules: Vec<phase0.effects_faults.FaultRule> = [
+            phase0.effects_faults.FaultRule {
+                match_prefix: "/vault/secret",
+                op: phase0.effects_faults.FaultOp.List,
+                kind: phase0.effects_faults.FaultKind.Denied,
+                after_calls: 0,
+                remaining: 1,
+            },
+            phase0.effects_faults.FaultRule {
+                match_prefix: "",
+                op: phase0.effects_faults.FaultOp.Write,
+                kind: phase0.effects_faults.FaultKind.NoSpace,
+                after_calls: 0,
+                remaining: 1,
+            },
+            phase0.effects_faults.FaultRule {
+                match_prefix: "",
+                op: phase0.effects_faults.FaultOp.Read,
+                kind: phase0.effects_faults.FaultKind.MutateOnRead { new_bytes: std.bytes.of_str("BBBBBBBB") },
+                after_calls: 0,
+                remaining: 1,
+            },
+        ]
+        let st = std.sync.Shared.new_mutex(phase0.effects_faults.FaultState { rules })
+        provide { phase0.effects_faults.FaultFs(move st) } {
+            // 1. Denied on list
+            let got_denied = try {
+                let _ = std.sys.Fs.list("/vault/secret")?
+                false
+            } catch {
+                std.sys.IoError { kind, .. } => kind is .Denied
+            }
+            assert got_denied
+
+            // 2. NoSpace on write_durable (hits write_all on the temp file)
+            let got_nospace = try {
+                std.sys.Fs.write_durable("/vault/index.json", b"{\"v\":2}", std.os.SyncMode.Ordered)?
+                false
+            } catch {
+                std.sys.IoError { kind, .. } => match kind {
+                    .Other { code } => code == std.os.ENOSPC
+                    _ => false
+                }
+            }
+            assert got_nospace
+            // Prior valid index preserved!
+            assert std.sys.Fs.read_text("/vault/index.json")? == "{\"v\":1}"
+
+            // 3. MutateOnRead on read_some_max
+            let fd = std.sys.Fs.open("/vault/model.bin", std.sys.OpenHow.Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let buf = std.bytes.Bytes.with_capacity(64)
+            let n = std.sys.Fs.read_some_max(fd, mut buf, 64)?
+            assert n == 8
+            assert buf.to_str()? == "BBBBBBBB"
+        }
+    }
+}
+
+test "T16 SimFsFaults and sim_fs_cut_sweep" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        std.sys.Fs.write_durable("/s/keep.json", b"{\"ok\":1}", std.os.SyncMode.Ordered)?
+
+        std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 16 })
+        let oom_failed = try {
+            std.sys.Fs.write_durable("/s/keep.json", b"0123456789abcdef0123456789abcdef", std.os.SyncMode.Ordered)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => match kind {
+                .Other { code } => code == std.os.ENOSPC
+                _ => false
+            }
+        }
+        assert oom_failed
+        assert std.sys.Fs.read_text("/s/keep.json")? == "{\"ok\":1}"
+    }
+
+    provide { std.sim.SimDisk(), std.sys.SimFs, phase0.effects_faults.DurableIndexCutTarget } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline()
+        assert sweep.passed()
+        assert sweep.edges() > 0
+        assert sweep.checks() > 0
+    }
+}
+
+test "T17 CLI derive and Stdio.Capture" {
+    provide { std.sys.Stdio.Capture } {
+        let cr = phase0.parse_hash.probe_cli()
+        assert cr.parsed_before_subcmd
+        assert cr.parsed_after_subcmd
+        assert cr.inspect_ctx_ok
+        assert cr.invalid_exit_code == 2
+        assert !cr.captured_usage_err.is_empty()
+
+        let bad = try cli.parse_versioned<phase0.parse_hash.ProbeCli>("modelvault-p0", "0.1.0", ["--bogus-flag"])
+        let exit_code: u8 = 0
+        if bad is .Err(u) {
+            exit_code = cli.report(move u)
+        }
+        assert exit_code == 2
+        let stderr_out = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr_out.contains("bogus-flag")
+    }
+}
+
+test "T18 JSON roundtrip, Cursor, and std.json.Bad" {
+    let jr = phase0.parse_hash.probe_json()
+    assert jr.roundtrip_eq
+    assert jr.cursor_name_ok
+    assert jr.cursor_size_ok
+    assert jr.bad_json_offset > 0
+    assert !jr.bad_json_msg.is_empty()
+}
+
+test "T4/18 property probe on Tape (VM)" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(128)
+    let buf = std.bytes.Bytes.with_capacity(n + 8)
+    for _i in 0..n {
+        buf.push_byte((t.pick(256)).to_u8())
+    }
+    let r = std.bytes.Reader.new(buf.view_of())
+    let _ = r.u64_le()
+    assert r.pos() <= buf.len()
+}

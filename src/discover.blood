@@ -51,17 +51,7 @@ priv fn strip_extension(name: str) -> str {
 }
 
 priv fn to_lower_ascii(s: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c >= 'A' && c <= 'Z' {
-            let lower: u8 = c + 32
-            b.push_byte(lower)
-        } else {
-            b.push_byte(c)
-        }
-    }
-    b.into_str_lossy()
+    modelvault.model.to_lower_ascii(s)
 }
 
 priv fn split_non_empty(s: str, sep: u8) -> Vec<str> {
@@ -97,26 +87,48 @@ priv fn rel_path_under(base: str, full: str) -> str {
     std.path.relative(nb, nf)
 }
 
-priv fn matches_ignore(path: str, patterns: [str]) -> bool {
+/// Iterative `*` glob matcher (no recursion; O(|pat| * |text|) worst-case bounded).
+priv fn glob_match(pat: str, text: str) -> bool {
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0
+
+    while ti < text.len() {
+        if pi < pat.len() && pat.byte(pi) == text.byte(ti) {
+            pi += 1
+            ti += 1
+        } else if pi < pat.len() && pat.byte(pi) == '*' {
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi += 1
+        } else if star_pi is .Some(sp) {
+            pi = sp + 1
+            star_ti += 1
+            ti = star_ti
+        } else {
+            return false
+        }
+    }
+    while pi < pat.len() && pat.byte(pi) == '*' {
+        pi += 1
+    }
+    pi == pat.len()
+}
+
+priv fn matches_ignore(path: str, root: str, patterns: [str]) -> bool {
     if patterns.is_empty() { return false }
     let fname = file_name_of(path)
+    let rel = rel_path_under(root, path)
+    let norm = std.path.normalize(path)
     for i in 0..patterns.len() {
         let pat = patterns[i]
         if pat.is_empty() { continue }
-        if pat.starts_with("*") && pat.ends_with("*") && pat.len() >= 2 {
-            let mid: view str = pat[1..(pat.len() - 1)]
-            let mid_owned = mid.to_owned()
-            if path.contains(mid_owned) { return true }
-        } else if pat.starts_with("*") {
-            let suf: view str = pat[1..pat.len()]
-            let suf_owned = suf.to_owned()
-            if path.ends_with(suf_owned) || fname.ends_with(suf_owned) { return true }
-        } else if pat.ends_with("*") {
-            let pre: view str = pat[0..(pat.len() - 1)]
-            let pre_owned = pre.to_owned()
-            if path.starts_with(pre_owned) || fname.starts_with(pre_owned) { return true }
+        if pat.contains("/") || pat.contains("\\") {
+            let target = if pat.starts_with("/") { norm } else { rel }
+            if glob_match(pat, target) { return true }
         } else {
-            if path.contains(pat) { return true }
+            if glob_match(pat, fname) { return true }
         }
     }
     false
@@ -269,69 +281,100 @@ priv fn merge_entry(mut existing: modelvault.model.ModelEntry, incoming: modelva
 
 struct EntryRegistry {
     entries: Vec<modelvault.model.ModelEntry>
-    by_path: Map<str, u64>
-    by_canon: Map<str, u64>
-    by_symlink_inode: Map<modelvault.model.FileIdKey, u64>
+    by_path: std.SecureMap<str, u64>
+    by_canon: std.SecureMap<str, u64>
+    by_symlink_inode: std.SecureMap<modelvault.model.FileIdKey, u64>
 }
 
-priv fn registry_new() -> EntryRegistry {
+priv fn registry_new() -> EntryRegistry needs { std.sys.Random } {
     EntryRegistry {
         entries: [],
-        by_path: Map.new(),
-        by_canon: Map.new(),
-        by_symlink_inode: Map.new(),
+        by_path: modelvault.model.new_secure_map(),
+        by_canon: modelvault.model.new_secure_map(),
+        by_symlink_inode: modelvault.model.new_secure_map(),
     }
 }
 
-priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.model.ModelEntry) {
+priv fn promote_regular_over_symlink(
+    mut existing: modelvault.model.ModelEntry,
+    incoming: modelvault.model.ModelEntry,
+) {
+    let old_engine = existing.engine
+    existing.id = incoming.id.clone()
+    existing.path = incoming.path.clone()
+    existing.resolved_path = .None
+    existing.is_symlink = false
+    existing.size_bytes = incoming.size_bytes
+    existing.modified_ns = incoming.modified_ns
+    existing.changed_ns = incoming.changed_ns
+    existing.identity = incoming.identity
+    existing.engine = incoming.engine
+    push_extra_engine(mut existing, old_engine)
+    for i in 0..incoming.extra_engines.len() {
+        push_extra_engine(mut existing, incoming.extra_engines[i])
+    }
+    if existing.model_name.is_empty() && !incoming.model_name.is_empty() {
+        existing.model_name = incoming.model_name.clone()
+    }
+    if existing.tag_or_revision.is_empty() && !incoming.tag_or_revision.is_empty() {
+        existing.tag_or_revision = incoming.tag_or_revision.clone()
+    }
+    if existing.expected_sha256.is_none() && incoming.expected_sha256.is_some() {
+        existing.expected_sha256 = incoming.expected_sha256.clone()
+    }
+    if existing.format is .Unknown && !(incoming.format is .Unknown) {
+        existing.format = incoming.format
+    }
+    if existing.gguf.is_none() && incoming.gguf.is_some() {
+        existing.gguf = incoming.gguf.clone()
+        existing.memory_estimate = incoming.memory_estimate
+    }
+}
+
+/// Insert or consolidate an entry. Returns `true` iff a new distinct entry was added.
+priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.model.ModelEntry) -> bool {
     let norm_path = std.path.normalize(entry.path)
     if reg.by_path.get_view(norm_path) is .Some(idx_v) {
         let idx = idx_v
-        merge_entry(mut reg.entries[idx], entry)
-        return
+        if reg.entries[idx].is_symlink && !entry.is_symlink {
+            promote_regular_over_symlink(mut reg.entries[idx], entry)
+        } else {
+            merge_entry(mut reg.entries[idx], entry)
+        }
+        return false
     }
 
     let canon_raw = entry.resolved_path.clone() ?? entry.path.clone()
     let norm_canon = std.path.normalize(canon_raw)
 
-    // Consolidate cross-adapter overlaps via symlinks (same canonical path or same symlink target inode)
-    // while keeping distinct regular hard-linked paths separate for HardLinkedGroup detection.
+    // Consolidate symlink overlaps (both cross-engine and same-engine) against their
+    // canonical target path or symlink target inode, while keeping distinct regular
+    // hard-linked files separate so HardLinkedGroup reports them accurately.
     if entry.is_symlink {
         if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
             let cidx: u64 = cidx_v.to_owned()
-            if reg.entries[cidx].engine != entry.engine {
-                merge_entry(mut reg.entries[cidx], entry)
-                reg.by_path.insert(norm_path, cidx)
-                return
-            }
+            merge_entry(mut reg.entries[cidx], entry)
+            reg.by_path.insert(norm_path, cidx)
+            return false
         }
         if entry.identity.key() is .Some(fk) {
             if reg.by_symlink_inode.get_view(fk) is .Some(sidx_v) {
                 let sidx: u64 = sidx_v.to_owned()
-                if reg.entries[sidx].engine != entry.engine {
-                    merge_entry(mut reg.entries[sidx], entry)
-                    reg.by_path.insert(norm_path, sidx)
-                    return
-                }
+                merge_entry(mut reg.entries[sidx], entry)
+                reg.by_path.insert(norm_path, sidx)
+                return false
             }
         }
     } else {
+        // Only merge a regular file with an earlier symlink when its normalized path
+        // matches the symlink's canonical target path (never by symlink inode alone,
+        // which would collapse sibling hard links). Promote the regular backing file.
         if reg.by_canon.get_view(norm_path) is .Some(cidx_v) {
             let cidx: u64 = cidx_v.to_owned()
-            if reg.entries[cidx].is_symlink && reg.entries[cidx].engine != entry.engine {
-                merge_entry(mut reg.entries[cidx], entry)
+            if reg.entries[cidx].is_symlink {
+                promote_regular_over_symlink(mut reg.entries[cidx], entry)
                 reg.by_path.insert(norm_path, cidx)
-                return
-            }
-        }
-        if entry.identity.key() is .Some(fk) {
-            if reg.by_symlink_inode.get_view(fk) is .Some(sidx_v) {
-                let sidx: u64 = sidx_v.to_owned()
-                if reg.entries[sidx].is_symlink && reg.entries[sidx].engine != entry.engine {
-                    merge_entry(mut reg.entries[sidx], entry)
-                    reg.by_path.insert(norm_path, sidx)
-                    return
-                }
+                return false
             }
         }
     }
@@ -349,6 +392,7 @@ priv fn add_consolidated_entry(mut reg: EntryRegistry, move entry: modelvault.mo
     } else if !reg.by_canon.contains(norm_canon) {
         reg.by_canon.insert(move norm_canon, new_idx)
     }
+    true
 }
 
 priv fn append_diags(mut dst: Vec<modelvault.model.ScanDiagnostic>, move src: Vec<modelvault.model.ScanDiagnostic>) {
@@ -495,32 +539,22 @@ priv fn parse_ollama_manifest_name_tag(manifests_dir: str, manifest_path: str) -
     }
 }
 
-priv fn discover_ollama_root(
+priv fn scan_ollama_manifests_tree(
     root: str,
+    manifests_dir: str,
     options: DiscoveryOptions,
     mut reg: EntryRegistry,
     mut diags: Vec<modelvault.model.ScanDiagnostic>,
-) -> modelvault.model.RootRecord needs { std.sys.Fs } {
-    let (exists, err_opt) = check_root_exists(root)
-    if err_opt is .Some(d) {
-        diags.push(move d)
-        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists, files_found: 0 }
-    }
-    if !exists {
-        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists: false, files_found: 0 }
-    }
-
-    let manifests_dir = std.path.join(root, "manifests")
+    mut referenced_blobs: std.SecureMap<str, bool>,
+) -> u64 needs { std.sys.Fs } {
     let walk = modelvault.fs.walk_tree(manifests_dir, options.walk_options)
     append_diags(mut diags, move walk.diagnostics)
 
     let found_count: u64 = 0
-    let referenced_blobs: Set<str> = Set.new()
-
     for i in 0..walk.entries.len() {
         let we_v = walk.entries.get_view(i)
         let .Some(we) = we_v else { continue }
-        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+        if matches_ignore(we.path, manifests_dir, options.config.ignore_patterns.view_of()) {
             continue
         }
 
@@ -573,7 +607,7 @@ priv fn discover_ollama_root(
         }
 
         let blob_path = std.path.join(root, "blobs/sha256-${hex_owned}")
-        referenced_blobs.insert(std.path.normalize(blob_path))
+        referenced_blobs.insert(std.path.normalize(blob_path), true)
 
         let bst_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(blob_path))
         let bst = match bst_res {
@@ -628,9 +662,37 @@ priv fn discover_ollama_root(
             expected_sha256: .Some(hex_owned),
         }
         maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
-        add_consolidated_entry(mut reg, move entry)
-        found_count += 1
+        if add_consolidated_entry(mut reg, move entry) {
+            found_count += 1
+        }
     }
+    found_count
+}
+
+priv fn discover_ollama_root(
+    root: str,
+    options: DiscoveryOptions,
+    mut reg: EntryRegistry,
+    mut diags: Vec<modelvault.model.ScanDiagnostic>,
+) -> modelvault.model.RootRecord needs { std.sys.Fs, std.sys.Random } {
+    let (exists, err_opt) = check_root_exists(root)
+    if err_opt is .Some(d) {
+        diags.push(move d)
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists, files_found: 0 }
+    }
+    if !exists {
+        return modelvault.model.RootRecord { path: root.clone(), engine: modelvault.model.EngineKind.Ollama, exists: false, files_found: 0 }
+    }
+
+    let referenced_blobs: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
+    let found_count: u64 = 0
+
+    // Scan both legacy `<root>/manifests` and Ollama 0.40.17+ `<root>/manifests-v2`
+    let manifests_v1 = std.path.join(root, "manifests")
+    found_count += scan_ollama_manifests_tree(root, manifests_v1, options, mut reg, mut diags, mut referenced_blobs)
+
+    let manifests_v2 = std.path.join(root, "manifests-v2")
+    found_count += scan_ollama_manifests_tree(root, manifests_v2, options, mut reg, mut diags, mut referenced_blobs)
 
     // Surface unreferenced blobs under <root>/blobs/ as non-fatal Info diagnostics
     let blobs_dir = std.path.join(root, "blobs")
@@ -689,7 +751,7 @@ priv fn discover_lmstudio_root(
     for i in 0..walk.entries.len() {
         let we_v = walk.entries.get_view(i)
         let .Some(we) = we_v else { continue }
-        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+        if matches_ignore(we.path, root, options.config.ignore_patterns.view_of()) {
             continue
         }
         let fmt = modelvault.model.ModelFormat.from_path(we.path)
@@ -721,8 +783,9 @@ priv fn discover_lmstudio_root(
             model_name,
         }
         maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
-        add_consolidated_entry(mut reg, move entry)
-        found_count += 1
+        if add_consolidated_entry(mut reg, move entry) {
+            found_count += 1
+        }
     }
 
     modelvault.model.RootRecord {
@@ -747,7 +810,11 @@ priv fn parse_hf_repo_name(dir_name: str) -> str {
     rest_owned
 }
 
-priv fn extract_hf_blob_sha256(path: str, resolved_path: Option<str>) -> Option<str> needs { std.sys.Fs } {
+priv fn extract_hf_blob_sha256(
+    path: str,
+    resolved_path: Option<str>,
+    repo_dir: str,
+) -> Option<str> needs { std.sys.Fs } {
     let target = match resolved_path {
         .Some(rp) => rp.clone()
         .None => {
@@ -757,8 +824,16 @@ priv fn extract_hf_blob_sha256(path: str, resolved_path: Option<str>) -> Option<
             }
         }
     }
-    let bname = file_name_of(target)
-    if (target.contains("/blobs/") || target.contains("\\blobs\\")) && modelvault.model.is_hex_64(bname) {
+    let norm_target = std.path.normalize(target)
+    let blobs_dir = std.path.normalize(std.path.join(repo_dir, "blobs"))
+    let blobs_prefix = if blobs_dir.ends_with("/") { blobs_dir.clone() } else { "${blobs_dir}/" }
+    let norm_target_fwd = norm_target.replace("\\", "/")
+    let prefix_fwd = blobs_prefix.replace("\\", "/")
+    if !norm_target_fwd.starts_with(prefix_fwd) {
+        return .None
+    }
+    let bname = file_name_of(norm_target)
+    if modelvault.model.is_hex_64(bname) {
         return .Some(to_lower_ascii(bname))
     }
     .None
@@ -837,7 +912,7 @@ priv fn discover_hf_root(
             for w_idx in 0..walk.entries.len() {
                 let we_v = walk.entries.get_view(w_idx)
                 let .Some(we) = we_v else { continue }
-                if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+                if matches_ignore(we.path, rev_dir, options.config.ignore_patterns.view_of()) {
                     continue
                 }
                 let fmt = modelvault.model.ModelFormat.from_path(we.path)
@@ -846,7 +921,7 @@ priv fn discover_hf_root(
                 }
 
                 let exp_sha: Option<str> = if we.is_symlink {
-                    extract_hf_blob_sha256(we.path, we.resolved_path.clone())
+                    extract_hf_blob_sha256(we.path, we.resolved_path.clone(), repo_dir)
                 } else {
                     .None
                 }
@@ -867,8 +942,9 @@ priv fn discover_hf_root(
                     expected_sha256: exp_sha,
                 }
                 maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
-                add_consolidated_entry(mut reg, move entry)
-                found_count += 1
+                if add_consolidated_entry(mut reg, move entry) {
+                    found_count += 1
+                }
             }
         }
     }
@@ -960,7 +1036,7 @@ priv fn discover_llamacpp_root(
     for i in 0..walk.entries.len() {
         let we_v = walk.entries.get_view(i)
         let .Some(we) = we_v else { continue }
-        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+        if matches_ignore(we.path, root, options.config.ignore_patterns.view_of()) {
             continue
         }
         let fmt = modelvault.model.ModelFormat.from_path(we.path)
@@ -986,8 +1062,9 @@ priv fn discover_llamacpp_root(
             tag_or_revision: tag,
         }
         maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
-        add_consolidated_entry(mut reg, move entry)
-        found_count += 1
+        if add_consolidated_entry(mut reg, move entry) {
+            found_count += 1
+        }
     }
 
     modelvault.model.RootRecord {
@@ -1020,7 +1097,7 @@ priv fn discover_custom_root(
     for i in 0..walk.entries.len() {
         let we_v = walk.entries.get_view(i)
         let .Some(we) = we_v else { continue }
-        if matches_ignore(we.path, options.config.ignore_patterns.view_of()) {
+        if matches_ignore(we.path, root, options.config.ignore_patterns.view_of()) {
             continue
         }
         let fmt = modelvault.model.ModelFormat.from_path(we.path)
@@ -1048,8 +1125,9 @@ priv fn discover_custom_root(
             model_name,
         }
         maybe_enrich_gguf(mut entry, options.parse_gguf, mut diags)
-        add_consolidated_entry(mut reg, move entry)
-        found_count += 1
+        if add_consolidated_entry(mut reg, move entry) {
+            found_count += 1
+        }
     }
 
     modelvault.model.RootRecord {
@@ -1062,7 +1140,7 @@ priv fn discover_custom_root(
 
 /// Discover models across all configured/default engine adapters and custom directories,
 /// consolidating cross-adapter overlaps into `extra_engines` without double-counting.
-pub fn discover_models(options: DiscoveryOptions) -> DiscoveryResult needs { std.sys.Fs, std.sys.Env } {
+pub fn discover_models(options: DiscoveryOptions) -> DiscoveryResult needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
     let resolved = resolve_roots(options)
     let roots: Vec<modelvault.model.RootRecord> = []
     let reg = registry_new()

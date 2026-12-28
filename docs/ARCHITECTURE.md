@@ -167,8 +167,8 @@ Entries
 ### 4.2 Hardening & Parsing Pipeline
 
 1. **Magic & version:** Accepts `b"GGUF"` versions `1`, `2`, `3`; rejects `b"FUGG"` and other versions with `ModelVaultError.UnsupportedGguf`. Version `1` uses `u32` for counts, string/array lengths, and tensor dims (with `u64` tensor data offsets); versions `2` and `3` use `u64`.
-2. **Adversarial limits:** Enforces `MAX_TENSOR_COUNT = 262_144`, `MAX_KV_COUNT = 65_536`, `MAX_STRING_LEN = 16 MiB`, `MAX_NESTED_DEPTH = 16`, `MAX_ARRAY_SKIP_BYTES = 64 MiB`, `MAX_METADATA_BYTES = 128 MiB`, `GGML_MAX_DIMS = 4`, checked arithmetic (`std.u64.checked_add` / `checked_mul`), and EOF/alignment bounds (`data_offset + max_tensor_end <= file_size`).
-3. **HashDoS-safe direct matching:** Matches target keys directly during streaming (`general.architecture`, `general.name`, `general.file_type`, `general.alignment`, `<arch>.context_length`, `<arch>.embedding_length`, `<arch>.block_count`, `<arch>.attention.head_count`, `<arch>.attention.head_count_kv`, `tokenizer.ggml.tokens`) without inserting untrusted keys into an unseeded `Map`. Architecture-prefixed keys seen before `general.architecture` are buffered in `pending_arch: Vec<PendingArchKv>` (capped at 32) and resolved once the KV loop finishes.
+2. **Adversarial limits:** Enforces `MAX_TENSOR_COUNT = 262_144`, `MAX_KV_COUNT = 65_536`, `MAX_STRING_LEN = 16 MiB`, `MAX_NESTED_DEPTH = 16`, `MAX_ARRAY_SKIP_BYTES = 64 MiB`, `MAX_METADATA_BYTES = 128 MiB` (checked after every KV entry), `MAX_TENSOR_TABLE_BYTES = 128 MiB`, `MAX_ALIGNMENT = 1_048_576` (non-negative power of two), `GGML_MAX_DIMS = 4`, checked arithmetic (`std.u64.checked_add` / `checked_mul`), EOF/alignment bounds (`data_offset + max_tensor_end <= file_size` and `total_tensor_bytes <= file_size - data_offset`), and non-overlapping tensor range validation.
+3. **HashDoS-safe direct matching:** Matches target keys directly during streaming (`general.architecture`, `general.name`, `general.file_type`, `general.alignment`, `<arch>.context_length`, `<arch>.embedding_length`, `<arch>.block_count`, `<arch>.attention.head_count`, `<arch>.attention.head_count_kv`, `<arch>.attention.key_length`, `<arch>.attention.value_length`, `tokenizer.ggml.tokens`) without inserting untrusted keys into an unseeded `Map`. Architecture-prefixed keys seen before `general.architecture` are buffered in `pending_arch: Vec<PendingArchKv>` (capped at `1024`) and resolved once the KV loop finishes.
 4. **Zero-buffering array skipping:** Fixed-width scalar arrays advance `r.pos` in `O(1)`. `STRING` and nested `ARRAY` values are skipped iteratively with an explicit `Vec<SkipFrame>` stack (`StringSeq` / `ArraySeq`) bounded by `MAX_NESTED_DEPTH = 16`.
 5. **Quantization accounting:** `QuantKind` supports 32 GGML types (`F32` through `MXFP4`), validating `dims[0] % block_elements == 0` for block-quantized tensors and aggregating `QuantBucket` breakdowns.
 
@@ -176,14 +176,15 @@ Entries
 
 - **Weights (`weights_bytes`):** `data_offset + total_tensor_bytes` (or `max(total_tensor_bytes, file_size)` when on-disk size differs).
 - **KV cache (`kv_cache_bytes`):**
-  - *Exact GQA formula* (`kv_cache_exact = true`) when `block_count` ($L$), `embedding_length` ($D$), and `head_count` ($H > 0$) are present:
-    $$\text{kv\_cache\_bytes} = 2 \cdot L \cdot n_{kv} \cdot \left(\frac{D}{H}\right) \cdot \text{kv\_dtype\_bytes} \cdot \text{context\_len}$$
-    where $n_{kv} = \text{head\_count\_kv} \text{ ?? } H$ and `kv_dtype_bytes` defaults to `2` (F16; `1` for `--kv-bits 8`, `4` for `--kv-bits 32`).
-  - *Conservative fallback* (`kv_cache_exact = false`) when attention metadata is absent:
+  - *Exact GQA formula* (`kv_cache_exact = true`) when `block_count` ($L > 0$), `head_count` ($H > 0$ or explicit key/value dims), `n_kv > 0`, `key_dim > 0`, `val_dim > 0`, and `kv_dtype_bytes > 0`:
+    $$\text{kv\_cache\_bytes} = (\text{key\_dim} + \text{val\_dim}) \cdot L \cdot n_{kv} \cdot \text{kv\_dtype\_bytes} \cdot \text{context\_len}$$
+    where $n_{kv} = \text{head\_count\_kv} \text{ ?? } H$, $\text{key\_dim} = \text{key\_length} \text{ ?? } \lfloor D / H \rfloor$, $\text{val\_dim} = \text{value\_length} \text{ ?? } \lfloor D / H \rfloor$, and `kv_dtype_bytes` defaults to `2` (F16; `1` for `--kv-bits 8`, `4` for `--kv-bits 32`).
+  - *Conservative fallback* (`kv_cache_exact = false`) when attention metadata is absent or zero:
     $$\text{kv\_cache\_bytes} = \frac{\lfloor \text{weights\_bytes} / 8 \rfloor \cdot \text{context\_len}}{4096}$$
+    (overflow saturates directly to `u64.MAX` before division).
 - **Runtime overhead (`runtime_overhead_bytes`):**
   $$\text{runtime\_overhead\_bytes} = \text{overhead\_base\_bytes} + \left\lfloor \frac{\text{weights\_bytes} \cdot \text{overhead\_pct}}{100} \right\rfloor$$
-  Defaults: `overhead_base_bytes = 256 MiB`, `overhead_pct = 10%`, `batch_size = 512`, `context_len = summary.context_length ?? 4096`. Every `MemoryEstimate` embeds `MemoryAssumptions` verbatim.
+  (overflow saturates to `u64.MAX` before division). Defaults: `overhead_base_bytes = 256 MiB`, `overhead_pct = 10%`, `batch_size = 512` (validated & recorded for forward compatibility; `v0.1.0` KV cache scales strictly with `context_len`), `context_len = summary.context_length ?? 4096`. Every `MemoryEstimate` embeds `MemoryAssumptions` verbatim.
 
 ---
 
@@ -194,11 +195,11 @@ Entries
   1. Validates `idx.schema_version == 1`.
   2. Ensures parent directory via `Fs.make_dir_all`.
   3. Encodes pretty JSON (`std.json.encode_pretty`) + trailing `\n`.
-  4. Acquires an exclusive advisory lock on `<index_path>.lock` via `Fs.with_lock(..., FlockMode.Exclusive)` (falling back gracefully only if the FS layer returns `ENOTSUP`, `ENOSYS`, or `Invalid`, e.g., on `MemFs`/`SimFs`).
+  4. Acquires an exclusive advisory lock on `<index_path>.lock` via `Fs.lock_path` (`acquire_index_lock` / `release_index_lock`, falling back gracefully only if the FS layer returns `ENOTSUP` or `ENOSYS`). `run_scan` holds this lock across `try_load_index`, stale temp cleanup, discovery, hashing, non-overlapping `--path` merge, and `save_index_unlocked`.
   5. Persists via `Fs.write_durable(norm, bytes, SyncMode.Ordered)`, which creates an `O_EXCL` sibling temporary file, writes all bytes, flushes file data, closes, atomically renames over `index.json`, and flushes the parent directory.
 - **Recovery & diagnostics:**
-  - `load_index` validates non-emptiness, UTF-8, `Cursor.field("schema_version")`, full `std.json.decode`, and `schema_version == 1`, failing cleanly with `ModelVaultError.IndexCorrupt` (recommending `modelvault scan --rebuild`) rather than silently overwriting user state.
-  - `find_stale_temp_files` / `cleanup_stale_temp_files` detect leftover `.*.blood-tmp-*`, `*.tmp`, `*.tmp.*`, `*.tmp-*`, and `tmp-*` sibling artifacts from interrupted runs while preserving `index.json` and `index.json.lock`.
+  - `load_index` validates non-emptiness, UTF-8, `Cursor.field("schema_version")`, full `std.json.decode`, and `schema_version == 1`, failing cleanly with `ModelVaultError.IndexCorrupt` (recommending `modelvault scan --rebuild`) rather than silently overwriting user state or deleting temp artifacts before validation.
+  - `find_stale_temp_files` / `cleanup_stale_temp_files` detect leftover `.<index_leaf>.blood-tmp-*`, `<index_leaf>.tmp*`, and `modelvault-tmp-*` sibling artifacts from interrupted runs while preserving `index.json`, `index.json.lock`, and unrelated user temp files. `cleanup_stale_temp_files` acquires `<index_path>.lock` before unlinking.
   - Verified under `SimFs` `sim_fs_cut_sweep` (`VaultIndexCutTarget` in `tests/index_crash_tests.blood`): across power-loss cuts before and after every mutating/sync edge, either the prior committed index or the new index survives intact.
 
 ---
@@ -224,30 +225,35 @@ Per `ORIGINAL_REQUEST.md` (`R2`) and `SPEC.md` §7, mutating `modelvault share` 
 | **LM Studio** | Hierarchical `<publisher>/<repo>/<file>.gguf`; expects regular files or transparent symlinks/hard links without `.part` download siblings. | Safe for same-FS hard linking or symlink consolidation across duplicate GGUF weights after full BLAKE3 verification (skip if `.part`/`.tmp` sibling exists). | Safe for same-FS `rename_os` or cross-FS `EXDEV` copy+verify+commit of `<publisher>/<repo>/` or individual weight files. |
 | **llama.cpp / Custom** | Flat `.gguf` files, split shards (`*-NNNNN-of-MMMMM.gguf`), and `mmproj-*.gguf` projectors. | Safe for same-FS hard linking or symlink consolidation when BLAKE3 matches. | Split shards (`*-NNNNN-of-MMMMM.gguf`) MUST be moved together as a shard group so partial splits are not stranded. |
 
-### 7.2 `modelvault share` Safe Deduplication Protocol (`v0.2.0`)
+### 7.2 `modelvault share` Safe Deduplication Protocol (`v0.2.0`, QA-Hardened)
 
 `modelvault share` replaces byte-identical physical duplicates (`DuplicateGroup`) with shared storage without breaking engine expectations:
 
 1. **Dry-run by default / explicit confirmation:** Require `--apply` (or `--yes`) to mutate; default or `--dry-run` emits the planned link graph and recoverable bytes.
-2. **Same-filesystem check (`FileIdentity.dev`):** Hard links (`Fs.link_os`) require `canonical.identity.dev == duplicate.identity.dev`. Cross-device duplicates are rejected for hard linking unless `--symlink` is explicitly enabled and compatible with the target engine.
-3. **Pre-link full verification:** Re-stat both files (`stat_follow_os`), stream-verify full **BLAKE3** equality (and **SHA-256** when either entry has `expected_sha256`), and abort if either file changed (`FileChangedMidScan`).
-4. **Atomic staging & rollback token:**
-   - Stage a rollback backup link (`<dup>.mv-bak-<nonce>`) via `Fs.link_os` to preserve the original duplicate inode before unlinking/replacing.
-   - Create a temporary link (`<dup>.mv-link-<nonce>`) pointing to the canonical inode (or symlink), `Fs.sync_dir_os`, and atomically `Fs.rename_os` onto `<dup>`.
-   - Record a rollback token in `$XDG_STATE_HOME/modelvault/rollback/<tx_id>.json` via `write_durable`, then remove `<dup>.mv-bak-<nonce>` only after verifying `stat_follow_os(dup).file_id() == canonical.file_id()`.
+2. **Symlink, hard-link & `EMLINK` semantics:**
+   - Reject symlink targets unless explicitly resolved/opted in (never replace an HF `snapshots/<rev>/...` symlink with a hard link, preserving relative `../../blobs/<hash>` invariants).
+   - Check `fs.protected_hardlinks` / `EMLINK` (`EPERM` / `EACCES` / `EMLINK`) errors cleanly and fail without altering either path.
+   - Linking immutable Ollama/HF blobs into writable engines MUST warn and enforce read-only permissions (or require `--allow-mutable-alias`) to prevent silent cross-engine corruption.
+3. **Same-filesystem check (`FileIdentity.dev`):** Hard links (`Fs.link_os`) require `canonical.identity.dev == duplicate.identity.dev` (and handle `EXDEV` even when `dev` matches on Linux bind mounts/subvolumes). Cross-device duplicates are rejected for hard linking unless `--symlink` is explicitly enabled and compatible with the target engine.
+4. **Pre-link full verification:** Re-stat both files (`stat_follow_os`), stream-verify full **BLAKE3** equality (and **SHA-256** when either entry has `expected_sha256`), and abort if either file changed (`FileChangedMidScan`).
+5. **Pre-mutation rollback WAL & atomic staging:**
+   - **Before mutating `<dup>`:** stage backup link `<dup>.mv-bak-<nonce>` via `Fs.link_os`, `Fs.sync_dir_os`, and durably persist `$XDG_STATE_HOME/modelvault/rollback/<tx_id>.json` (`status: "prepared"`, original path, canonical path, expected BLAKE3, backup link path) via `write_durable`.
+   - Create temporary link `<dup>.mv-link-<nonce>` pointing to the canonical inode (or symlink), `Fs.sync_dir_os`, and atomically `Fs.rename_os` onto `<dup>`, then `Fs.sync_dir_os`.
+   - Verify `stat_follow_os(dup).file_id() == canonical.file_id()`, then mark WAL `status: "committed"`.
+   - Keep `<dup>.mv-bak-<nonce>` only while `--keep-backup` is requested (for instant inode-swap `modelvault rollback <tx_id>`); when backup is unlinked during `--prune-backup`/finalization, record `backup_removed: true` so `rollback` transparently falls back to copying from `canonical` after BLAKE3 verification.
 
-### 7.3 `modelvault move` Cross-Filesystem Migration Protocol (`v0.2.0`)
+### 7.3 `modelvault move` Cross-Filesystem Migration Protocol (`v0.2.0`, QA-Hardened)
 
 Phase 0 Topic 10 (`phase0/src/fs_ops.blood` `move_with_exdev_fallback`) verified `Fs.rename_os` and `std.os.EXDEV` handling. For production large-model migration in `v0.2.0`:
 
-1. **Pre-flight checks:**
-   - Reject overwriting an existing destination unless `--force` is specified.
-   - Reject moving a shard in isolation without its sibling shards unless `--allow-partial-shard` is set.
-   - If `source.identity.dev == dest_parent.dev`, execute atomic `Fs.rename_os` + `Fs.sync_dir_os`.
-2. **Cross-FS (`EXDEV`) copy + verify + atomic commit protocol:**
-   - **Capacity gate:** Query `StorageInfo.disk_space(dest_parent)` and abort cleanly if `available && available_bytes < source.size_bytes + reserve_bytes`.
-   - **Source lock/snapshot:** Open source `ReadNonBlock`, capture `pre_stat = Fs.stat_fd(src_fd)`, and compute/stream source `Blake3`.
-   - **Exclusive destination staging:** Open destination sibling temp file (`OpenHow.CreateNew`, `O_EXCL`) using a `1 MiB` reusable `Bytes` buffer, streaming chunks while computing destination `Blake3` over bytes actually read/written.
-   - **Durability & verification:** `Fs.sync(dst_fd, SyncMode.Ordered)`, close `dst_fd`, re-read destination (or verify written digest == source `Blake3` and `dst_len == pre_stat.len`), atomically `Fs.rename_os(tmp_dst, final_dst)`, and `Fs.sync_dir_os(dest_parent)`.
-   - **Source stability gate:** Re-check `post_stat = Fs.stat_fd(src_fd)` and `Fs.stat_follow_os(src_path)` against `pre_stat`. If the source changed mid-transfer (`FileChangedMidScan`), preserve the source, unlink the staged/committed destination if unsafe, and fail cleanly without data loss.
-   - **Final unlink & index update:** Only after all checks succeed, unlink source (`Fs.remove_os(src_path)`), sync source parent dir, and atomically update `VaultIndex` via `save_index`.
+1. **Pre-flight & symlink/`nlink` checks:**
+   - Never silently clobber an existing destination: without `--force`, same-FS moves MUST use `Fs.link_os(src, final_dst)` + `Fs.remove_os(src)` (avoiding `exists` -> `rename_os` TOCTOU races). Only `--force` may use `Fs.rename_os` overwrite.
+   - Always handle `std.os.EXDEV` on `link_os`/`rename_os` even when `source.identity.dev == dest_parent.dev` (Linux bind mounts/subvolumes).
+   - Explicitly handle symlinks (move link target vs relink vs refuse) and `nlink > 1` hard-linked sources (cross-FS move unlinks one name and duplicates storage unless `--break-hardlink` is confirmed).
+   - Group llama.cpp split shards (`*-NNNNN-of-MMMMM.gguf`) into a two-phase multi-shard transaction (unless `--allow-partial-shard` is explicitly set).
+2. **Two-phase cross-FS (`EXDEV`) copy + verify + commit protocol:**
+   - **Capacity gate:** Query `StorageInfo.disk_space(dest_parent)` and abort cleanly if `available && available_bytes < total_group_bytes + reserve_bytes` (summing all $N$ shards for multi-shard moves).
+   - **Phase A — Stage & sync all $N$ files:** For each source file $i \in 1..N$, open `ReadNonBlock`, capture `pre_stat[i] = Fs.stat_fd(src_fd[i])`, stream-copy via a `1 MiB` reusable buffer into an exclusive sibling temp file (`OpenHow.CreateNew`, `O_EXCL`) computing `src_blake3[i]`, flush with `Fs.sync(dst_fd[i], SyncMode.Ordered)`, close `dst_fd[i]`, and **re-read `tmp_dst[i]` from disk** to verify on-disk `dst_blake3[i] == src_blake3[i]` and `dst_len[i] == pre_stat[i].len`.
+   - **Phase B — Source stability gate BEFORE any destination rename:** Re-check `post_stat[i] = Fs.stat_fd(src_fd[i])` and `Fs.stat_follow_os(src_path[i])` against `pre_stat[i]` for **all** $N$ files. If ANY source changed mid-transfer (`FileChangedMidScan`), remove all `tmp_dst[i]` staging files, preserve all sources and any existing `final_dst[i]` untouched, and fail cleanly.
+   - **Phase C — Commit renames:** Only after Phases A and B pass for all $N$ files, atomically commit each `tmp_dst[i]` -> `final_dst[i]` via `Fs.link_os` (non-`--force`) or `Fs.rename_os` (`--force`), then `Fs.sync_dir_os(dest_parent)`.
+   - **Phase D — Final unlink & index update:** Only after Phase C succeeds, unlink each `src_path[i]` (`Fs.remove_os`), sync each source parent dir, and atomically update `VaultIndex` via `save_index`.

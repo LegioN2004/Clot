@@ -1,0 +1,260 @@
+# Blood v0.0.25 Phase 0 Research & Feasibility Report
+
+**Date:** 2026-12-28  
+**Pinned Compiler:** `blood 0.0.25 (store vintage #e480e909)` (`/home/dev/.blood/bin/blood`)  
+**Host Hardware / OS:** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 CPUs), `clang 21.1.8`, `ld.bfd 2.46` (no `github.com` DNS; zero external `pkg/*` dependencies)  
+**Experiment Package:** `/workspace/modelvault/phase0` (`phase0/package.blood`, `phase0/src/*.blood`, `phase0/tests/phase0_tests.blood`)
+
+---
+
+## 1. Executive Summary & Critical Findings for M1–M3
+
+All **19 feasibility topics** in `SPEC.md` §4 were implemented as real, executable Blood `v0.0.25` code under `phase0/` and verified against `blood check`, `blood lint`, `blood test`, `blood test --engine vm`, `blood run`, and `blood build`.
+
+### Key Architectural Decisions Confirmed by Phase 0
+
+1. **Zero-FFI `package.blood` (`StorageInfo.Host` via `df -Pk`):**
+   - A probe of `ffi: Ffi { symbols: ["statvfs"] }` with an `extern service` compiled and passed `blood check`, `blood lint`, and native `blood test` on Linux `x86_64`.
+   - However, `struct statvfs` has platform-dependent field widths (`sizeof = 112`, `fsblkcnt_t` is 8 bytes on Linux `x86_64` vs 4 bytes on Darwin, and absent on Windows). Keeping root `package.blood` **zero-FFI** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`) and querying disk space in `StorageInfo.Host` via `std.sys.Process.run` (`df -Pk <path>`) with graceful fallback avoids C struct ABI fragility while keeping ModelVault 100% pure Blood.
+2. **Forwarding `FaultFs` Layer Semantics:**
+   - `pub layer FaultFs(move state: Shared<Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } { ... .. }` compiles and forwards unimplemented operations cleanly via `..`.
+   - **Rule 1 (Omit `from {}`):** Layer operation signatures MUST omit `from {}` even when `std.sys.Fs` declares `from {}` (`open`, `open_mode_os`, `mmap_ro_os`, `mmap_ro_fd`).
+   - **Rule 2 (`*_os` Interception):** `Fs.write_atomic`, `Fs.write_durable`, and `Fs.copy_file` delegate to `AtomicFile`, calling `open_mode_os`, `rename_os`, `remove_os`, `stat_os`, and `sync_dir_os` rather than `open`/`rename`/`remove`. Any `FaultFs` layer must intercept both string-path and `*_os`/fd operations.
+   - **Rule 3 (Temp-file path behavior on `write_durable`):** `write_durable("/vault/index.json", ...)` opens a sibling temp file (not `"/vault/index.json"`), writes via `write_all(fd, ...)` (no path), syncs via `sync(fd, ...)`, and renames onto `to = "/vault/index.json"` (`rename_os`). Prefix rules on `Open` see the directory prefix (`"/vault/"`), while `Rename` sees the final destination path.
+   - **Rule 4 (`MutateOnRead` isolation):** `maybe_fail` must ignore `MutateOnRead` rules (`allow_mutate = false`) so path/metadata reads do not consume a `MutateOnRead` rule meant for `read_some_max`/`read_at`.
+3. **Zero-Allocation Streaming I/O & Release Speedup:**
+   - Reusing `std.bytes.Bytes` with `.clear()` inside `Fs.read_some_max` loops yields `loop_heap_allocs == 0` (`std.perf.heap_allocs()` delta).
+   - `--release --opt 3` increases BLAKE3 throughput by **14x** (`54 MiB/s` in `--dev` -> `758 MiB/s` in `--release --opt 3`) and shrinks the binary from `4.8M` (`--dev`) to `1.5M`.
+4. **VM Engine (`--engine vm`) Boundaries:**
+   - Pure tests (`T4`, `T18`), `std.Tape` property tests (`T4/18`), and `MemFs + Tasks.Deterministic` (`T13/15`) pass under `--engine vm`.
+   - Tests using `Shared.new_mutex` (`FaultFs`), `SimDisk()`/`SimFs`, `Stdio.Capture`, `std.r#test.MemFs.new()`, or `Host` report `refused: host effects require native execution` when forced to `--engine vm`. Default `blood test` auto-routes `Tape` tests to `vm` and native/mutex/`SimFs` tests to `native`, passing **19/19**.
+   - `--engine vm` rejects `--show-output` (`--engine vm cannot capture output`).
+5. **Typed Effect Boundaries in Tests:**
+   - Unlike `main()`, `test "..." { ... }` blocks do not auto-wire `std.sys.Host` layers. Host filesystem tests must explicitly wrap bodies in `provide { std.sys.Host } { ... }`.
+
+---
+
+## 2. Verification Gate Commands & Actual Outputs
+
+### `phase0` Gate (`check`, `lint`, `test`, `run`)
+
+```sh
+cd /workspace/modelvault/phase0
+blood check
+blood lint
+blood test
+```
+
+Actual output:
+```text
+ok: check
+ok: 0 lint findings
+query-v2 test scope=workspace
+phase0.tests.T4/18 property probe on Tape (VM) (depth 0, Direct) vm
+  pass cases=8
+ok listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3
+```
+
+Actual `blood run` (`--dev`) output:
+```text
+T1 creation: make_dir_all=true create_dir_exists=true create_new_exists=true trunc=true rwc=true
+T2 walk: files=1 dirs=3 symlinks=0 invalid=0 max_depth=3
+T3 stream: written=262144 read=262144 read_at=64 loop_allocs=0 cap=65536
+T4 binary: magic=GGUF ver=3 tensors=42 load_u64=true trunc=true bad_utf8=true
+T5 meta: len=262144 dev=97 ino=1391 nlink=1 mode=33188 df_avail=2004029440
+T6/7 links: sym=true follow=true broken=true eloop=true id_match=true nlink=2
+T8 hash(8MiB): b3=54MiB/s sha256=1155MiB/s xxh64=2306MiB/s allocs=0
+T9 atomic: replace=true durable=true af=true abort=true sym=true
+T10 move: same_fs_used_fallback=false
+T11 temp: pid=4736 n1=10220570036401616237 n2=5041527445041839980 clean=true
+T12 mmap: fd_len=16 os_len=16 empty_ok=true
+T13 conc: width=8 par_files=true par_sum=204 flock=true mutex=2
+T14 typed: typed-ok
+T18 json: rt=true cname=true csize=true bad_off=30
+Phase 0 native runner complete.
+```
+
+Actual `--release --opt 3` binary output (`phase0-rel`, 1.5M):
+```text
+T8 hash(8MiB): b3=758MiB/s sha256=878MiB/s xxh64=3006MiB/s allocs=0
+T15 memfs: nlink=1 dev=0 mode=0 hl_nlink=2
+T17 cli: before=true after=true ctx=true exit=2
+```
+
+---
+
+## 3. Detailed Experiments (Topics 1–19)
+
+### Topic 1: File & Directory Creation
+- **Module / Test:** `phase0.fs_ops.probe_creation` (`phase0/src/fs_ops.blood`), `T1 creation on SystemFs and MemFs` (`phase0/tests/phase0_tests.blood`)
+- **APIs Probed:** `Fs.make_dir_all`, `Fs.create_dir`, `Fs.open` with `OpenHow.{CreateNew, Truncate, ReadWriteCreate}`, `Fs.exists`, `Fs.stat`, `Fs.size`
+- **Observed Behavior:**
+  - `Fs.make_dir_all` is idempotent on existing directories on both `SystemFs` and `MemFs`.
+  - `Fs.create_dir` fails with `IoKind.Exists` when the directory already exists.
+  - `OpenHow.CreateNew` enforces `O_CREAT | O_EXCL` and fails `IoKind.Exists` on collision.
+  - `OpenHow.Truncate` resets file length to `0` before writing.
+  - `OpenHow.ReadWriteCreate` opens an existing file without truncating (`sz == 2`).
+- **Limitations:** None. `Fd` is `linear`, requiring `defer Fs.close_quiet(move fd)` when early `?` returns exist.
+
+### Topic 2: Recursive Directory Traversal
+- **Module / Test:** `phase0.fs_ops.walk_iterative` (`phase0/src/fs_ops.blood`), `T2 iterative traversal and non-UTF-8 entry via list_lossless`
+- **APIs Probed:** `Fs.list_lossless` (`DirListing { entries, invalid }`), `Fs.open_mode_os(OsPath.from_bytes(...))`, iterative `Vec<WalkItem>` stack (`loop`/`while` + `max_depth`)
+- **Observed Behavior:**
+  - Blood has no guaranteed tail-call elimination (`traps.md`), so an explicit `Vec<WalkItem>` stack avoids stack overflow on deep trees.
+  - `SystemFs` returns entries sorted by name; pushing children in reverse onto the LIFO stack preserves lexicographical visit order.
+  - Creating a file with raw invalid UTF-8 bytes `[0x62, 0x61, 0x64, 0xFF, 0x2E, 0x67, 0x67, 0x75, 0x66]` via `OsPath` on `SystemFs` yielded `listing.invalid.len() == 1` while `listing.entries` cleanly listed all valid UTF-8 siblings.
+- **Limitations:** `MemFs` and `SimFs` are UTF-8-only and inherit empty `invalid` via `list`.
+
+### Topic 3: Streaming Reads & Writes
+- **Module / Test:** `phase0.fs_ops.probe_streaming` (`phase0/src/fs_ops.blood`), `T3 streaming reads and writes with zero-alloc buffer reuse`
+- **APIs Probed:** `Fs.open`, `Fs.write_all(fd, buf.view_range(0, to_write))`, `Fs.read_some_max(fd, mut rbuf, chunk_size)`, `Fs.read_at`, `std.bytes.Bytes.with_capacity`, `Bytes.clear()`, `std.perf.heap_allocs()`
+- **Observed Behavior:**
+  - Pre-allocating `rbuf = Bytes.with_capacity(65_536)` and calling `rbuf.clear()` before each `read_some_max` read all `262_144` bytes with `loop_heap_allocs == 0` and final capacity unchanged at `65_536`.
+  - `Fs.read_at(fd, mid, 64, mut pbuf)` performs positional `pread` without altering the descriptor cursor.
+- **Limitations:** `std.sys.Fs.read_some_max` defaults to `ENOTSUP` on custom layers that do not override it, so `FaultFs` must override `read_some_max` explicitly. Also, `MemFs` / `SimFs` cap a single `read_some_max` read at `min(max_bytes, std.sys.READ_SPARE)`.
+
+### Topic 4: Binary File Parsing
+- **Module / Test:** `phase0.parse_hash.probe_binary_reader` (`phase0/src/parse_hash.blood`), `T4 binary reader and UTF-8 validation`, `T4/18 property probe on Tape (VM)`
+- **APIs Probed:** `std.bytes.Reader` (`new`, `take`, `u32_le`, `u64_le`, `skip`, `pos`), `std.bytes.load_u64_le`, `std.bytes.to_str`, `std.bytes.validate_utf8`
+- **Observed Behavior:**
+  - `Reader` methods return `Option<T>`, yielding `.None` cleanly on truncated input (`r.u64_le().is_none()`) without trapping.
+  - `std.bytes.validate_utf8` / `std.bytes.to_str` fail cleanly with `std.Malformed` on `[0xFF, 0xFE, 0xFD]`.
+  - Note: `blood lint` flags discarding the owned `str` returned by `std.bytes.to_str` (`discarded_allocating_call`); use `std.bytes.validate_utf8` for validation-only checks.
+
+### Topic 5: File Size & Filesystem Metadata (`Stat` + `statvfs` vs `df`)
+- **Module / Test:** `phase0.fs_ops.probe_metadata` (`phase0/src/fs_ops.blood`), `T5 metadata and df fallback` + scratch `statvfs` FFI probe
+- **APIs Probed:** `Fs.stat` (`lstat`), `Fs.stat_follow_os(OsPath.from_str(...))`, `Fs.stat_fd`, `Stat.{kind, len, dev, inode, inode_hi, nlink, mode, modified, changed}`, `std.sys.Process.run` (`df -Pk`), and scratch `ffi: Ffi { symbols: ["statvfs"] }`
+- **Observed Behavior:**
+  - On `SystemFs` (`TempDir`): `len=262144 dev=97 ino=1391 nlink=1 mode=33188` (`0100644`).
+  - `df -Pk <dir>` returned `df_avail=2004029440` with zero FFI.
+  - `statvfs` FFI probe also passed `blood check`/`blood lint`/`blood test` natively on Linux `x86_64` (`sizeof(struct statvfs) == 112`, `f_bsize/f_frsize/f_blocks/f_bfree/f_bavail` at 8-byte offsets `0..32`), but `struct statvfs` differs on Darwin (`fsblkcnt_t` is 4 bytes) and does not exist on Windows.
+- **Decision for M1–M3:** Keep root `package.blood` **zero-FFI** and implement `StorageInfo.Host` using `df -Pk` via `std.sys.Process` with graceful `available: false` fallback.
+
+### Topic 6: Symlinks & Hard Links
+- **Module / Test:** `phase0.fs_ops.probe_links_and_identity`, `T6 and T7 symlinks, ELOOP, hard links, and FileId on SystemFs and MemFs`
+- **APIs Probed:** `Fs.symlink`, `Fs.read_link`, `Fs.link_os`, `Fs.stat` (`lstat`), `Fs.stat_follow_os`
+- **Observed Behavior:**
+  - Both `SystemFs` and `MemFs` exhibit full parity for:
+    - `Fs.stat(sym)` returning `FileKind.Symlink` and `Fs.stat_follow_os(sym)` returning `FileKind.File`.
+    - Broken symlinks: `stat` succeeds with `FileKind.Symlink`; `stat_follow_os` fails `IoKind.NotFound`.
+    - Symlink loops (`loop_a -> loop_b`, `loop_b -> loop_a`): `stat_follow_os` fails `IoKind.Other { code: std.os.ELOOP }` (`40` on Linux).
+    - `Fs.link_os`: creates a hard link; both paths have `nlink == 2`.
+- **Limitations:** `Fs.symlink` fails `ENOSYS` on Windows and WASM.
+
+### Topic 7: File Identity & Shared Physical Storage
+- **Module / Test:** `phase0.fs_ops.probe_links_and_identity`, `T6 and T7 ...`
+- **APIs Probed:** `Stat.file_id()` -> `Option<FileId>`, `FileId.{dev, low, high}`, `Stat.nlink`
+- **Observed Behavior:**
+  - Hard-linked files share identical `FileId` (`hardlink_id_match == true`) and `nlink == 2` on **both** `SystemFs` (`dev > 0`) and `MemFs` (`dev == 0`, `inode > 0`).
+  - `Stat.file_id()` returns `.Some(FileId)` even when `dev == 0` on `MemFs`, enabling hard-link deduplication tests directly inside `MemFs`!
+
+### Topic 8: File Hashing (Streaming Throughput & Memory)
+- **Module / Test:** `phase0.parse_hash.probe_streaming_hashing`, `T8 streaming hashing Blake3 Sha256 Xxh64 constant memory`
+- **APIs Probed:** `std.hash.Blake3`, `std.crypto.Sha256`, `std.hash.Xxh64`, `std.perf.now_ns()`, `std.perf.heap_allocs()`
+- **Observed Behavior (8 MiB file, 1 MiB chunk buffer):**
+  - `--dev` (`-O0`): `BLAKE3 = 54 MiB/s`, `SHA-256 = 1155 MiB/s` (warm cache), `XXH64 = 2306 MiB/s`, `stream_heap_allocs = 0`.
+  - `--release --opt 3`: `BLAKE3 = 758 MiB/s` (14x faster than `--dev`), `SHA-256 = 878 MiB/s`, `XXH64 = 3006 MiB/s`, `stream_heap_allocs = 0`.
+  - Note: `std.hash.Blake3` and `std.crypto.Sha256` are pre-alpha unaudited stdlib implementations, suitable for content identification/integrity checksums only (not production cryptographic guarantees).
+
+### Topic 9: Atomic Rename & Durability
+- **Module / Test:** `phase0.fs_ops.probe_atomic`, `T9 atomic rename and symlink replacement`
+- **APIs Probed:** `Fs.write_atomic`, `Fs.write_durable(..., SyncMode.Ordered)`, `AtomicFile.{create, write_all, commit_durable, abort}`
+- **Observed Behavior:**
+  - `write_atomic` and `write_durable` atomically replace existing files and replace existing symlinks (`stat(sym).kind is .File`) **without** following or mutating the symlink target.
+  - `AtomicFile.abort(move af)` cleanly unlinks the temp file and leaves no destination file; `AtomicFile` is `linear`, so failure paths from `write_all` must explicitly consume it via `abort` before propagating errors.
+
+### Topic 10: Cross-Filesystem Movement (`EXDEV`)
+- **Module / Test:** `phase0.fs_ops.move_with_exdev_fallback`, `T10 cross-FS EXDEV fallback via FaultFs`
+- **APIs Probed:** `Fs.rename_os`, `Fs.copy_file`, `Fs.remove_os`, `std.os.EXDEV`
+- **Observed Behavior:**
+  - Same-FS `rename_os` succeeds directly (`used_fallback=false`).
+  - When `FaultFs` injects `IoKind.Other { code: std.os.EXDEV }` on `rename_os`, `move_with_exdev_fallback` catches `EXDEV`, copies atomically via `Fs.copy_file`, and removes the source (`used_fallback=true`, destination verified intact, source absent).
+
+### Topic 11: Temporary Files
+- **Module / Test:** `phase0.fs_ops.probe_tempfiles`, `T11 TempDir and temp_seed`
+- **APIs Probed:** `std.r#test.TempDir.with_prefix`, `TempDir.join`, `TempDir.close` / `close_quiet`, `Fs.temp_seed`, `OpenHow.CreateNew`
+- **Observed Behavior:**
+  - `TempDir` is `linear`; `defer std.r#test.TempDir.close_quiet(move tmp)` guarantees cleanup on exit/failure. When calling fallible `TempDir.close(move t)?`, inner errors must first run `close_quiet` via `try`/`match` so `t` is consumed once on all paths.
+  - `Fs.temp_seed` returns `(pid, monotonic_nonce)` on `SystemFs` (`pid=4736`, distinct nonces) and deterministic `(0, 0)` on `MemFs`.
+
+### Topic 12: Memory-Mapped Files
+- **Module / Test:** `phase0.fs_ops.probe_mmap`, `T12 mmap_ro_fd and mmap_ro_os on SystemFs and MemFs`
+- **APIs Probed:** `Fs.mmap_ro_fd`, `Fs.mmap_ro_os`, `std.ReadMap.{len, read_le, close}`
+- **Observed Behavior:**
+  - Both `mmap_ro_fd` and `mmap_ro_os` map the 16-byte GGUF fixture on `SystemFs` and `MemFs` (`MemFs` returns an owned point-in-time `Bytes` snapshot).
+  - **Empty-file edge case (0 bytes):** Both `SystemFs` and `MemFs` handle `mmap_ro_fd` on a 0-byte file cleanly (`empty_len == 0` or clean `IoError` without trapping).
+  - `std.ReadMap` is `linear` and must be closed via `std.ReadMap.close(move m)?` (which `fails { std.os.Errno }`).
+
+### Topic 13: Concurrent File Operations
+- **Module / Test:** `phase0.effects_faults.probe_concurrency`, `T13 concurrent file ops under PoolTasks`, `T13/15 deterministic concurrency under Tasks.Deterministic and MemFs (VM-safe)`
+- **APIs Probed:** `std.tasks.{PoolTasks, Tasks.Deterministic, Tasks.width, par_map_dynamic}`, `scope` + `fork` + `Task.join`, `Shared.new_mutex`, `with_mutex`, `Shared.release_mutex`, `Fs.with_lock(path, FlockMode.Exclusive)`
+- **Observed Behavior:**
+  - `PoolTasks`: `Tasks.width() == 8` on this 8-CPU host; concurrent `fork` tasks sharing `std.sys.Fs` and `Shared<Mutex<u64>>` (cloned via `counter.share()` **inside** the `fork` block with `defer Shared.release_mutex(move c)`) completed without data races.
+  - `par_map_dynamic`: takes `f: |T| -> U from {}` (no `needs { Fs }` in its closure), suitable for CPU-bound work-stealing; `scope` + `fork` is used when workers need `shareable` `std.sys.Fs`.
+  - `Tasks.Deterministic`: `Tasks.width() == 1`; runs fibers deterministically in `--engine vm` and inline natively.
+  - `Fs.with_lock` succeeds on `SystemFs` and `MemFs`.
+
+### Topic 14: Typed Filesystem Effects
+- **Module / Test:** `phase0.effects_faults.write_and_read_typed`, `T14 and T15 ...`
+- **APIs Probed:** `needs { std.sys.Fs }`, `provide { std.sys.MemFs }`, `provide { std.sys.Host }`
+- **Observed Behavior:**
+  - Functions declaring `needs { std.sys.Fs }` run identically under `Host` (`SystemFs`), `MemFs`, `SimFs`, and `FaultFs`.
+  - Compiler enforces capability boundaries at compile time (`service_wiring` if a `test` calls `TempDir` or `Fs` without `provide { std.sys.Host }` or `MemFs`).
+
+### Topic 15: In-Memory Filesystem Testing (`MemFs`, `Fs.Empty`, `SimFs`)
+- **Module / Test:** `phase0.effects_faults.probe_memfs_gaps`, `T14 and T15 ...`, `T16 SimFsFaults and sim_fs_cut_sweep`
+- **APIs Probed:** `std.sys.MemFs`, `std.r#test.MemFs.new()`, `std.sys.Fs.Empty`, `std.sys.SimFs` + `std.sim.SimDisk()`
+- **Observed Feature Matrix:**
+  - `std.sys.MemFs`: `nlink=1` (2 after `link_os`), `dev=0`, `mode=0`, `changed.ns=0`, `temp_seed=(0,0)`, UTF-8-only filenames, snapshot `ReadMap`, full symlink/hardlink/`FileId` support.
+  - `std.sys.Fs.Empty`: `list("/")` returns empty `[]` (NOT an error!), reads of other paths fail `NotFound`, all mutations fail `Denied`.
+  - `std.r#test.MemFs.new()`: standalone non-service handle for pure unit helpers (`make_dir_all`, `write`, `read_text`, `list`).
+  - `std.sys.SimFs` + `std.sim.SimDisk()`: full simulated block/file disk with configurable faults and crash-consistency sweeps.
+
+### Topic 16: Error Handling & Fault Injection (`FaultFs`, `SimFsFaults`, `sim_fs_cut_sweep`)
+- **Module / Test:** `phase0.effects_faults.{FaultFs, DurableIndexCutTarget}`, `T16 FaultFs ...`, `T16 SimFsFaults and sim_fs_cut_sweep`
+- **APIs Probed:** Forwarding `layer FaultFs(move state: Shared<Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } { ... .. }`, `std.sim.SimFsFaults`, `std.sim.Env.disk_faults`, `std.sim.CutSweepTarget`, `std.sim.sim_fs_cut_sweep`
+- **Observed Behavior:**
+  - `FaultFs` successfully intercepted `Denied` on `list`, `ENOSPC` on `write_all` inside `write_durable` (preserving prior valid `index.json`), `EXDEV` on `rename_os`, and `MutateOnRead` on `read_some_max` (mutating returned buffer bytes to simulate mid-scan file tampering).
+  - `SimFsFaults { eio_at: 0, space: 16 }` rejected an over-quota `write_durable` with `ENOSPC` while keeping the prior valid file intact.
+  - `sim_fs_cut_sweep()` with `DurableIndexCutTarget` swept crash cuts before and after every mutating/sync edge across `CUT_CRASH_SEEDS` and passed (`sweep.baseline() && sweep.passed() && sweep.edges() > 0 && sweep.checks() > 0`).
+
+### Topic 17: CLI Argument Parsing
+- **Module / Test:** `phase0.parse_hash.{ProbeCli, ProbeSubCmd, probe_cli}`, `T17 CLI derive and Stdio.Capture`
+- **APIs Probed:** `@derive(cli.Command)` on root struct wrapping global flags + subcommand enum (omitting `flag: true` on `bool`), `cli.parse_versioned`, `cli.show`, `cli.report`, `std.sys.Stdio.Capture`
+- **Observed Behavior:**
+  - Global flags (`--json`, `--quiet`) parse cleanly both **before** (`--json scan --path /tmp/a`) and **after** (`inspect model.gguf --ctx 8192 --quiet`) the subcommand.
+  - Invalid flags return `cli.Usage`; `cli.report(move u)` writes diagnostics to stderr and returns exit code `2`, verified deterministically in memory via `provide { std.sys.Stdio.Capture }`.
+
+### Topic 18: Persistent Storage & JSON
+- **Module / Test:** `phase0.parse_hash.{ProbeRecord, probe_json}`, `T18 JSON roundtrip, Cursor, and std.json.Bad`
+- **APIs Probed:** `@derive(std.Json)`, `std.json.encode_pretty`, `std.json.decode`, `std.json.Cursor`, `std.json.Bad.{offset, format_in}`
+- **Observed Behavior:**
+  - `encode_pretty` -> `decode` round-trips `ProbeRecord` with exact equality (`rt=true`).
+  - `Cursor` extracts typed fields zero-copy (`cname=true`, `csize=true`).
+  - Malformed JSON (`{"schema_version": 1, "name": }`) reports `bad_off=30` and formatted context via `b.format_in(src)`.
+
+### Topic 19: Native Compilation & Cross-Architecture Targets
+All builds were executed on `phase0.main` from `/workspace/modelvault/phase0`:
+
+| Command / Target | Compile / IR Status | Link / Run Outcome | Exact Observed Output / Constraint |
+|---|---|---|---|
+| `blood build phase0.main --dev` | Ok | **Ok** (`4.8M`) | `ok: built phase0.main.main` |
+| `blood build phase0.main --release --opt 3` | Ok | **Ok** (`1.5M`) | `ok: built phase0.main.main`; 14x BLAKE3 speedup |
+| `blood build phase0.main --release --opt 3 --lto thin` | Ok | **Ok** (`1.5M`) | `ok: built phase0.main.main` |
+| `--target x86_64-unknown-linux-gnu` | Ok | **Ok** | Links and executes natively on host |
+| `--target aarch64-unknown-linux-gnu` (`--emit ir` + link) | **IR Ok** (`56 shards`, `32M`) | **Link blocked** (no cross-linker/sysroot) | `ld.bfd: unrecognised emulation mode: aarch64linux` (nix-wrapped host `clang` lacks arm64 sysroot/lld) |
+| `--target wasm32-wasip1` (`--emit ir` + link) | **IR Ok** (`56 shards`, `27M`) | **Link blocked** (`wasm-ld` missing) | `could not start wasm-ld` (`$BLOOD_WASM_LD` unset; WASI also restricts I/O to `Stdio` and single-threaded `Tasks`) |
+| `--target x86_64-apple-darwin` | Codegen targeted `x86_64-apple-macosx15.0` | **Link blocked** (no Apple SDK/ld64) | `ld.bfd: unrecognised emulation mode: llvm` (macOS targets require Darwin SDK / `ld64` on macOS host) |
+
+---
+
+## 4. Language & Lint Pitfalls Cataloged for M1–M3
+
+1. **No imports (`use`), no `let mut`, no `/* */`, no `;`:** Always use qualified paths (`std.sys.Fs`), `let` (mutable until borrowed), `//` or `///` comments, and `std.r#test` (`test` is a keyword).
+2. **`blood-lint.json` (`{"lexicon": true}`) strictness:**
+   - Structs with all-`Copy` fields must derive `@derive(Copy)` (`unmarked_copy`).
+   - Binary packages flag `pub fn` reached only by tests as `unwired_export`; keep test-only helpers `priv fn` (sibling `*_tests.blood` files in the same namespace resolve free `priv fn` directly).
+   - Never use `catch { _ => () }` or `catch { _ => "" }` (`silent_catch` / `empty_catch_swallow`) or discard `try` (`silent_try_discard`); name concrete error types or propagate with `?`.
+3. **Linear resource hygiene:** `std.os.Fd`, `std.ReadMap`, `std.sys.AtomicFile`, `std.r#test.TempDir`, `std.tasks.Task`, and `std.sync.Shared<Mutex<T>>` must be consumed once on every branch (including error `?` exits) using `defer` / `errdefer` or explicit `try` + `match`.
+4. **Concurrency & `fork`:** Borrow `Shared<Mutex<T>>` into `fork { ... }` and call `.share()` inside the `fork`, releasing with `defer std.sync.Shared.release_mutex(move c)`. Avoid `return` inside `with_mutex` closures; bind a local flag and `break`.
+5. **Non-`Copy` `match move`:** Even with `match move`, some enum payloads behave as borrows (`view_escapes`); `.clone()` owned payloads like `Vec<u8>` when returning out of `match`.

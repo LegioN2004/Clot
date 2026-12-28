@@ -10,6 +10,8 @@ pub const MAX_STRING_LEN: u64 = 16_777_216
 pub const MAX_NESTED_DEPTH: u64 = 16
 pub const MAX_ARRAY_SKIP_BYTES: u64 = 67_108_864
 pub const MAX_METADATA_BYTES: u64 = 134_217_728
+pub const MAX_TENSOR_TABLE_BYTES: u64 = 134_217_728
+pub const MAX_ALIGNMENT: u64 = 1_048_576
 pub const READ_WINDOW_BYTES: u64 = 65_536
 pub const DEFAULT_ALIGNMENT: u64 = 32
 pub const GGML_MAX_DIMS: u32 = 4
@@ -436,12 +438,20 @@ priv fn read_int_as_u64(mut r: StreamReader, slice_bytes: [u8], version: u32, vt
     }
 }
 
+@derive(Copy, Eq)
+struct TensorRange {
+    start: u64
+    end: u64
+}
+
 priv fn is_arch_param_key(key: str) -> bool {
     key.ends_with(".context_length")
         || key.ends_with(".embedding_length")
         || key.ends_with(".block_count")
         || key.ends_with(".attention.head_count")
         || key.ends_with(".attention.head_count_kv")
+        || key.ends_with(".attention.key_length")
+        || key.ends_with(".attention.value_length")
 }
 
 priv fn apply_arch_kv(mut summary: modelvault.model.GgufSummary, key: str, val: u64) {
@@ -457,6 +467,10 @@ priv fn apply_arch_kv(mut summary: modelvault.model.GgufSummary, key: str, val: 
         summary.head_count = .Some(val)
     } else if key == "${arch}.attention.head_count_kv" {
         summary.head_count_kv = .Some(val)
+    } else if key == "${arch}.attention.key_length" {
+        summary.key_length = .Some(val)
+    } else if key == "${arch}.attention.value_length" {
+        summary.value_length = .Some(val)
     }
 }
 
@@ -636,12 +650,18 @@ priv fn parse_gguf_core(
                 }
             }
         } else if key == "general.alignment" {
-            if read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)? is .Some(al) {
-                if !is_power_of_two(al) {
-                    fail malformed(path, key_off, "general.alignment $al is not a positive power of two")
-                }
-                summary.alignment = al
+            let is_int = vtype == 0 || vtype == 2 || vtype == 4 || vtype == 5 || vtype == 10 || vtype == 11
+            if !is_int {
+                fail malformed(path, vtype_off, "general.alignment must be an integer (got type $vtype)")
             }
+            let al_opt = read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)?
+            let .Some(al) = al_opt else {
+                fail malformed(path, key_off, "general.alignment must be non-negative")
+            }
+            if !is_power_of_two(al) || al > MAX_ALIGNMENT {
+                fail malformed(path, key_off, "general.alignment $al must be a power of two in 1..=$MAX_ALIGNMENT")
+            }
+            summary.alignment = al
         } else if key == "tokenizer.ggml.tokens" {
             if vtype != 9 {
                 fail malformed(path, vtype_off, "tokenizer.ggml.tokens must be ARRAY (got type $vtype)")
@@ -656,7 +676,7 @@ priv fn parse_gguf_core(
                 if read_int_as_u64(mut r, slice_bytes, version, vtype, vtype_off)? is .Some(val) {
                     if !summary.architecture.is_empty() {
                         apply_arch_kv(mut summary, key, val)
-                    } else if pending_arch.len() < 32 {
+                    } else if pending_arch.len() < 1024 {
                         pending_arch.push(PendingArchKv { key, val })
                     }
                 }
@@ -694,6 +714,9 @@ priv fn parse_gguf_core(
                 skip_value(mut r, slice_bytes, version, vtype, vtype_off)?
             }
         }
+        if r.pos > MAX_METADATA_BYTES {
+            fail malformed(path, r.pos, "metadata section exceeds MAX_METADATA_BYTES ($MAX_METADATA_BYTES)")
+        }
     }
 
     // Resolve any architecture-prefixed keys seen before general.architecture
@@ -711,10 +734,15 @@ priv fn parse_gguf_core(
         fail malformed(path, r.pos, "tensor_count $tensor_count exceeds remaining file bytes")
     }
 
+    let meta_end = r.pos
     let tensors: Vec<TensorRecord> = if include_tensors { Vec.with_capacity(tensor_count) } else { [] }
+    let tensor_ranges: Vec<TensorRange> = if tensor_count > 1 { Vec.with_capacity(tensor_count) } else { [] }
     let max_tensor_end: u64 = 0
 
     for _t_idx in 0..tensor_count {
+        if r.pos - meta_end > MAX_TENSOR_TABLE_BYTES {
+            fail malformed(path, r.pos, "tensor table exceeds MAX_TENSOR_TABLE_BYTES ($MAX_TENSOR_TABLE_BYTES)")
+        }
         let t_off = r.pos
         let name = read_utf8_string(mut r, slice_bytes, version, MAX_STRING_LEN, mut scratch)?
         let nd_off = r.pos
@@ -758,6 +786,9 @@ priv fn parse_gguf_core(
         let tensor_end = add_u64(tensor_offset, tensor_bytes, path, offset_off, "tensor '$name' data end overflow")?
         if tensor_end > max_tensor_end {
             max_tensor_end = tensor_end
+        }
+        if tensor_count > 1 && tensor_bytes > 0 {
+            tensor_ranges.push(TensorRange { start: tensor_offset, end: tensor_end })
         }
 
         summary.total_tensor_elements = add_u64(
@@ -808,6 +839,32 @@ priv fn parse_gguf_core(
                 header_end,
                 "tensor data extends past EOF (requires $required_file_size bytes, file size is ${r.file_size})",
             )
+        }
+        let avail_payload = r.file_size - data_offset
+        if summary.total_tensor_bytes > avail_payload {
+            fail malformed(
+                path,
+                header_end,
+                "total tensor bytes (${summary.total_tensor_bytes}) exceed remaining payload bytes ($avail_payload)",
+            )
+        }
+        if tensor_ranges.len() > 1 {
+            tensor_ranges.sort_by { a, b =>
+                if a.start < b.start { return std.Ordering.Less }
+                if a.start > b.start { return std.Ordering.Greater }
+                if a.end < b.end { return std.Ordering.Less }
+                if a.end > b.end { return std.Ordering.Greater }
+                std.Ordering.Equal
+            }
+            for ri in 1..tensor_ranges.len() {
+                if tensor_ranges[ri].start < tensor_ranges[ri - 1].end {
+                    fail malformed(
+                        path,
+                        header_end,
+                        "overlapping tensor byte ranges (${tensor_ranges[ri - 1].start}..${tensor_ranges[ri - 1].end} and ${tensor_ranges[ri].start}..${tensor_ranges[ri].end})",
+                    )
+                }
+            }
         }
     }
 
@@ -921,9 +978,13 @@ pub fn default_assumptions(summary: modelvault.model.GgufSummary) -> modelvault.
 
 /// Estimate total RAM/VRAM requirements using explicit `SPEC.md` §5.5 formulas:
 /// - `weights_bytes`: `max(total_tensor_bytes, data_offset + total_tensor_bytes)`
-/// - `kv_cache_bytes`: exact GQA-aware formula when `block_count`, `embedding_length`,
-///   and `head_count` (> 0) are present; otherwise conservative fallback `(weights / 8) * ctx / 4096`.
+/// - `kv_cache_bytes`: exact GQA-aware formula `(key_dim + value_dim) * layers * n_kv * kv_dtype_bytes * ctx`
+///   using explicit `<arch>.attention.key_length`/`value_length` when present (falling back
+///   individually to `embedding_length / head_count`) when all required dimensions are `> 0`;
+///   otherwise conservative fallback `(weights / 8) * ctx / 4096`.
 /// - `runtime_overhead_bytes`: `overhead_base_bytes + (weights_bytes * overhead_pct) / 100`.
+/// - Note: `assumptions.batch_size` is validated and recorded for forward compatibility;
+///   in `v0.1.0`, the KV cache formula scales strictly with `context_len`.
 pub fn estimate_memory(
     summary: modelvault.model.GgufSummary,
     assumptions: modelvault.model.MemoryAssumptions,
@@ -963,29 +1024,38 @@ priv fn estimate_memory_with_weights(
     let kv_cache_exact = false
 
     if summary.block_count is .Some(layers) {
-        if summary.embedding_length is .Some(embd) {
-            if summary.head_count is .Some(heads) {
-                if heads > 0 {
-                    let n_kv = summary.head_count_kv ?? heads
-                    let head_dim = embd / heads
-                    let per_tok = (2u64)
-                        .saturating_mul(layers)
-                        .saturating_mul(n_kv)
-                        .saturating_mul(head_dim)
-                        .saturating_mul(assumptions.kv_dtype_bytes)
-                    kv_cache_bytes = per_tok.saturating_mul(assumptions.context_len)
-                    kv_cache_exact = true
-                }
+        if summary.head_count is .Some(heads) {
+            let n_kv = summary.head_count_kv ?? heads
+            let default_head_dim: u64 = match summary.embedding_length {
+                .Some(embd) if heads > 0 => embd / heads
+                _ => 0
+            }
+            let key_dim = summary.key_length ?? default_head_dim
+            let val_dim = summary.value_length ?? default_head_dim
+            if layers > 0 && n_kv > 0 && key_dim > 0 && val_dim > 0 && assumptions.kv_dtype_bytes > 0 {
+                let kv_dim = key_dim.saturating_add(val_dim)
+                let per_tok = kv_dim
+                    .saturating_mul(layers)
+                    .saturating_mul(n_kv)
+                    .saturating_mul(assumptions.kv_dtype_bytes)
+                kv_cache_bytes = per_tok.saturating_mul(assumptions.context_len)
+                kv_cache_exact = true
             }
         }
     }
 
     if !kv_cache_exact {
         let base_kv = weights_bytes / 8
-        kv_cache_bytes = (base_kv.saturating_mul(assumptions.context_len)) / 4096
+        kv_cache_bytes = match try std.u64.checked_mul(base_kv, assumptions.context_len) {
+            .Ok(prod) => prod / 4096
+            .Err(std.Overflow { .. }) => std.u64.MAX
+        }
     }
 
-    let pct_overhead = (weights_bytes.saturating_mul(assumptions.overhead_pct)) / 100
+    let pct_overhead = match try std.u64.checked_mul(weights_bytes, assumptions.overhead_pct) {
+        .Ok(prod) => prod / 100
+        .Err(std.Overflow { .. }) => std.u64.MAX
+    }
     let runtime_overhead_bytes = assumptions.overhead_base_bytes.saturating_add(pct_overhead)
     let total_bytes = weights_bytes.saturating_add(kv_cache_bytes).saturating_add(runtime_overhead_bytes)
 

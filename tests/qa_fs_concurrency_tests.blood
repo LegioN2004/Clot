@@ -1,0 +1,629 @@
+namespace modelvault.tests
+
+priv fn qa_write_pattern_file(path: str, len: u64, fill: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chunk_cap = if len < 65_536 { len } else { 65_536 }
+    let buf = std.bytes.Bytes.with_capacity(if chunk_cap == 0 { 1 } else { chunk_cap })
+    for i in 0..chunk_cap {
+        buf.push_byte(((i + fill.to_u64()) & 255).to_u8())
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let rem = len
+    while rem > 0 {
+        let n = if rem < chunk_cap { rem } else { chunk_cap }
+        std.sys.Fs.write_all(fd, buf.view_range(0, n))?
+        rem -= n
+    }
+}
+
+priv fn qa_has_diag_code(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa_entries_from_walk(
+    walk: modelvault.fs.WalkResult,
+    engine: modelvault.model.EngineKind,
+) -> Vec<modelvault.model.ModelEntry> {
+    let out: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(walk.entries.len())
+    for i in 0..walk.entries.len() {
+        let w = walk.entries.get_view(i)
+        let .Some(we) = w else { continue }
+        out.push(modelvault.model.ModelEntry {
+            id: we.path.clone(),
+            path: we.path.clone(),
+            resolved_path: we.resolved_path.clone(),
+            is_symlink: we.is_symlink,
+            size_bytes: we.size_bytes,
+            modified_ns: we.modified_ns,
+            changed_ns: we.changed_ns,
+            identity: we.identity,
+            engine,
+            format: modelvault.model.ModelFormat.from_path(we.path),
+        })
+    }
+    out
+}
+
+priv fn qa_make_index(tag: str, count: u64) -> modelvault.model.VaultIndex {
+    let entries: Vec<modelvault.model.ModelEntry> = []
+    for i in 0..count {
+        let b3 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        entries.push(modelvault.model.ModelEntry {
+            id: "blake3:$b3",
+            path: "/qa/$tag/m_$i.gguf",
+            size_bytes: 1024 + i,
+            modified_ns: 1_700_000_000_000_000_000,
+            changed_ns: 1_700_000_000_000_000_000,
+            identity: modelvault.model.FileIdentity { dev: 1, inode_low: 10 + i, inode_high: 0, nlink: 1 },
+            engine: modelvault.model.EngineKind.Custom,
+            format: modelvault.model.ModelFormat.Gguf,
+            model_name: "qa-$tag-$i",
+            blake3: .Some(b3),
+        })
+    }
+    modelvault.model.VaultIndex {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        created_at_ns: 1_700_000_000_000_000_000,
+        updated_at_ns: 1_700_000_000_000_000_000,
+        roots: [],
+        entries,
+        diagnostics: [],
+    }
+}
+
+priv fn qa_assert_index_corrupt(res: Result<modelvault.model.VaultIndex, modelvault.model.ModelVaultError>) {
+    match res {
+        .Err(e) => match e {
+            .IndexCorrupt { .. } => {}
+            _ => assert false
+        }
+        .Ok(_) => assert false
+    }
+}
+
+test "QA walk_tree max_depth, symlink follow flags, and non-dir/special roots" {
+    // 1. max_depth = 0, 1, and exceeding depth on MemFs
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/depth/d1/d2/d3")?
+        std.sys.Fs.write_atomic("/depth/r.gguf", b"r")?
+        std.sys.Fs.write_atomic("/depth/d1/a.gguf", b"a")?
+        std.sys.Fs.write_atomic("/depth/d1/d2/b.gguf", b"b")?
+        std.sys.Fs.write_atomic("/depth/d1/d2/d3/c.gguf", b"c")?
+
+        let w0 = modelvault.fs.walk_tree("/depth", modelvault.fs.WalkOptions { max_depth: 0 })
+        assert w0.entries.len() == 1
+        assert w0.entries[0].path == "/depth/r.gguf"
+        assert w0.dirs_visited == 1
+
+        let w1 = modelvault.fs.walk_tree("/depth", modelvault.fs.WalkOptions { max_depth: 1 })
+        assert w1.entries.len() == 2
+        assert w1.dirs_visited == 2
+
+        let w10 = modelvault.fs.walk_tree("/depth", modelvault.fs.WalkOptions { max_depth: 10 })
+        assert w10.entries.len() == 4
+        assert w10.dirs_visited == 4
+    }
+
+    // 2. follow_file_symlinks / follow_dir_symlinks and root kind edge cases on TempDir
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_walk_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let ext_dir = std.path.join(root, "ext_dir")
+        let scan_dir = std.path.join(root, "scan_dir")
+        std.sys.Fs.make_dir_all(ext_dir)?
+        std.sys.Fs.make_dir_all(scan_dir)?
+
+        let ext_file = std.path.join(ext_dir, "target.gguf")
+        let dir_child = std.path.join(ext_dir, "nested.gguf")
+        let _ = dir_child
+        std.sys.Fs.write_atomic(ext_file, b"EXT-TARGET")?
+        std.sys.Fs.write_atomic(std.path.join(scan_dir, "regular.gguf"), b"REG")?
+
+        let sym_file = std.path.join(scan_dir, "link_to_file.gguf")
+        let sym_dir = std.path.join(scan_dir, "link_to_dir")
+        std.sys.Fs.symlink(ext_file, sym_file)?
+        std.sys.Fs.symlink(ext_dir, sym_dir)?
+
+        let broken_root = std.path.join(root, "broken_root_link")
+        std.sys.Fs.symlink(std.path.join(root, "does_not_exist"), broken_root)?
+
+        // follow_file_symlinks: false, follow_dir_symlinks: true
+        let w_no_file_sym = modelvault.fs.walk_tree(
+            scan_dir,
+            modelvault.fs.WalkOptions { follow_file_symlinks: false, follow_dir_symlinks: true },
+        )
+        assert w_no_file_sym.entries.len() == 2 // regular.gguf + ext_dir/target.gguf via sym_dir
+
+        // follow_file_symlinks: true, follow_dir_symlinks: false
+        let w_no_dir_sym = modelvault.fs.walk_tree(
+            scan_dir,
+            modelvault.fs.WalkOptions { follow_file_symlinks: true, follow_dir_symlinks: false },
+        )
+        assert w_no_dir_sym.entries.len() == 2 // regular.gguf + link_to_file.gguf
+
+        // Both false
+        let w_neither = modelvault.fs.walk_tree(
+            scan_dir,
+            modelvault.fs.WalkOptions { follow_file_symlinks: false, follow_dir_symlinks: false },
+        )
+        assert w_neither.entries.len() == 1
+        assert !w_neither.entries[0].is_symlink
+
+        // Root = regular file
+        let w_reg = modelvault.fs.walk_tree(ext_file, modelvault.fs.WalkOptions {})
+        assert w_reg.entries.len() == 1
+        assert !w_reg.entries[0].is_symlink
+        assert w_reg.entries[0].resolved_path.is_none()
+        assert w_reg.dirs_visited == 0
+        assert w_reg.diagnostics.is_empty()
+
+        // Root = symlink -> file (followed vs unfollowed)
+        let w_sf_yes = modelvault.fs.walk_tree(sym_file, modelvault.fs.WalkOptions { follow_file_symlinks: true })
+        assert w_sf_yes.entries.len() == 1
+        assert w_sf_yes.entries[0].is_symlink
+        assert w_sf_yes.entries[0].resolved_path.is_some()
+        assert w_sf_yes.dirs_visited == 0
+
+        let w_sf_no = modelvault.fs.walk_tree(sym_file, modelvault.fs.WalkOptions { follow_file_symlinks: false })
+        assert w_sf_no.entries.is_empty()
+        assert w_sf_no.diagnostics.is_empty()
+
+        // Root = symlink -> dir (followed vs unfollowed)
+        let w_sd_yes = modelvault.fs.walk_tree(sym_dir, modelvault.fs.WalkOptions { follow_dir_symlinks: true })
+        assert w_sd_yes.entries.len() == 1
+        assert w_sd_yes.dirs_visited == 1
+
+        let w_sd_no = modelvault.fs.walk_tree(sym_dir, modelvault.fs.WalkOptions { follow_dir_symlinks: false })
+        assert w_sd_no.entries.is_empty()
+        assert w_sd_no.dirs_visited == 0
+
+        // Root = broken symlink
+        let w_broken = modelvault.fs.walk_tree(broken_root, modelvault.fs.WalkOptions {})
+        assert w_broken.entries.is_empty()
+        assert qa_has_diag_code(w_broken.diagnostics.view_of(), "broken_symlink")
+
+        // Root = non-existent path
+        let w_missing = modelvault.fs.walk_tree(std.path.join(root, "never_created"), modelvault.fs.WalkOptions {})
+        assert w_missing.entries.is_empty()
+        assert w_missing.diagnostics.is_empty()
+        assert w_missing.dirs_visited == 0
+    }
+}
+
+test "QA 0-byte file dedup exclusion and 0-byte hard-link preservation" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/zero")?
+        std.sys.Fs.write_atomic("/zero/e1.gguf", b"")?
+        std.sys.Fs.write_atomic("/zero/e2.gguf", b"")?
+        std.sys.Fs.link_os(
+            std.path.OsPath.from_str("/zero/e1.gguf"),
+            std.path.OsPath.from_str("/zero/e1_hl.gguf"),
+        )?
+
+        let walk = modelvault.fs.walk_tree("/zero", modelvault.fs.WalkOptions {})
+        assert walk.entries.len() == 3
+        let entries = qa_entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+
+        assert rep.duplicate_groups.is_empty()
+        assert rep.total_duplicate_files == 0
+        assert rep.total_recoverable_bytes == 0
+        assert rep.files_prefiltered == 0
+        assert rep.files_hashed == 0
+        assert rep.hard_linked_groups.len() == 1
+        assert rep.hard_linked_groups[0].size_bytes == 0
+        assert rep.hard_linked_groups[0].paths.len() == 2
+        assert rep.hard_linked_saved_bytes == 0
+    }
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_zero_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p1 = tmp.join("z1.gguf")?
+        let p2 = tmp.join("z2.gguf")?
+        let phl = tmp.join("z1_hl.gguf")?
+        std.sys.Fs.write_atomic(p1, b"")?
+        std.sys.Fs.write_atomic(p2, b"")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(p1), std.path.OsPath.from_str(phl))?
+
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        let entries = qa_entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let rep = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+
+        assert rep.duplicate_groups.is_empty()
+        assert rep.hard_linked_groups.len() == 1
+        assert rep.hard_linked_groups[0].size_bytes == 0
+        assert rep.hard_linked_groups[0].paths.len() == 2
+    }
+}
+
+test "QA PREFILTER_FULL_THRESHOLD exact boundaries and multi-chunk >1MiB streaming" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_bound_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // Exact boundary checks around PREFILTER_FULL_THRESHOLD (196_608):
+        // At 196_609, windows are head=[0..65_536), mid=[65_536..131_072), tail=[131_073..196_609),
+        // leaving offset 131_072 as the exact 1-byte blind spot between mid and tail.
+        let sizes: [u64; 3] = [196_607, 196_608, 196_609]
+        for sz in sizes {
+            let pa = tmp.join("a_${sz}.gguf")?
+            let pb = tmp.join("b_${sz}.gguf")?
+            qa_write_pattern_file(pa, sz, 3u8)?
+            qa_write_pattern_file(pb, sz, 3u8)?
+            {
+                let fd = std.sys.Fs.open(pb, std.sys.OpenHow.ReadWrite)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let _ = std.sys.Fs.write_at(fd, 131_072, [0xFEu8])?
+            }
+
+            let pfa = modelvault.hash.compute_prefilter_xxh64(pa)?
+            let pfb = modelvault.hash.compute_prefilter_xxh64(pb)?
+            if sz <= 196_608 {
+                assert pfa != pfb
+            } else {
+                assert pfa == pfb
+            }
+
+            let ea = qa_entries_from_walk(modelvault.fs.walk_tree(pa, modelvault.fs.WalkOptions {}), modelvault.model.EngineKind.Custom)
+            let eb = qa_entries_from_walk(modelvault.fs.walk_tree(pb, modelvault.fs.WalkOptions {}), modelvault.model.EngineKind.Custom)
+            let pair: Vec<modelvault.model.ModelEntry> = [ea[0].clone(), eb[0].clone()]
+            let rep = modelvault.dedup.find_duplicates(pair.view_of(), 2)
+            assert rep.files_prefiltered == 2
+            assert rep.duplicate_groups.is_empty()
+            if sz <= 196_608 {
+                assert rep.files_hashed == 0
+            } else {
+                assert rep.files_hashed == 2
+            }
+        }
+
+        // Multi-chunk streaming (> CHUNK_SIZE = 1_048_576): 1_572_864 bytes with 1-byte diff at 1_100_000
+        let big_sz: u64 = 1_572_864
+        let m1 = tmp.join("big1.gguf")?
+        let m2 = tmp.join("big2.gguf")?
+        let m3 = tmp.join("big_diff.gguf")?
+        qa_write_pattern_file(m1, big_sz, 9u8)?
+        qa_write_pattern_file(m2, big_sz, 9u8)?
+        qa_write_pattern_file(m3, big_sz, 9u8)?
+        {
+            let fd = std.sys.Fs.open(m3, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, 1_100_000, [0x77u8])?
+        }
+
+        let d1 = modelvault.hash.compute_full_hashes(m1, true)?
+        let d2 = modelvault.hash.compute_full_hashes(m2, true)?
+        let d3 = modelvault.hash.compute_full_hashes(m3, true)?
+        assert d1.blake3 == d2.blake3
+        assert d1.sha256 == d2.sha256
+        assert d1.blake3 != d3.blake3
+        assert d1.sha256 != d3.sha256
+
+        let w1 = modelvault.fs.walk_tree(m1, modelvault.fs.WalkOptions {})
+        let w2 = modelvault.fs.walk_tree(m2, modelvault.fs.WalkOptions {})
+        let w3 = modelvault.fs.walk_tree(m3, modelvault.fs.WalkOptions {})
+        let e1 = qa_entries_from_walk(w1, modelvault.model.EngineKind.Custom)
+        let e2 = qa_entries_from_walk(w2, modelvault.model.EngineKind.Custom)
+        let e3 = qa_entries_from_walk(w3, modelvault.model.EngineKind.Custom)
+        let big_entries: Vec<modelvault.model.ModelEntry> = [e1[0].clone(), e2[0].clone(), e3[0].clone()]
+        let big_rep = modelvault.dedup.find_duplicates(big_entries.view_of(), 2)
+        assert big_rep.files_prefiltered == 3
+        assert big_rep.files_hashed == 3
+        assert big_rep.duplicate_groups.len() == 1
+        assert big_rep.duplicate_groups[0].entries.len() == 2
+        assert big_rep.total_recoverable_bytes == big_sz
+    }
+}
+
+test "QA read_at_exact short-read resilience and MutateOnRead on >192 KiB prefilter" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/sr")?
+        let p = "/sr/large.gguf"
+        let p_twin = "/sr/twin.gguf"
+        qa_write_pattern_file(p, 262_144, 5u8)?
+        qa_write_pattern_file(p_twin, 262_144, 5u8)?
+
+        let baseline_pf = modelvault.hash.compute_prefilter_xxh64(p)?
+
+        // Exact first 4096 bytes of /sr/large.gguf to simulate a valid short read on read_at
+        let first_4k = std.bytes.Bytes.with_capacity(4096)
+        {
+            let fd = std.sys.Fs.open(p, std.sys.OpenHow.ReadNonBlock)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let got = std.sys.Fs.read_at(fd, 0, 4096, mut first_4k)?
+            assert got == 4096
+        }
+
+        // Inject short-read (4096 instead of 65_536) on head window read_at; read_at_exact must loop and match baseline
+        let sr_rule = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: std.bytes.Bytes.into_vec(move first_4k) },
+            remaining: 1,
+        }
+        let fst_sr = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move sr_rule] })
+        let pf_after_short = provide { modelvault.fs.FaultFs(move fst_sr) } {
+            modelvault.hash.compute_prefilter_xxh64(p)?
+        }
+        assert pf_after_short == baseline_pf
+
+        // MutateOnRead returning 0 bytes on >192 KiB prefilter -> FileChangedMidScan
+        let zero_rule = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: [] },
+            remaining: 1,
+        }
+        let fst_zero = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move zero_rule] })
+        let got_zero_err = provide { modelvault.fs.FaultFs(move fst_zero) } {
+            try {
+                let _ = modelvault.hash.compute_prefilter_xxh64(p)?
+                false
+            } catch {
+                modelvault.model.ModelVaultError.FileChangedMidScan { .. } => true
+                other => fail other
+            }
+        }
+        assert got_zero_err
+
+        // MutateOnRead returning >65_536 bytes on >192 KiB prefilter -> FileChangedMidScan (got > remaining)
+        let over_buf = std.bytes.Bytes.with_capacity(65_540)
+        for _i in 0..65_540u64 {
+            over_buf.push_byte(0xAA)
+        }
+        let over_rule = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: std.bytes.Bytes.into_vec(move over_buf) },
+            remaining: 1,
+        }
+        let fst_over = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move over_rule] })
+        let got_over_err = provide { modelvault.fs.FaultFs(move fst_over) } {
+            try {
+                let _ = modelvault.hash.compute_prefilter_xxh64(p)?
+                false
+            } catch {
+                modelvault.model.ModelVaultError.FileChangedMidScan { .. } => true
+                other => fail other
+            }
+        }
+        assert got_over_err
+
+        // MutateOnRead during find_duplicates prefilter (>192 KiB) flags file_changed_mid_scan cleanly
+        let walk = modelvault.fs.walk_tree("/sr", modelvault.fs.WalkOptions {})
+        let entries = qa_entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        let dup_rule = modelvault.fs.FaultRule {
+            match_prefix: "",
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: [] },
+            remaining: 1,
+        }
+        let fst_dup = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move dup_rule] })
+        let dup_rep = provide { modelvault.fs.FaultFs(move fst_dup) } {
+            modelvault.dedup.find_duplicates(entries.view_of(), 1)
+        }
+        assert dup_rep.skipped_changed_files == 1
+        assert qa_has_diag_code(dup_rep.diagnostics.view_of(), "file_changed_mid_scan")
+    }
+}
+
+test "QA stale-cache same-length in-place overwrite vs valid cache hit in find_duplicates" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_cache_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let p1 = tmp.join("m1.gguf")?
+        let p2 = tmp.join("m2.gguf")?
+        qa_write_pattern_file(p1, 262_144, 11u8)?
+        qa_write_pattern_file(p2, 262_144, 11u8)?
+
+        let d1 = modelvault.hash.compute_full_hashes(p1, false)?
+        let d2 = modelvault.hash.compute_full_hashes(p2, false)?
+        let walk = modelvault.fs.walk_tree(tmp.path(), modelvault.fs.WalkOptions {})
+        let entries = qa_entries_from_walk(walk, modelvault.model.EngineKind.Custom)
+        for i in 0..entries.len() {
+            if entries[i].path == p1 {
+                entries[i].blake3 = .Some(d1.blake3.clone())
+            } else {
+                entries[i].blake3 = .Some(d2.blake3.clone())
+            }
+        }
+
+        // 1. Valid cache hit: unchanged stat -> files_hashed == 0
+        let rep_hit = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+        assert rep_hit.files_hashed == 0
+        assert rep_hit.duplicate_groups.len() == 1
+        assert rep_hit.total_recoverable_bytes == 262_144
+
+        // 2. Same-length in-place overwrite outside prefilter windows (offset 70_000) + bumped mtime
+        {
+            let fd = std.sys.Fs.open(p1, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, 70_000, [0xDDu8])?
+        }
+        let target_idx: u64 = if entries[0].path == p1 { 0 } else { 1 }
+        let bumped = std.time.Timestamp { ns: entries[target_idx].modified_ns + 5_000_000_000 }
+        std.sys.Fs.set_times(p1, std.sys.FileTime.At { value: bumped }, std.sys.FileTime.At { value: bumped })?
+
+        // Prefilter still collides, but live_stat_matches_entry MUST reject cached BLAKE3 for p1!
+        let rep_stale = modelvault.dedup.find_duplicates(entries.view_of(), 2)
+        assert rep_stale.files_hashed == 1
+        assert rep_stale.duplicate_groups.is_empty()
+        assert rep_stale.total_recoverable_bytes == 0
+    }
+}
+
+test "QA hash_candidates_parallel edge cases and order preservation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_par_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // Empty list across concurrency = 0, 1, 4
+        let empty_paths: Vec<str> = []
+        for conc in [0u64, 1u64, 4u64] {
+            let res = modelvault.hash.hash_candidates_parallel(empty_paths.view_of(), true, conc)
+            assert res.is_empty()
+        }
+
+        let p0 = tmp.join("v0.gguf")?
+        let p1_missing = tmp.join("missing.gguf")?
+        let p2_dir = tmp.join("subdir")?
+        let p3 = tmp.join("v3.gguf")?
+        let p4_empty = tmp.join("empty.gguf")?
+
+        std.sys.Fs.make_dir_all(p2_dir)?
+        qa_write_pattern_file(p0, 8192, 1u8)?
+        qa_write_pattern_file(p3, 16_384, 2u8)?
+        std.sys.Fs.write_atomic(p4_empty, b"")?
+
+        let exp0 = modelvault.hash.compute_full_hashes(p0, true)?
+        let exp3 = modelvault.hash.compute_full_hashes(p3, true)?
+        let exp4 = modelvault.hash.compute_full_hashes(p4_empty, true)?
+
+        let inputs: Vec<str> = [p0.clone(), p1_missing.clone(), p2_dir.clone(), p3.clone(), p4_empty.clone()]
+        for conc in [0u64, 1u64, 4u64] {
+            let out = modelvault.hash.hash_candidates_parallel(inputs.view_of(), true, conc)
+            assert out.len() == 5
+            for i in 0..5u64 {
+                assert out[i].path == inputs[i]
+            }
+            assert out[0].digest == .Some(exp0.clone()) && out[0].error.is_none()
+            assert out[1].digest.is_none() && !out[1].changed_mid_scan && out[1].error.is_some()
+            assert out[2].digest.is_none() && !out[2].changed_mid_scan && out[2].error.is_some()
+            assert out[3].digest == .Some(exp3.clone()) && out[3].error.is_none()
+            assert out[4].digest == .Some(exp4.clone()) && out[4].error.is_none()
+        }
+    }
+}
+
+test "QA cross-FS EXDEV on rename preserves prior index and read-only ops leave model files untouched" {
+    // 1. FaultKind.Exdev on Rename preserves prior index.json
+    provide { std.sys.MemFs } {
+        let idx_path = "/exdev/index.json"
+        let v1 = qa_make_index("v1", 1)
+        let v2 = qa_make_index("v2", 2)
+        modelvault.index.save_index(idx_path, v1)?
+
+        let rule = modelvault.fs.FaultRule {
+            match_prefix: idx_path.clone(),
+            op: modelvault.fs.FaultOp.Rename,
+            kind: modelvault.fs.FaultKind.Exdev,
+            remaining: 1,
+        }
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule] })
+        let res = provide { modelvault.fs.FaultFs(move fst) } {
+            try modelvault.index.save_index(idx_path, v2)
+        }
+        assert res is .Err(e) && e is .Io { .. }
+        assert modelvault.index.load_index(idx_path)? == v1
+    }
+
+    // 2. Verify 0 user model files are modified across scan / duplicates / verify
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa_ro_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            std.sys.Env.Test.set("HOME", tmp.path())
+            std.sys.Env.Test.set("XDG_STATE_HOME", std.path.join(tmp.path(), "state"))
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", std.path.join(tmp.path(), "cfg"))
+
+            let models_dir = tmp.join("models")?
+            std.sys.Fs.make_dir_all(models_dir)?
+            let f1 = std.path.join(models_dir, "m1.safetensors")
+            let f2 = std.path.join(models_dir, "m2.safetensors")
+            std.sys.Fs.write_atomic(f1, b"MODEL-BYTES-IMMUTABLE-001")?
+            std.sys.Fs.write_atomic(f2, b"MODEL-BYTES-IMMUTABLE-001")?
+
+            let st1_before = std.sys.Fs.stat(f1)?
+            let st2_before = std.sys.Fs.stat(f2)?
+            let b1_before = std.sys.Fs.read(f1)?
+            let b2_before = std.sys.Fs.read(f2)?
+
+            let idx_path = tmp.join("state/index.json")?
+            let global = modelvault.ops.GlobalOptions { index: .Some(idx_path.clone()), quiet: true }
+
+            let _ = modelvault.ops.run_scan(
+                modelvault.ops.ScanOptions { paths: [models_dir.clone()], hash: true, sha256: true },
+                global,
+            )?
+            let _ = modelvault.ops.run_duplicates(modelvault.ops.DuplicatesOptions {}, global)?
+            let vres = modelvault.ops.run_verify(modelvault.ops.VerifyOptions { all: true }, global)?
+            assert vres.ok == 2 && vres.failures.is_empty()
+
+            let st1_after = std.sys.Fs.stat(f1)?
+            let st2_after = std.sys.Fs.stat(f2)?
+            assert st1_after.len == st1_before.len
+            assert st1_after.modified == st1_before.modified
+            assert st1_after.file_id() == st1_before.file_id()
+            assert st2_after.len == st2_before.len
+            assert st2_after.modified == st2_before.modified
+            assert st2_after.file_id() == st2_before.file_id()
+            assert std.sys.Fs.read(f1)? == b1_before
+            assert std.sys.Fs.read(f2)? == b2_before
+        }
+    }
+}
+
+test "QA IndexCorrupt edge cases, stale temp symlink/dir preservation, and empty env vars" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/idx_edge")?
+        std.sys.Fs.write_atomic("/idx_edge/arr.json", b"[]")?
+        qa_assert_index_corrupt(try modelvault.index.load_index("/idx_edge/arr.json"))
+
+        std.sys.Fs.write_atomic("/idx_edge/null.json", b"null")?
+        qa_assert_index_corrupt(try modelvault.index.load_index("/idx_edge/null.json"))
+
+        std.sys.Fs.write_atomic("/idx_edge/bad_entry.json", b"{\"schema_version\": 1, \"entries\": [{\"id\": \"x\"}]}")?
+        qa_assert_index_corrupt(try modelvault.index.load_index("/idx_edge/bad_entry.json"))
+
+        // Empty env vars fall back cleanly
+        std.sys.Env.Test.set("MODELVAULT_INDEX", "")
+        std.sys.Env.Test.set("MODELVAULT_CONFIG", "")
+        std.sys.Env.Test.set("XDG_STATE_HOME", "")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        std.sys.Env.Test.set("HOME", "")
+        assert modelvault.index.resolve_index_path(.None) == ".local/state/modelvault/index.json"
+        assert modelvault.index.resolve_config_path(.None) == ".config/modelvault/config.json"
+
+        std.sys.Env.Test.set("HOME", "/vhome")
+        assert modelvault.index.resolve_index_path(.None) == "/vhome/.local/state/modelvault/index.json"
+        assert modelvault.index.resolve_config_path(.None) == "/vhome/.config/modelvault/config.json"
+    }
+
+    // Symlink and directory preservation in cleanup_stale_temp_files
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa_stale_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let idx_path = tmp.join("index.json")?
+        modelvault.index.save_index(idx_path, qa_make_index("keep", 1))?
+
+        let stale_file = tmp.join("index.json.tmp-77")?
+        let stale_dir = tmp.join("modelvault-tmp-dir")?
+        let stale_sym = tmp.join(".index.json.blood-tmp-sym")?
+
+        std.sys.Fs.write_atomic(stale_file, b"leftover")?
+        std.sys.Fs.make_dir_all(stale_dir)?
+        std.sys.Fs.symlink(idx_path, stale_sym)?
+
+        let found = modelvault.index.find_stale_temp_files(idx_path)
+        assert found.len() == 1
+        assert found[0] == stale_file
+
+        let removed = modelvault.index.cleanup_stale_temp_files(idx_path)
+        assert removed.len() == 1
+        assert removed[0] == stale_file
+        assert !(std.sys.Fs.exists(stale_file)?)
+        assert std.sys.Fs.exists(stale_dir)?
+        assert std.sys.Fs.exists(stale_sym)?
+        assert std.sys.Fs.exists(idx_path)?
+    }
+}

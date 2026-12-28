@@ -1,0 +1,108 @@
+namespace phase0.main
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    try {
+        let tmp = std.r#test.TempDir.with_prefix("mv_phase0_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // 1. Creation
+        let cr = phase0.fs_ops.probe_creation(root)?
+        std.sys.Stdio.write_out("T1 creation: make_dir_all=${cr.make_dir_all_idempotent} create_dir_exists=${cr.create_dir_existing_fails_exists} create_new_exists=${cr.create_new_fails_exists} trunc=${cr.truncate_resets_len} rwc=${cr.rw_create_preserves_existing}\n")?
+
+        // 2. Traversal
+        let ws = phase0.fs_ops.walk_iterative(root, 16)?
+        std.sys.Stdio.write_out("T2 walk: files=${ws.files} dirs=${ws.dirs} symlinks=${ws.symlinks} invalid=${ws.invalid_names} max_depth=${ws.max_depth_seen}\n")?
+
+        // 3. Streaming
+        let sp = std.path.join(root, "stream.bin")
+        let sr = phase0.fs_ops.probe_streaming(sp, 262_144, 65_536)?
+        std.sys.Stdio.write_out("T3 stream: written=${sr.bytes_written} read=${sr.bytes_read_stream} read_at=${sr.bytes_read_at} loop_allocs=${sr.loop_heap_allocs} cap=${sr.buffer_cap_final}\n")?
+
+        // 4. Binary reader
+        let br = phase0.parse_hash.probe_binary_reader()
+        std.sys.Stdio.write_out("T4 binary: magic=${br.magic_str} ver=${br.version} tensors=${br.tensor_count} load_u64=${br.load_u64_matches} trunc=${br.truncated_returns_none} bad_utf8=${br.bad_utf8_fails_malformed}\n")?
+
+        // 5. Metadata
+        let mr = phase0.fs_ops.probe_metadata(sp, root)?
+        std.sys.Stdio.write_out("T5 meta: len=${mr.len} dev=${mr.dev} ino=${mr.inode} nlink=${mr.nlink} mode=${mr.mode} df_avail=${mr.df_avail_bytes}\n")?
+
+        // 6 & 7. Links & Identity
+        let lr_dir = std.path.join(root, "links")
+        std.sys.Fs.make_dir_all(lr_dir)?
+        let lr = phase0.fs_ops.probe_links_and_identity(lr_dir)?
+        std.sys.Stdio.write_out("T6/7 links: sym=${lr.link_lstat_is_symlink} follow=${lr.link_follow_is_file} broken=${lr.broken_follow_not_found} eloop=${lr.loop_detected_eloop} id_match=${lr.hardlink_id_match} nlink=${lr.hardlink_nlink}\n")?
+
+        // 8. Streaming hashing (8 MiB)
+        let hp = std.path.join(root, "hash_8m.bin")
+        let hr = phase0.parse_hash.probe_streaming_hashing(hp, 8_388_608, 1_048_576)?
+        std.sys.Stdio.write_out("T8 hash(8MiB): b3=${hr.blake3_mib_s}MiB/s sha256=${hr.sha256_mib_s}MiB/s xxh64=${hr.xxh64_mib_s}MiB/s allocs=${hr.stream_heap_allocs}\n")?
+
+        // 9. Atomic
+        let ar_dir = std.path.join(root, "atomic")
+        std.sys.Fs.make_dir_all(ar_dir)?
+        let ar = phase0.fs_ops.probe_atomic(ar_dir)?
+        std.sys.Stdio.write_out("T9 atomic: replace=${ar.write_atomic_replaced} durable=${ar.write_durable_ok} af=${ar.atomic_file_committed} abort=${ar.atomic_file_aborted_clean} sym=${ar.symlink_replaced_not_followed}\n")?
+
+        // 10. Cross-FS helper
+        let src_m = std.path.join(root, "mv_src.bin")
+        let dst_m = std.path.join(root, "mv_dst.bin")
+        std.sys.Fs.write_atomic(src_m, b"move-me")?
+        let used_fb = phase0.fs_ops.move_with_exdev_fallback(src_m, dst_m)?
+        std.sys.Stdio.write_out("T10 move: same_fs_used_fallback=${used_fb}\n")?
+
+        // 11. Temp files
+        let tr = phase0.fs_ops.probe_tempfiles()?
+        std.sys.Stdio.write_out("T11 temp: pid=${tr.seed_pid} n1=${tr.seed_nonce_a} n2=${tr.seed_nonce_b} clean=${tr.cleaned_up}\n")?
+
+        // 12. Mmap
+        let mm_dir = std.path.join(root, "mmap")
+        std.sys.Fs.make_dir_all(mm_dir)?
+        let mmr = phase0.fs_ops.probe_mmap(mm_dir)?
+        std.sys.Stdio.write_out("T12 mmap: fd_len=${mmr.fd_map_len} os_len=${mmr.os_map_len} empty_ok=${mmr.empty_file_handled_cleanly}\n")?
+
+        // 13. Concurrency
+        let cc_dir = std.path.join(root, "conc")
+        std.sys.Fs.make_dir_all(cc_dir)?
+        let ccr = provide { std.tasks.PoolTasks } {
+            phase0.effects_faults.probe_concurrency(cc_dir)?
+        }
+        std.sys.Stdio.write_out("T13 conc: width=${ccr.tasks_width} par_files=${ccr.parallel_files_ok} par_sum=${ccr.par_map_sum} flock=${ccr.flock_ok} mutex=${ccr.mutex_counter}\n")?
+
+        // 14. Typed FS effects (Host)
+        let typed_p = std.path.join(root, "typed.txt")
+        let typed_val = phase0.effects_faults.write_and_read_typed(typed_p, "typed-ok")?
+        std.sys.Stdio.write_out("T14 typed: ${typed_val}\n")?
+
+        // 15. MemFs gap probe
+        let mr_mem = provide { std.sys.MemFs } {
+            phase0.effects_faults.probe_memfs_gaps()?
+        }
+        std.sys.Stdio.write_out("T15 memfs: nlink=${mr_mem.memfs_nlink} dev=${mr_mem.memfs_dev} mode=${mr_mem.memfs_mode} hl_nlink=${mr_mem.memfs_hardlink_nlink}\n")?
+
+        // 17. CLI
+        let clir = phase0.parse_hash.probe_cli()
+        std.sys.Stdio.write_out("T17 cli: before=${clir.parsed_before_subcmd} after=${clir.parsed_after_subcmd} ctx=${clir.inspect_ctx_ok} exit=${clir.invalid_exit_code}\n")?
+
+        // 18. JSON
+        let jr = phase0.parse_hash.probe_json()
+        std.sys.Stdio.write_out("T18 json: rt=${jr.roundtrip_eq} cname=${jr.cursor_name_ok} csize=${jr.cursor_size_ok} bad_off=${jr.bad_json_offset}\n")?
+
+        // 16 probes run under FaultFs/SimFs in `blood test`
+        std.sys.Stdio.write_out("Phase 0 native runner complete.\n")?
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("phase0 io error ($path): $kind")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("phase0 malformed error")
+            1
+        }
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("phase0 errno error")
+            1
+        }
+    }
+}

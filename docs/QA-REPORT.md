@@ -1656,3 +1656,40 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 - **Symlinked `OLLAMA_MODELS` / `cfg.ollama_dir` (Info — `src/migrate.blood:142-170`):** `collect_ollama_root_prefixes` normalizes root strings lexically without also adding `Fs.resolve(...)`. For a custom-named symlinked `OLLAMA_MODELS` (`sym_env_store -> env_store`), targeting `env_store/manifests-v3/via_real.gguf` exited `0` (while `blobs/`, `manifests/`, `manifests-v2/`, and `ollama/metadata/` remain blocked). Consider pushing `Fs.resolve(od)` alongside lexical paths in a future pass (helpful on macOS `/tmp -> /private/tmp`).
 - **Over-broad `/blobs/` note (Info — `src/migrate.blood:213`):** `is_ollama_blob_path` now blocks any path containing `/blobs/` regardless of engine (safe and intentional for `QA-043`, minor UX caveat if a user names a custom directory `blobs/`).
 - **Next Action:** Run macOS Sequoia (`aarch64-apple-darwin`, case-insensitive APFS) re-verification against `563efee68a77c07aad2d5281b79ca07849a47ed5` covering `QA-042`, `QA-043`, `QA-045` (`phase0` `19/19`), `v0.2.0` mutating commands, and `v0.3.0` inspectors/`config`/`--watch` before tagging `v0.3.0`.
+
+---
+
+## 19. External macOS Sequoia APFS Gate & Final `v0.2.0` + `v0.3.0` Sign-Off (`563efee`)
+
+**Reviewed Commit SHA:** `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`, `agent/dev`; source identical at `da3b399`)  
+**Evidence Provenance:** User-supplied macOS Sequoia gate output *(not independently executed on macOS hardware by this Linux WSL2 container; combined with independent Linux `x86_64` verification in §18)*  
+**macOS Host:** `macOS Sequoia 15.8.3 (24H241)`, `aarch64-apple-darwin` (`10` cores, `32 GiB` RAM, case-insensitive APFS `/dev/disk3s5`)  
+**Toolchain:** `blood 0.0.25 (store vintage #e480e909)` | `Apple clang version 17.0.0 (clang-1700.4.4.1)` | Release binary `2,343,495` B Mach-O `arm64` (`0.3.0`, native without `BLOOD_CPU=generic`)
+
+### 19.1 Final Verdict: **`PASS` — Approved for `v0.2.0` + `v0.3.0` Release**
+
+*(Approved on **`x86_64-unknown-linux-gnu`** and **`aarch64-apple-darwin` (macOS Sequoia APFS)** only. Does **not** claim verification of `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, or real cross-volume macOS `EXDEV` `move`, which remain `NOT TESTED`.)*
+
+### 19.2 Supplied macOS Sequoia (`563efee`) Gate & Smoke Summary
+
+| Area / Check | RC | Status & Evidence |
+|---|---|---|
+| **Build, Lint & Tests** | `0` | **`PASS`** — `blood load`/`check`/`lint` (`0` err/warn, `7` pre-existing `src/` advice); `blood test` **`75/75`**; VM **`3/3`** (`cases=8`); `phase0` **`19/19` on APFS (`QA-045` closed)**; release binary `2,343,495` B (`0.3.0`). |
+| **`blood bench` (`-O3`, macOS arm64)** | `0` | **`PASS`** — `bench_blake3_1mb` `348,641 ns` (`3,007.6 MB/s`, `2.6 MiB`), `bench_gguf_parse_header` `5,124.8 ns` (`1,923.2 MB/s`, `1.7 MiB`), `bench_index_json_100` `482,982 ns` (`469.1 MB/s`, `2.6 MiB`), `bench_index_json_1000` `5,013,667 ns` (`452.0 MB/s`, `24.4 MiB`), `bench_sha256_1mb` `366,456 ns` (`2,861.4 MB/s`, `2.5 MiB`), `bench_xxh64_1mb` `40,323 ns` (`26,004.3 MB/s`, `2.5 MiB`). |
+| **`QA-042` (High — case-insensitive APFS)** | `1` / `0` | **`PASS` (Closed)** — `9/9` uppercase/mixed-case `move --apply --force` targets refused (`SafetyRefused`, absent); `share --apply` with uppercase `Blobs/` skipped (`applied_count=0`). |
+| **`QA-043` (Medium — full Ollama `blobs/` & roots)** | `1` | **`PASS` (Closed)** — `3/3` `$OLLAMA_ROOT/blobs/`, `~/.ollama/models/blobs/`, and `cd blobs` refused; `5/5` non-`ollama`-named configured `ollama_dir` & `OLLAMA_MODELS` probes refused. *(Known §18.4 symlinked `OLLAMA_MODELS` info probe still `rc=0`.)* |
+| **`QA-044` / `QA-046` / `QA-047` / Clone Label** | `0`/`1` | **`PASS` (Closed)** — `doctor` reports `0.3.0`; `--interval-ms` `0`/`86400001`/`10T` refused (`6/6`), `50 ms` `2` cycles `rc=0` (`2/2`); `config` lifecycle passed; `share` reports `"saved_bytes_mode": "logical_upper_bound"` and `(logical upper bound)`. |
+| **`v0.2.0` APFS Smoke Battery** | `0`/`1` | **`PASS`** — `share`/`rollback` (`backup_inode_swap`, `canonical_copy`, double/traversal refused), APFS `cp -c` clones (`shasum -a 256` identical), same-FS `move`/multi-shard/incomplete-shard, `QA-038` (`/tmp` vs `/private/tmp`), `QA-039`, `QA-040`, `QA-041` (incl. `mkfifo <5s`). |
+| **Real cross-volume `EXDEV` `move` on macOS** | — | **`NOT TESTED`** (single mounted volume). |
+| **`v0.3.0` APFS Smoke Battery** | `0`/`1` | **`PASS`** — Safetensors (`--tensors`, `huge_hdr`, `overlap`, `mismatch`, `bad_utf8`, `sparse_2gib`), ONNX (valid + `4` malformed), MLX/Safetensors package (`mlx_qualified` `false`/`true`, `missing_shards`, `3` traversal refusals), split-shard GGUF (`found_shards: 2`, arch mismatch, `missing_shards: [2]`, single omits `shard_group`), `scan --watch` + `SIGTERM` (`rc=0`), and golden read-only fixture (`26` models, `1.99 GiB`, `doctor` `0.3.0`). |
+| **Safety & Cleanup** | `0` | Real host dir timestamps (`~/.ollama`, `~/.lmstudio`, `~/.lmstudio/models`, `~/.cache/huggingface/hub`): `diff -u` exit `0`; `$WORK` and worktree removed; golden fixture untouched. |
+
+### 19.3 Non-Blocking Follow-Up Notes
+
+1. **`QA-048` (Low/Info — `src/formats.blood:707, 785-792`):** Binary payload trailing bytes past the last tensor's `data_offsets` end are accepted (`trailing.safetensors`: `data_offset=142`, `total_tensor_bytes=48`, `size_bytes=206` → `rc=0`). Note that **JSON header** trailing garbage IS already rejected (`!root.at_end()` at line `785`); rejecting trailing binary payload bytes would match the stricter `safetensors` reference spec (`buffer_end == payload_len`) if desired.
+2. **Symlinked `OLLAMA_MODELS` / `cfg.ollama_dir` (Info — `src/migrate.blood:142-170`, §18.4):** Still reproduces on macOS (`real_ol/manifests-v3/via_real.gguf` `rc=0`). Optionally push `Fs.resolve(od)` alongside lexical paths in a future hardening pass.
+3. **Untested Targets (`NOT TESTED`):** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and real cross-volume macOS `EXDEV` `move`.
+
+### 19.4 Final Recommendation
+
+**Approved to tag/finalize `v0.3.0` (`563efee` / `da3b399`).** All blocking findings across `v0.1.x`, `v0.2.0`, and `v0.3.0` (`QA-001`–`QA-047`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, `PERF-1`) are closed on both Linux `x86_64` and macOS Sequoia `arm64` APFS.

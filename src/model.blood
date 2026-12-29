@@ -490,6 +490,102 @@ pub struct DoctorCheck {
     pub path: Option<str> = .None
 }
 
+/// Single planned or executed action in `modelvault share`.
+@derive(Eq, Show, std.Json)
+pub struct ShareAction {
+    pub group_blake3: str
+    pub canonical_path: str
+    pub duplicate_path: str
+    pub canonical_engine: EngineKind
+    pub duplicate_engine: EngineKind
+    pub method: str
+    pub size_bytes: u64
+    pub saved_bytes: u64
+    pub tx_id: str = ""
+    pub backup_path: str = ""
+    pub backup_removed: bool = false
+    pub status: str
+    pub reason: str = ""
+    pub warning: str = ""
+}
+
+/// Structured output for `modelvault share` (schema_version: 1).
+@derive(Eq, Show, std.Json)
+pub struct ShareResult {
+    pub schema_version: u32 = 1
+    pub dry_run: bool
+    pub planned_count: u64
+    pub applied_count: u64
+    pub skipped_count: u64
+    pub failed_count: u64
+    pub total_saved_bytes: u64
+    pub actions: Vec<ShareAction>
+    pub tx_ids: Vec<str>
+    pub warnings: Vec<str>
+}
+
+/// Persistent pre-mutation rollback WAL record (`rollback/<tx_id>.json`, schema_version: 1).
+@derive(Eq, Show, std.Json)
+pub struct RollbackTx {
+    pub schema_version: u32 = 1
+    pub tx_id: str
+    pub created_at_ns: i64
+    pub updated_at_ns: i64
+    pub status: str
+    pub method: str
+    pub canonical_path: str
+    pub duplicate_path: str
+    pub backup_path: str
+    pub backup_removed: bool
+    pub was_symlink: bool = false
+    pub original_symlink_target: Option<str> = .None
+    pub expected_blake3: str
+    pub expected_sha256: Option<str> = .None
+    pub size_bytes: u64
+    pub canonical_id: Option<FileIdKey> = .None
+    pub duplicate_id: Option<FileIdKey> = .None
+}
+
+/// Structured output for `modelvault rollback` (schema_version: 1).
+@derive(Eq, Show, std.Json)
+pub struct RollbackResult {
+    pub schema_version: u32 = 1
+    pub tx_id: str
+    pub status: str
+    pub mode: str
+    pub restored_path: str
+    pub canonical_path: str
+    pub backup_removed: bool
+    pub verified_blake3: str
+    pub detail: str
+}
+
+/// Per-file outcome in `modelvault move`.
+@derive(Eq, Show, std.Json)
+pub struct MoveFileOutcome {
+    pub source_path: str
+    pub dest_path: str
+    pub size_bytes: u64
+    pub blake3: str = ""
+    pub method: str
+    pub shard_group: bool = false
+}
+
+/// Structured output for `modelvault move` (schema_version: 1).
+@derive(Eq, Show, std.Json)
+pub struct MoveResult {
+    pub schema_version: u32 = 1
+    pub dry_run: bool
+    pub source: str
+    pub destination: str
+    pub mode: str
+    pub shard_count: u64
+    pub total_bytes: u64
+    pub moved: Vec<MoveFileOutcome>
+    pub warnings: Vec<str>
+    pub index_updated: bool = false
+}
+
 /// Domain error type for ModelVault operations.
 @derive(Eq, Show)
 pub enum ModelVaultError {
@@ -502,6 +598,11 @@ pub enum ModelVaultError {
     IndexCorrupt { path: str, reason: str }
     InvalidConfig { message: str }
     NotFound { target: str }
+    CrossDevice { from: str, to: str }
+    SafetyRefused { path: str, reason: str }
+    InsufficientSpace { path: str, required_bytes: u64, available_bytes: u64 }
+    HashMismatch { path: str, expected: str, actual: str }
+    RollbackFailed { tx_id: str, reason: str }
 }
 
 pub fn ModelVaultError.from_io(e: std.sys.IoError, fallback_path: str) -> ModelVaultError {
@@ -539,6 +640,11 @@ pub fn ModelVaultError.message(err: ModelVaultError) -> str {
         .IndexCorrupt { path, reason } => "corrupt index '$path': $reason"
         .InvalidConfig { message } => "invalid config: $message"
         .NotFound { target } => "not found: '$target'"
+        .CrossDevice { from, to } => "cross-device link not supported between '$from' and '$to'"
+        .SafetyRefused { path, reason } => "refused unsafe operation on '$path': $reason"
+        .InsufficientSpace { path, required_bytes, available_bytes } => "insufficient disk space at '$path' (need $required_bytes bytes, available $available_bytes bytes)"
+        .HashMismatch { path, expected, actual } => "hash mismatch on '$path' (expected $expected, got $actual)"
+        .RollbackFailed { tx_id, reason } => "rollback failed for transaction '$tx_id': $reason"
     }
 }
 

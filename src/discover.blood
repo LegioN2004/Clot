@@ -1033,6 +1033,68 @@ priv fn is_ascii_digits(s: str) -> bool {
     true
 }
 
+/// Parsed llama.cpp split-shard metadata (`<base>-NNNNN-of-MMMMM.gguf`).
+@derive(Eq, Show)
+pub struct ShardInfo {
+    pub base: str
+    pub index_str: str
+    pub total_str: str
+    pub index: u64
+    pub total: u64
+}
+
+/// Parse `<base>-NNNNN-of-MMMMM.<ext>` using the last `-of-` occurrence.
+pub fn parse_shard_info(fname: str) -> Option<ShardInfo> {
+    let stem = strip_extension(fname)
+    if stem.len() <= 15 {
+        return .None
+    }
+    let of_pos_opt: Option<u64> = .None
+    let search_pos: u64 = 0
+    while search_pos < stem.len() {
+        match (try stem.find_from("-of-", search_pos)).ok() {
+            .Some(idx) => {
+                of_pos_opt = .Some(idx)
+                search_pos = idx + 4
+            }
+            .None => break
+        }
+    }
+    let .Some(of_idx) = of_pos_opt else { return .None }
+    let cur = of_idx
+    let digits_before: u64 = 0
+    while cur > 0 {
+        let c = stem.byte(cur - 1)
+        if c >= '0' && c <= '9' {
+            cur -= 1
+            digits_before += 1
+        } else {
+            break
+        }
+    }
+    if digits_before < 5 || cur < 2 || stem.byte(cur - 1) != '-' {
+        return .None
+    }
+    let dash_before = cur - 1
+    let part_a: view str = stem[cur..of_idx]
+    let part_b: view str = stem[(of_idx + 4)..stem.len()]
+    let pa = part_a.to_owned()
+    let pb = part_b.to_owned()
+    if pb.len() < 5 || !is_ascii_digits(pa) || !is_ascii_digits(pb) {
+        return .None
+    }
+    let .Some(idx_val) = (try std.num.parse_u64(pa)).ok() else { return .None }
+    let .Some(tot_val) = (try std.num.parse_u64(pb)).ok() else { return .None }
+    let base: view str = stem[0..dash_before]
+    .Some(ShardInfo {
+        base: base.to_owned(),
+        index_str: pa,
+        total_str: pb,
+        index: idx_val,
+        total: tot_val,
+    })
+}
+
 /// Recognize llama.cpp split shards (`<base>-00001-of-00003`) and `mmproj-*`.
 priv fn parse_llamacpp_name_tag(fname: str) -> (str, str) {
     let stem = strip_extension(fname)
@@ -1040,43 +1102,8 @@ priv fn parse_llamacpp_name_tag(fname: str) -> (str, str) {
         let tail: view str = stem[7..stem.len()]
         return (tail.to_owned(), "mmproj")
     }
-    // Check suffix "-NNNNN-of-MMMMM" (at least 15 chars: -00001-of-00002)
-    if stem.len() > 15 {
-        let of_pos_opt: Option<u64> = .None
-        let search_pos: u64 = 0
-        while search_pos < stem.len() {
-            match (try stem.find_from("-of-", search_pos)).ok() {
-                .Some(idx) => {
-                    of_pos_opt = .Some(idx)
-                    search_pos = idx + 4
-                }
-                .None => break
-            }
-        }
-        if of_pos_opt is .Some(of_idx) {
-            let cur = of_idx
-            let digits_before: u64 = 0
-            while cur > 0 {
-                let c = stem.byte(cur - 1)
-                if c >= '0' && c <= '9' {
-                    cur -= 1
-                    digits_before += 1
-                } else {
-                    break
-                }
-            }
-            if digits_before >= 5 && cur >= 2 && stem.byte(cur - 1) == '-' {
-                let dash_before = cur - 1
-                let part_a: view str = stem[cur..of_idx]
-                let part_b: view str = stem[(of_idx + 4)..stem.len()]
-                let pa = part_a.to_owned()
-                let pb = part_b.to_owned()
-                if pb.len() >= 5 && is_ascii_digits(pa) && is_ascii_digits(pb) {
-                    let base: view str = stem[0..dash_before]
-                    return (base.to_owned(), "shard ${pa}/${pb}")
-                }
-            }
-        }
+    if parse_shard_info(fname) is .Some(info) {
+        return (info.base, "shard ${info.index_str}/${info.total_str}")
     }
     (stem, "")
 }

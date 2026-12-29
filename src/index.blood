@@ -355,6 +355,11 @@ pub fn cleanup_stale_temp_files(
             .Err(modelvault.model.ModelVaultError.IndexCorrupt { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.NotFound { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.CrossDevice { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.SafetyRefused { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.InsufficientSpace { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.HashMismatch { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.RollbackFailed { .. }) => { return [] }
         }
     } else {
         .None

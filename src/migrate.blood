@@ -1,0 +1,2279 @@
+namespace modelvault.migrate
+
+// Safe mutating interoperability and storage migration (`modelvault share`,
+// `modelvault rollback`, `modelvault move`) conforming to docs/ARCHITECTURE.md §7.
+// All mutations go strictly through `std.sys.Fs` (never raw `std.os` paths),
+// keeping FaultFs and SimFs cut-sweep verification airtight.
+
+pub const WAL_SCHEMA_VERSION: u32 = 1
+
+@derive(Eq, Show)
+pub struct ShareOptions {
+    pub paths: Vec<str> = []
+    pub live: bool = false
+    pub dry_run: bool = false
+    pub apply: bool = false
+    pub yes: bool = false
+    pub symlink: bool = false
+    pub keep_backup: bool = false
+    pub prune_backup: bool = false
+    pub allow_mutable_alias: bool = false
+    pub allow_symlink_replace: bool = false
+    pub blake3: Option<str> = .None
+    pub concurrency: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct RollbackOptions {
+    pub tx_id: str
+}
+
+@derive(Eq, Show)
+pub struct MoveOptions {
+    pub source: str
+    pub destination: str
+    pub dry_run: bool = false
+    pub apply: bool = false
+    pub yes: bool = false
+    pub force: bool = false
+    pub break_hardlink: bool = false
+    pub allow_partial_shard: bool = false
+    pub reserve_bytes: u64 = 0
+}
+
+struct PreparedMoveFile {
+    src_path: str
+    dst_path: str
+    tmp_path: str
+    pre_stat: std.sys.Stat
+    blake3: str
+    size_bytes: u64
+    shard_group: bool
+}
+
+priv fn parent_dir_of(path: str) -> str {
+    let p_res = try std.path.parent_in(std.path.host_flavor(), path)
+    match p_res {
+        .Ok(p) => {
+            if p.is_empty() { "." } else { p }
+        }
+        .Err(std.NotFound { .. }) => "."
+    }
+}
+
+priv fn file_name_of(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) catch {
+        std.NotFound { .. } => path.clone()
+    }
+}
+
+/// Resolve rollback WAL directory adjacent to the active index path so
+/// `--index`, `MODELVAULT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` stay isolated.
+pub fn resolve_rollback_dir(index_path: str) -> str {
+    let parent = parent_dir_of(std.path.normalize(index_path))
+    std.path.normalize(std.path.join(parent, "rollback"))
+}
+
+/// Strict transaction ID validation preventing path traversal in rollback WAL paths.
+pub fn is_valid_tx_id(tx_id: str) -> bool {
+    if tx_id.is_empty() || tx_id.len() > 128 {
+        return false
+    }
+    for i in 0..tx_id.len() {
+        let c = tx_id.byte(i)
+        let ok = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '-'
+            || c == '_'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn generate_nonce(seq: u64) -> str needs { std.sys.Clock, std.sys.Random } {
+    let now_u = std.sys.Clock.wall().ns.to_u64()
+    let rand_u: u64 = match try std.crypto.SipKey.random() {
+        .Ok(key) => {
+            let b = std.bytes.Bytes.with_capacity(8)
+            b.push_u64_le(seq)
+            key.hash13(b.view_of())
+        }
+        .Err(std.os.Errno { .. }) => seq.wrapping_mul(0x9e3779b97f4a7c15)
+    }
+    let t_hex = modelvault.model.u64_to_hex_16(now_u)
+    let r_hex = modelvault.model.u64_to_hex_16(rand_u)
+    let s_hex = modelvault.model.u64_to_hex_16(seq)
+    "${t_hex}-${r_hex}-${s_hex}"
+}
+
+priv fn is_exdev(err: std.sys.IoError) -> bool {
+    if err.kind is .Other { code } {
+        return code == std.os.EXDEV
+    }
+    false
+}
+
+priv fn is_emlink(err: std.sys.IoError) -> bool {
+    if err.kind is .Other { code } {
+        return code == modelvault.fs.EMLINK_ERRNO
+    }
+    false
+}
+
+priv fn is_perm_or_emlink(err: std.sys.IoError) -> bool {
+    err.kind is .Denied || err.kind is .NotPermitted || is_emlink(err)
+}
+
+priv fn is_ollama_manifest_or_internal(path: str) -> bool {
+    let p = std.path.normalize(path)
+    p.contains("/manifests/")
+        || p.contains("/manifests-v2/")
+        || p.ends_with("/id_ed25519")
+        || p.ends_with("/id_ed25519.pub")
+        || p.ends_with(".db")
+        || p.ends_with(".sqlite")
+        || p.ends_with(".sqlite3")
+}
+
+priv fn is_ollama_blob_path(path: str) -> bool {
+    let p = std.path.normalize(path)
+    p.contains("/blobs/sha256-")
+}
+
+priv fn is_hf_lock_path(path: str) -> bool {
+    let p = std.path.normalize(path)
+    p.contains("/.locks/")
+}
+
+priv fn is_hf_blob_path(path: str) -> bool {
+    let p = std.path.normalize(path)
+    p.contains("/models--") && p.contains("/blobs/")
+}
+
+priv fn is_hf_snapshot_path(path: str) -> bool {
+    let p = std.path.normalize(path)
+    p.contains("/models--") && p.contains("/snapshots/")
+}
+
+priv fn is_immutable_blob_entry(entry: modelvault.model.ModelEntry) -> bool {
+    entry.engine is .Ollama
+        || entry.engine is .HuggingFace
+        || is_ollama_blob_path(entry.path)
+        || is_hf_blob_path(entry.path)
+}
+
+priv fn is_writable_engine(eng: modelvault.model.EngineKind) -> bool {
+    eng is .Custom || eng is .LlamaCpp || eng is .LmStudio
+}
+
+priv fn has_partial_sibling(path: str) -> bool needs { std.sys.Fs } {
+    let part_p = "${path}.part"
+    if ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(part_p))).ok() ?? false) {
+        return true
+    }
+    let tmp_p = "${path}.tmp"
+    if ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(tmp_p))).ok() ?? false) {
+        return true
+    }
+    false
+}
+
+priv fn engine_canonical_priority(entry: modelvault.model.ModelEntry) -> u64 {
+    // Prefer immutable regular sources over writable engines, and regular files over symlinks.
+    let sym_pen: u64 = if entry.is_symlink { 10 } else { 0 }
+    let eng_rank: u64 = match entry.engine {
+        .Ollama => 0
+        .HuggingFace => 1
+        .LmStudio => 2
+        .LlamaCpp => 3
+        .Custom => 4
+    }
+    sym_pen + eng_rank
+}
+
+priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return std.Ordering.Less }
+        if ba > bb { return std.Ordering.Greater }
+    }
+    if a.len() < b.len() { return std.Ordering.Less }
+    if a.len() > b.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+priv fn normalize_blake3_filter(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    let hex = if trimmed.starts_with("blake3:") {
+        let tail: view str = trimmed[7..trimmed.len()]
+        tail.to_owned()
+    } else {
+        trimmed
+    }
+    modelvault.model.normalize_hex_64(hex)
+}
+
+priv fn stat_matches(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.len == b.len
+        && a.modified == b.modified
+        && a.changed == b.changed
+        && a.file_id() == b.file_id()
+}
+
+priv fn close_linear_fds(move fds: Vec<std.os.Fd>) needs { std.sys.Fs } {
+    std.Vec.drain_with(move fds) { move fd =>
+        std.sys.Fs.close_quiet(move fd)
+    }
+}
+
+priv fn remove_quiet_list(paths: [str]) needs { std.sys.Fs } {
+    for i in 0..paths.len() {
+        let p_res = try std.sys.Fs.remove_os(std.path.OsPath.from_str(paths[i]))
+        match p_res {
+            .Ok(()) => {}
+            .Err(std.sys.IoError { .. }) => {}
+        }
+    }
+}
+
+priv fn remove_quiet_one(path: str) needs { std.sys.Fs } {
+    let p_res = try std.sys.Fs.remove_os(std.path.OsPath.from_str(path))
+    match p_res {
+        .Ok(()) => {}
+        .Err(std.sys.IoError { .. }) => {}
+    }
+}
+
+priv fn sync_dir_best_effort(dir: str) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let norm = if dir.is_empty() { "." } else { dir }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(norm)) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .Other { code } {
+                if code == std.os.ENOSYS || code == std.os.ENOTSUP {
+                    return
+                }
+            }
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+        }
+    }
+}
+
+priv fn tx_path_for(rollback_dir: str, tx_id: str) -> str {
+    std.path.normalize(std.path.join(rollback_dir, "${tx_id}.json"))
+}
+
+priv fn save_rollback_tx(
+    rollback_dir: str,
+    tx: modelvault.model.RollbackTx,
+) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    if !is_valid_tx_id(tx.tx_id) {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id.clone(),
+            reason: "invalid transaction ID",
+        }
+    }
+    std.sys.Fs.make_dir_all(rollback_dir) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, rollback_dir)
+    }
+    let path = tx_path_for(rollback_dir, tx.tx_id)
+    let pretty = std.json.encode_pretty(tx)
+    let out = std.bytes.Bytes.with_capacity(pretty.len() + 1)
+    out.push_str(pretty)
+    out.push_byte('\n')
+    std.sys.Fs.write_durable(path, out.view_of(), std.os.SyncMode.Ordered) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+    }
+}
+
+priv fn load_rollback_tx(
+    rollback_dir: str,
+    tx_id: str,
+) -> modelvault.model.RollbackTx needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    if !is_valid_tx_id(tx_id) {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx_id.clone(),
+            reason: "invalid transaction ID (must be 1..128 ASCII [A-Za-z0-9_-] characters)",
+        }
+    }
+    let path = tx_path_for(rollback_dir, tx_id)
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .NotFound {
+                fail modelvault.model.ModelVaultError.RollbackFailed {
+                    tx_id: tx_id.clone(),
+                    reason: "rollback record not found at '$path'",
+                }
+            }
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+        std.Malformed { .. } => {
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx_id.clone(),
+                reason: "rollback record '$path' contains invalid UTF-8",
+            }
+        }
+    }
+    let cur = std.json.Cursor.new(text)
+    let _ = cur.field("schema_version") catch {
+        jb => fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx_id.clone(),
+            reason: "rollback record '$path' missing schema_version (${jb.format()})",
+        }
+    }
+    let tx = std.json.decode<modelvault.model.RollbackTx>(text) catch {
+        jb => fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx_id.clone(),
+            reason: "corrupt rollback record '$path' (${jb.format()})",
+        }
+    }
+    if tx.schema_version != WAL_SCHEMA_VERSION {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx_id.clone(),
+            reason: "unsupported rollback schema_version ${tx.schema_version}",
+        }
+    }
+    if tx.tx_id != tx_id {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx_id.clone(),
+            reason: "rollback record tx_id mismatch ('${tx.tx_id}')",
+        }
+    }
+    tx
+}
+
+priv fn stream_copy_fd_to_new_file(
+    src_fd: std.os.Fd,
+    src_path: str,
+    pre_stat: std.sys.Stat,
+    tmp_path: str,
+    mut buf: std.bytes.Bytes,
+) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let dst_fd = std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(tmp_path),
+        std.sys.OpenHow.CreateNew,
+        0o644,
+    ) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+    }
+    let b3 = std.hash.Blake3.new()
+    let total_read: u64 = 0
+    let copy_res: Result<(), modelvault.model.ModelVaultError> = try {
+        loop {
+            buf.clear()
+            let got = std.sys.Fs.read_some_max(src_fd, mut buf, modelvault.hash.CHUNK_SIZE) catch {
+                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, src_path)
+            }
+            if got == 0 { break }
+            if got > pre_stat.len - total_read {
+                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: src_path.clone() }
+            }
+            b3.update(buf.view_of())
+            std.sys.Fs.write_all(dst_fd, buf.view_of()) catch {
+                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+            }
+            total_read += got
+        }
+        if total_read != pre_stat.len {
+            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: src_path.clone() }
+        }
+        std.sys.Fs.sync(dst_fd, std.os.SyncMode.Ordered) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+        }
+    }
+    let close_res = try std.sys.Fs.close(move dst_fd)
+    match copy_res {
+        .Err(e) => {
+            remove_quiet_one(tmp_path)
+            fail e
+        }
+        .Ok(()) => {}
+    }
+    if close_res is .Err(ce) {
+        remove_quiet_one(tmp_path)
+        fail modelvault.model.ModelVaultError.from_io(ce, tmp_path)
+    }
+
+    let expected_hex = modelvault.model.to_hex_lower(b3.finish())
+    // Mandatory on-disk re-read verification of staged copy
+    let reread = modelvault.hash.compute_full_hashes_with_buf(tmp_path, false, mut buf) catch {
+        e => {
+            remove_quiet_one(tmp_path)
+            fail e
+        }
+    }
+    if reread.size_bytes != pre_stat.len {
+        remove_quiet_one(tmp_path)
+        fail modelvault.model.ModelVaultError.HashMismatch {
+            path: tmp_path.clone(),
+            expected: "len=${pre_stat.len}",
+            actual: "len=${reread.size_bytes}",
+        }
+    }
+    if reread.blake3 != expected_hex {
+        remove_quiet_one(tmp_path)
+        fail modelvault.model.ModelVaultError.HashMismatch {
+            path: tmp_path.clone(),
+            expected: expected_hex,
+            actual: reread.blake3,
+        }
+    }
+    expected_hex
+}
+
+priv fn refresh_index_paths(
+    index_path: str,
+    old_paths: [str],
+    new_paths: [str],
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if old_paths.is_empty() || old_paths.len() != new_paths.len() {
+        return false
+    }
+    let lock_res = try modelvault.index.acquire_index_lock(index_path)
+    let lock_opt = match lock_res {
+        .Ok(opt) => opt
+        .Err(_) => { return false }
+    }
+    defer modelvault.index.release_index_lock(move lock_opt)
+
+    let idx_res = try modelvault.index.try_load_index(index_path)
+    let idx_opt = match idx_res {
+        .Ok(opt) => opt
+        .Err(_) => { return false }
+    }
+    let .Some(idx) = idx_opt else { return false }
+
+    let changed = false
+    let updated_entries: Vec<modelvault.model.ModelEntry> = []
+    for e in move idx.entries {
+        let matched: Option<u64> = .None
+        for i in 0..old_paths.len() {
+            if e.path == old_paths[i] {
+                matched = .Some(i)
+                break
+            }
+        }
+        if matched is .Some(mi) {
+            let np = new_paths[mi].clone()
+            let st_opt = (try std.sys.Fs.stat_os(std.path.OsPath.from_str(np))).ok()
+            let fol_opt = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(np))).ok()
+            if st_opt is .Some(lst) {
+                let is_sym = lst.kind is .Symlink
+                let id_st = if is_sym { fol_opt ?? lst } else { lst }
+                let resolved: Option<str> = if is_sym {
+                    (try std.sys.Fs.resolve(np)).ok()
+                } else {
+                    .None
+                }
+                updated_entries.push(modelvault.model.ModelEntry {
+                    id: e.id,
+                    path: np,
+                    resolved_path: resolved,
+                    is_symlink: is_sym,
+                    size_bytes: id_st.len,
+                    modified_ns: id_st.modified.ns,
+                    changed_ns: id_st.changed.ns,
+                    identity: modelvault.model.FileIdentity.from_stat(id_st),
+                    engine: e.engine,
+                    extra_engines: e.extra_engines,
+                    format: e.format,
+                    model_name: e.model_name,
+                    tag_or_revision: e.tag_or_revision,
+                    prefilter_xxh64: e.prefilter_xxh64,
+                    blake3: e.blake3,
+                    sha256: e.sha256,
+                    expected_sha256: e.expected_sha256,
+                    gguf: e.gguf,
+                    memory_estimate: e.memory_estimate,
+                    gguf_invalid: e.gguf_invalid,
+                })
+                changed = true
+                continue
+            }
+        }
+        updated_entries.push(move e)
+    }
+    if !changed {
+        return false
+    }
+    let next_idx = modelvault.model.VaultIndex {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        created_at_ns: idx.created_at_ns,
+        updated_at_ns: std.sys.Clock.wall().ns,
+        roots: idx.roots,
+        entries: updated_entries,
+        diagnostics: idx.diagnostics,
+    }
+    (try modelvault.index.save_index(index_path, next_idx, false)).is_ok()
+}
+
+priv fn find_entry_by_path(
+    entries: [modelvault.model.ModelEntry],
+    path: str,
+) -> Option<modelvault.model.ModelEntry> {
+    for i in 0..entries.len() {
+        if entries[i].path == path {
+            return .Some(entries[i].clone())
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// modelvault share (QA-hardened cross-engine deduplication)
+// ============================================================================
+
+pub fn share_exit_code(res: modelvault.model.ShareResult) -> u8 {
+    if res.failed_count > 0 { 1 } else { 0 }
+}
+
+pub fn run_share(
+    options: ShareOptions,
+    global: modelvault.ops.GlobalOptions,
+) -> modelvault.model.ShareResult needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    std.sys.Random,
+} fails { modelvault.model.ModelVaultError } {
+    let filter_b3: Option<str> = match options.blake3 {
+        .None => .None
+        .Some(raw) => {
+            match normalize_blake3_filter(raw) {
+                .Some(hex) => .Some(hex)
+                .None => fail modelvault.model.ModelVaultError.InvalidConfig {
+                    message: "invalid --blake3 digest '$raw' (expected 64 hex chars, optionally prefixed with 'blake3:')",
+                }
+            }
+        }
+    }
+    let is_dry_run = options.dry_run || (!options.apply && !options.yes)
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    let rollback_dir = resolve_rollback_dir(index_path)
+
+    let entries: Vec<modelvault.model.ModelEntry> = if !options.paths.is_empty() || options.live {
+        let cfg_path = modelvault.index.resolve_config_path(global.config)
+        let cfg = modelvault.index.load_config_or_default(cfg_path)?
+        let disc = modelvault.discover.discover_models(
+            modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                extra_paths: options.paths.clone(),
+                use_env_defaults: options.paths.is_empty(),
+                parse_gguf: false,
+            },
+        )
+        disc.entries
+    } else {
+        let idx = modelvault.index.load_index(index_path)?
+        idx.entries
+    }
+
+    let report = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
+    let actions: Vec<modelvault.model.ShareAction> = []
+    let tx_ids: Vec<str> = []
+    let warnings: Vec<str> = []
+    let planned_count: u64 = 0
+    let applied_count: u64 = 0
+    let skipped_count: u64 = 0
+    let failed_count: u64 = 0
+    let total_saved_bytes: u64 = 0
+    let updated_paths: Vec<str> = []
+    let seq: u64 = 0
+    let hash_buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+
+    for grp in move report.duplicate_groups {
+        if filter_b3 is .Some(want_hex) {
+            if grp.blake3 != want_hex {
+                continue
+            }
+        }
+        // Build full candidate records sorted to prefer immutable regular blobs.
+        let cands: Vec<modelvault.model.ModelEntry> = []
+        for m in move grp.entries {
+            if find_entry_by_path(entries.view_of(), m.path) is .Some(fe) {
+                cands.push(move fe)
+            }
+        }
+        cands.sort_by { a, b =>
+            let pa = engine_canonical_priority(a)
+            let pb = engine_canonical_priority(b)
+            if pa < pb { return std.Ordering.Less }
+            if pa > pb { return std.Ordering.Greater }
+            cmp_str_asc(a.path, b.path)
+        }
+        if cands.len() < 2 {
+            continue
+        }
+        let canon = cands[0].clone()
+        if canon.is_symlink {
+            let msg = "skipped group ${grp.blake3}: no regular non-symlink canonical backing file"
+            warnings.push(msg.clone())
+            for ci in 1..cands.len() {
+                let d = cands[ci].clone()
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: d.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: d.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: msg.clone(),
+                })
+            }
+            continue
+        }
+
+        let canon_is_immutable = is_immutable_blob_entry(canon)
+        let canon_sym_target = if options.symlink && !is_dry_run {
+            (try std.sys.Fs.resolve(canon.path)).ok() ?? canon.path.clone()
+        } else {
+            ""
+        }
+        for ci in 1..cands.len() {
+            let dup = cands[ci].clone()
+            let dup_id_opt = dup.identity.key()
+            let canon_id_opt = canon.identity.key()
+            if canon_id_opt.is_some() && canon_id_opt == dup_id_opt {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "already shares the same physical inode",
+                })
+                continue
+            }
+
+            // Engine safety guardrails (docs/ARCHITECTURE.md §7.1–§7.2)
+            if is_ollama_manifest_or_internal(dup.path) || is_hf_lock_path(dup.path) {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "refusing to modify engine manifest, internal state, or .locks/ entry",
+                })
+                continue
+            }
+            if is_ollama_blob_path(dup.path) || is_hf_blob_path(dup.path) {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "refusing to overwrite content-addressed Ollama/Hugging Face blob in place",
+                })
+                continue
+            }
+            if dup.is_symlink && is_hf_snapshot_path(dup.path) {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "refusing to replace Hugging Face snapshots/<rev> symlink",
+                })
+                continue
+            }
+            if dup.is_symlink && !options.allow_symlink_replace {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "target is a symlink (pass --allow-symlink-replace to opt in)",
+                })
+                continue
+            }
+            if dup.engine is .LmStudio && has_partial_sibling(dup.path) {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "LM Studio target has an active .part/.tmp sibling",
+                })
+                continue
+            }
+
+            let warn_msg = ""
+            if canon_is_immutable && is_writable_engine(dup.engine) {
+                warn_msg = "aliasing immutable Ollama/HF blob into writable engine (${dup.engine.label()})"
+                if !options.allow_mutable_alias {
+                    skipped_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method: "none",
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "skipped",
+                        reason: "pass --allow-mutable-alias to link immutable Ollama/HF blob into writable engine",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+                warnings.push(warn_msg.clone())
+                let cst_opt = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(canon.path))).ok()
+                if cst_opt is .Some(cst) {
+                    if cst.mode != 0u16 && (cst.mode & 0o222u16) != 0u16 {
+                        let w2 = "canonical blob '${canon.path}' has writable POSIX mode bits (std.sys.Fs does not expose fchmod without std.os.Libc); avoid in-place writes"
+                        warnings.push(w2)
+                    }
+                }
+            }
+
+            let cross_dev = canon.identity.dev != dup.identity.dev
+            if cross_dev && !options.symlink {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "cross-device target (canon dev=${canon.identity.dev}, dup dev=${dup.identity.dev}); pass --symlink or use 'modelvault move'",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let method = if options.symlink { "symlink" } else { "hardlink" }
+            if is_dry_run {
+                planned_count += 1
+                total_saved_bytes = total_saved_bytes.saturating_add(grp.size_bytes)
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: grp.size_bytes,
+                    status: "planned",
+                    reason: "dry-run (pass --apply or --yes to execute)",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            // Re-verify BOTH files (full BLAKE3 + SHA-256 when expected_sha256 present) right before staging.
+            let need_sha256 = canon.expected_sha256.is_some() || dup.expected_sha256.is_some()
+            let c_lstat_res = try std.sys.Fs.stat_os(std.path.OsPath.from_str(canon.path))
+            let c_lstat = match c_lstat_res {
+                .Ok(s) => s
+                .Err(e) => {
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "failed stat canonical: ${e.kind.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+            }
+            if !(c_lstat.kind is .File) {
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "failed",
+                    reason: "canonical path is no longer a regular file",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let d_lstat_res = try std.sys.Fs.stat_os(std.path.OsPath.from_str(dup.path))
+            let d_lstat = match d_lstat_res {
+                .Ok(s) => s
+                .Err(e) => {
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "failed stat duplicate target: ${e.kind.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+            }
+            let live_is_sym = d_lstat.kind is .Symlink
+            if live_is_sym && is_hf_snapshot_path(dup.path) {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "target became a Hugging Face snapshot symlink before staging",
+                    warning: warn_msg,
+                })
+                continue
+            }
+            if live_is_sym && !options.allow_symlink_replace {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "target changed into a symlink before staging",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let orig_sym_target: Option<str> = if live_is_sym {
+                (try std.sys.Fs.read_link(dup.path)).ok()
+            } else {
+                .None
+            }
+
+            let ch_res = try modelvault.hash.compute_full_hashes_with_buf(canon.path, need_sha256, mut hash_buf)
+            let c_digest = match ch_res {
+                .Ok(d) => d
+                .Err(e) => {
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "canonical pre-link hash failed: ${e.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+            }
+            let dh_res = try modelvault.hash.compute_full_hashes_with_buf(dup.path, need_sha256, mut hash_buf)
+            let d_digest = match dh_res {
+                .Ok(d) => d
+                .Err(e) => {
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "duplicate pre-link hash failed: ${e.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+            }
+
+            if c_digest.size_bytes != d_digest.size_bytes
+                || c_digest.size_bytes != grp.size_bytes
+                || c_digest.blake3 != grp.blake3
+                || d_digest.blake3 != grp.blake3
+            {
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "failed",
+                    reason: "pre-link BLAKE3/size verification mismatch; target left untouched",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let sha_ok = true
+            let exp_sha: Option<str> = if canon.expected_sha256.is_some() {
+                canon.expected_sha256.clone()
+            } else {
+                dup.expected_sha256.clone()
+            }
+            if exp_sha is .Some(want_sha) {
+                if modelvault.model.normalize_hex_64(want_sha) is .Some(norm_sha) {
+                    if c_digest.sha256 != .Some(norm_sha.clone()) || d_digest.sha256 != .Some(norm_sha) {
+                        sha_ok = false
+                    }
+                }
+            }
+            if !sha_ok {
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "failed",
+                    reason: "pre-link expected SHA-256 mismatch; target left untouched",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let c_live_id = c_digest.identity.key()
+            let d_live_id = d_digest.identity.key()
+            if c_live_id.is_some() && c_live_id == d_live_id {
+                skipped_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method: "none",
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    status: "skipped",
+                    reason: "target already shares canonical inode",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            seq += 1
+            let nonce = generate_nonce(seq)
+            let tx_id = "share-$nonce"
+            let dup_parent = parent_dir_of(dup.path)
+            let backup_path = if live_is_sym { "" } else { "${dup.path}.mv-bak-$nonce" }
+            let tmp_link = "${dup.path}.mv-link-$nonce"
+            let now_ns = std.sys.Clock.wall().ns
+
+            // Step 5a: Create backup hard link BEFORE mutating `<dup>`.
+            if !live_is_sym {
+                let bak_res = try std.sys.Fs.link_os(
+                    std.path.OsPath.from_str(dup.path),
+                    std.path.OsPath.from_str(backup_path),
+                )
+                if bak_res is .Err(be) {
+                    let hint = if is_exdev(be) {
+                        " (EXDEV)"
+                    } else if is_emlink(be) {
+                        " (EMLINK hard-link limit reached)"
+                    } else if is_perm_or_emlink(be) {
+                        " (permission / protected_hardlinks)"
+                    } else {
+                        ""
+                    }
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "failed staging backup hard link$hint: ${be.kind.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+                let sync_b = try sync_dir_best_effort(dup_parent)
+                if sync_b is .Err(se) {
+                    remove_quiet_one(backup_path)
+                    failed_count += 1
+                    actions.push(modelvault.model.ShareAction {
+                        group_blake3: grp.blake3.clone(),
+                        canonical_path: canon.path.clone(),
+                        duplicate_path: dup.path,
+                        canonical_engine: canon.engine,
+                        duplicate_engine: dup.engine,
+                        method,
+                        size_bytes: grp.size_bytes,
+                        saved_bytes: 0,
+                        status: "failed",
+                        reason: "failed syncing backup directory: ${se.message()}",
+                        warning: warn_msg,
+                    })
+                    continue
+                }
+            }
+
+            // Step 5b: Persist pre-mutation rollback WAL (`status: "prepared"`).
+            let tx = modelvault.model.RollbackTx {
+                schema_version: WAL_SCHEMA_VERSION,
+                tx_id: tx_id.clone(),
+                created_at_ns: now_ns,
+                updated_at_ns: now_ns,
+                status: "prepared",
+                method: method.clone(),
+                canonical_path: canon.path.clone(),
+                duplicate_path: dup.path.clone(),
+                backup_path: backup_path.clone(),
+                backup_removed: live_is_sym,
+                was_symlink: live_is_sym,
+                original_symlink_target: orig_sym_target,
+                expected_blake3: grp.blake3.clone(),
+                expected_sha256: exp_sha,
+                size_bytes: grp.size_bytes,
+                canonical_id: c_live_id,
+                duplicate_id: d_live_id,
+            }
+            let wal_res = try save_rollback_tx(rollback_dir, tx)
+            if wal_res is .Err(we) {
+                if !backup_path.is_empty() {
+                    remove_quiet_one(backup_path)
+                    updated_paths.push(dup.path.clone())
+                }
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    tx_id,
+                    status: "failed",
+                    reason: "failed persisting rollback WAL: ${we.message()}",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            // Step 5c: Stage temporary hard link or symlink beside `<dup>`.
+            let stage_res = if options.symlink {
+                try std.sys.Fs.symlink(canon_sym_target, tmp_link)
+            } else {
+                try std.sys.Fs.link_os(
+                    std.path.OsPath.from_str(canon.path),
+                    std.path.OsPath.from_str(tmp_link),
+                )
+            }
+            if stage_res is .Err(ste) {
+                if !backup_path.is_empty() {
+                    remove_quiet_one(backup_path)
+                    updated_paths.push(dup.path.clone())
+                    match try sync_dir_best_effort(dup_parent) {
+                        .Ok(()) => {}
+                        .Err(se) => warnings.push("dir sync failed after backup cleanup: ${se.message()}")
+                    }
+                }
+                let failed_tx = modelvault.model.RollbackTx {
+                    status: "failed",
+                    backup_removed: true,
+                    updated_at_ns: std.sys.Clock.wall().ns,
+                    ..tx
+                }
+                match try save_rollback_tx(rollback_dir, failed_tx) {
+                    .Ok(()) => {}
+                    .Err(we) => warnings.push("failed updating rollback WAL to failed: ${we.message()}")
+                }
+                let hint = if is_exdev(ste) {
+                    " (EXDEV)"
+                } else if is_emlink(ste) {
+                    " (EMLINK)"
+                } else if is_perm_or_emlink(ste) {
+                    " (permission / protected_hardlinks)"
+                } else {
+                    ""
+                }
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    tx_id,
+                    status: "failed",
+                    reason: "failed staging temporary link$hint: ${ste.kind.message()}",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            let stage_sync = try sync_dir_best_effort(dup_parent)
+            if stage_sync is .Err(sse) {
+                remove_quiet_one(tmp_link)
+                if !options.symlink && !updated_paths.contains(canon.path) {
+                    updated_paths.push(canon.path.clone())
+                }
+                if !backup_path.is_empty() {
+                    remove_quiet_one(backup_path)
+                    updated_paths.push(dup.path.clone())
+                }
+                let failed_tx = modelvault.model.RollbackTx {
+                    status: "failed",
+                    backup_removed: true,
+                    updated_at_ns: std.sys.Clock.wall().ns,
+                    ..tx
+                }
+                match try save_rollback_tx(rollback_dir, failed_tx) {
+                    .Ok(()) => {}
+                    .Err(we) => warnings.push("failed updating rollback WAL to failed: ${we.message()}")
+                }
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    tx_id,
+                    status: "failed",
+                    reason: "failed syncing staged link directory: ${sse.message()}",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            // Step 5d: Atomic swap over `<dup>` + parent dir sync.
+            let ren_res = try std.sys.Fs.rename_os(
+                std.path.OsPath.from_str(tmp_link),
+                std.path.OsPath.from_str(dup.path),
+            )
+            if ren_res is .Err(re) {
+                remove_quiet_one(tmp_link)
+                if !options.symlink && !updated_paths.contains(canon.path) {
+                    updated_paths.push(canon.path.clone())
+                }
+                if !backup_path.is_empty() {
+                    remove_quiet_one(backup_path)
+                    updated_paths.push(dup.path.clone())
+                    match try sync_dir_best_effort(dup_parent) {
+                        .Ok(()) => {}
+                        .Err(se) => warnings.push("dir sync failed after backup cleanup: ${se.message()}")
+                    }
+                }
+                let failed_tx = modelvault.model.RollbackTx {
+                    status: "failed",
+                    backup_removed: true,
+                    updated_at_ns: std.sys.Clock.wall().ns,
+                    ..tx
+                }
+                match try save_rollback_tx(rollback_dir, failed_tx) {
+                    .Ok(()) => {}
+                    .Err(we) => warnings.push("failed updating rollback WAL to failed: ${we.message()}")
+                }
+                failed_count += 1
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    tx_id,
+                    status: "failed",
+                    reason: "atomic rename failed: ${re.kind.message()}",
+                    warning: warn_msg,
+                })
+                continue
+            }
+            match try sync_dir_best_effort(dup_parent) {
+                .Ok(()) => {}
+                .Err(se) => warnings.push("dir sync failed after swap on '${dup.path}': ${se.message()}")
+            }
+
+            // Step 5e: Verify post-swap identity matches canonical.
+            let post_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dup.path))
+            let post_ok = match post_res {
+                .Ok(pst) => {
+                    let pid = modelvault.model.FileIdKey.from_stat(pst)
+                    c_live_id.is_some() && pid == c_live_id
+                }
+                .Err(std.sys.IoError { .. }) => false
+            }
+            if !post_ok {
+                failed_count += 1
+                tx_ids.push(tx_id.clone())
+                actions.push(modelvault.model.ShareAction {
+                    group_blake3: grp.blake3.clone(),
+                    canonical_path: canon.path.clone(),
+                    duplicate_path: dup.path,
+                    canonical_engine: canon.engine,
+                    duplicate_engine: dup.engine,
+                    method,
+                    size_bytes: grp.size_bytes,
+                    saved_bytes: 0,
+                    tx_id: tx_id.clone(),
+                    backup_path,
+                    backup_removed: live_is_sym,
+                    status: "failed",
+                    reason: "post-swap identity verification failed; run 'modelvault rollback $tx_id'",
+                    warning: warn_msg,
+                })
+                continue
+            }
+
+            // Step 5f: Mark WAL committed (with backup still present on disk first).
+            let committed_tx = modelvault.model.RollbackTx {
+                status: "committed",
+                updated_at_ns: std.sys.Clock.wall().ns,
+                ..tx
+            }
+            match try save_rollback_tx(rollback_dir, committed_tx.clone()) {
+                .Ok(()) => {}
+                .Err(we) => warnings.push("failed persisting committed WAL for '$tx_id': ${we.message()}")
+            }
+
+            // Step 5g: Remove backup unless `--keep-backup` (and not `--prune-backup`).
+            let final_backup_removed = live_is_sym
+            let should_prune = (!options.keep_backup || options.prune_backup) && !backup_path.is_empty()
+            if should_prune {
+                let rm_bak = try std.sys.Fs.remove_os(std.path.OsPath.from_str(backup_path))
+                if rm_bak.is_ok() {
+                    match try sync_dir_best_effort(dup_parent) {
+                        .Ok(()) => {}
+                        .Err(se) => warnings.push("dir sync failed after pruning backup '$backup_path': ${se.message()}")
+                    }
+                    final_backup_removed = true
+                    let pruned_tx = modelvault.model.RollbackTx {
+                        backup_removed: true,
+                        updated_at_ns: std.sys.Clock.wall().ns,
+                        ..committed_tx
+                    }
+                    match try save_rollback_tx(rollback_dir, pruned_tx) {
+                        .Ok(()) => {}
+                        .Err(we) => warnings.push("failed marking backup_removed on WAL '$tx_id': ${we.message()}")
+                    }
+                }
+            }
+
+            applied_count += 1
+            total_saved_bytes = total_saved_bytes.saturating_add(grp.size_bytes)
+            tx_ids.push(tx_id.clone())
+            if !updated_paths.contains(canon.path) {
+                updated_paths.push(canon.path.clone())
+            }
+            updated_paths.push(dup.path.clone())
+            actions.push(modelvault.model.ShareAction {
+                group_blake3: grp.blake3.clone(),
+                canonical_path: canon.path.clone(),
+                duplicate_path: dup.path,
+                canonical_engine: canon.engine,
+                duplicate_engine: dup.engine,
+                method,
+                size_bytes: grp.size_bytes,
+                saved_bytes: grp.size_bytes,
+                tx_id,
+                backup_path,
+                backup_removed: final_backup_removed,
+                status: "applied",
+                warning: warn_msg,
+            })
+        }
+    }
+
+    if !is_dry_run && options.paths.is_empty() && !options.live && !updated_paths.is_empty() {
+        let _ = refresh_index_paths(index_path, updated_paths.view_of(), updated_paths.view_of())
+    }
+
+    modelvault.model.ShareResult {
+        schema_version: 1,
+        dry_run: is_dry_run,
+        planned_count,
+        applied_count,
+        skipped_count,
+        failed_count,
+        total_saved_bytes,
+        actions,
+        tx_ids,
+        warnings,
+    }
+}
+
+// ============================================================================
+// modelvault rollback <tx_id>
+// ============================================================================
+
+pub fn run_rollback(
+    options: RollbackOptions,
+    global: modelvault.ops.GlobalOptions,
+) -> modelvault.model.RollbackResult needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    modelvault.fs.StorageInfo,
+    std.sys.Random,
+} fails { modelvault.model.ModelVaultError } {
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    let rollback_dir = resolve_rollback_dir(index_path)
+    let tx = load_rollback_tx(rollback_dir, options.tx_id)?
+
+    if tx.status == "rolled_back" {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id,
+            reason: "transaction was already rolled back",
+        }
+    }
+    if tx.status == "failed" {
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id,
+            reason: "transaction failed before modifying target; nothing to roll back",
+        }
+    }
+
+    let dup_parent = parent_dir_of(tx.duplicate_path)
+    let nonce = generate_nonce(1)
+    let tmp_rb = "${tx.duplicate_path}.mv-rb-$nonce"
+
+    if tx.was_symlink {
+        let .Some(target) = tx.original_symlink_target else {
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "missing original symlink target in rollback record",
+            }
+        }
+        std.sys.Fs.symlink(target, tmp_rb) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
+        }
+        let sync_res = try sync_dir_best_effort(dup_parent)
+        if sync_res is .Err(se) {
+            remove_quiet_one(tmp_rb)
+            fail se
+        }
+        std.sys.Fs.rename_os(
+            std.path.OsPath.from_str(tmp_rb),
+            std.path.OsPath.from_str(tx.duplicate_path),
+        ) catch {
+            std.sys.IoError { kind, path: ep } => {
+                remove_quiet_one(tmp_rb)
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+            }
+        }
+        sync_dir_best_effort(dup_parent)?
+        let rb_tx = modelvault.model.RollbackTx {
+            status: "rolled_back",
+            backup_removed: true,
+            updated_at_ns: std.sys.Clock.wall().ns,
+            ..tx.clone()
+        }
+        save_rollback_tx(rollback_dir, rb_tx)?
+        let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
+        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+        return modelvault.model.RollbackResult {
+            schema_version: 1,
+            tx_id: tx.tx_id,
+            status: "rolled_back",
+            mode: "symlink_restore",
+            restored_path: tx.duplicate_path,
+            canonical_path: tx.canonical_path,
+            backup_removed: true,
+            verified_blake3: tx.expected_blake3,
+            detail: "restored original symbolic link target",
+        }
+    }
+
+    let hash_buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+    let backup_exists = !tx.backup_removed
+        && !tx.backup_path.is_empty()
+        && ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(tx.backup_path))).ok() ?? false)
+
+    if backup_exists {
+        let bak_digest = modelvault.hash.compute_full_hashes_with_buf(tx.backup_path, false, mut hash_buf) catch {
+            e => fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "failed verifying backup '${tx.backup_path}': ${e.message()}",
+            }
+        }
+        if bak_digest.blake3 != tx.expected_blake3 || bak_digest.size_bytes != tx.size_bytes {
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' digest/size mismatch (expected ${tx.expected_blake3}, got ${bak_digest.blake3})",
+            }
+        }
+        std.sys.Fs.link_os(
+            std.path.OsPath.from_str(tx.backup_path),
+            std.path.OsPath.from_str(tmp_rb),
+        ) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
+        }
+        let sync_res = try sync_dir_best_effort(dup_parent)
+        if sync_res is .Err(se) {
+            remove_quiet_one(tmp_rb)
+            fail se
+        }
+        std.sys.Fs.rename_os(
+            std.path.OsPath.from_str(tmp_rb),
+            std.path.OsPath.from_str(tx.duplicate_path),
+        ) catch {
+            std.sys.IoError { kind, path: ep } => {
+                remove_quiet_one(tmp_rb)
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+            }
+        }
+        sync_dir_best_effort(dup_parent)?
+
+        let rm_bak = try std.sys.Fs.remove_os(std.path.OsPath.from_str(tx.backup_path))
+        let bak_removed = rm_bak.is_ok()
+        if bak_removed {
+            sync_dir_best_effort(dup_parent)?
+        }
+        let rb_tx = modelvault.model.RollbackTx {
+            status: "rolled_back",
+            backup_removed: bak_removed,
+            updated_at_ns: std.sys.Clock.wall().ns,
+            ..tx.clone()
+        }
+        save_rollback_tx(rollback_dir, rb_tx)?
+        let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
+        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+        return modelvault.model.RollbackResult {
+            schema_version: 1,
+            tx_id: tx.tx_id,
+            status: "rolled_back",
+            mode: "backup_inode_swap",
+            restored_path: tx.duplicate_path,
+            canonical_path: tx.canonical_path,
+            backup_removed: bak_removed,
+            verified_blake3: bak_digest.blake3,
+            detail: "restored original inode atomically from backup hard link",
+        }
+    }
+
+    // Fallback: verified chunked copy from canonical path when backup_removed == true or missing.
+    let space_res = try modelvault.fs.StorageInfo.disk_space(dup_parent)
+    if space_res is .Ok(sp) {
+        if sp.available && sp.available_bytes < tx.size_bytes {
+            fail modelvault.model.ModelVaultError.InsufficientSpace {
+                path: dup_parent,
+                required_bytes: tx.size_bytes,
+                available_bytes: sp.available_bytes,
+            }
+        }
+    }
+
+    let src_fd = std.sys.Fs.open(tx.canonical_path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id,
+            reason: "backup unavailable and canonical '${tx.canonical_path}' could not be opened ($ep: ${kind.message()})",
+        }
+    }
+    let pre_stat = std.sys.Fs.stat_fd(src_fd) catch {
+        std.sys.IoError { kind, path: ep } => {
+            std.sys.Fs.close_quiet(move src_fd)
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "failed stat canonical '${tx.canonical_path}' ($ep: ${kind.message()})",
+            }
+        }
+    }
+    if !(pre_stat.kind is .File) || pre_stat.len != tx.size_bytes {
+        std.sys.Fs.close_quiet(move src_fd)
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id,
+            reason: "canonical '${tx.canonical_path}' is not a regular file of expected size ${tx.size_bytes}",
+        }
+    }
+
+    let copy_res = try stream_copy_fd_to_new_file(src_fd, tx.canonical_path, pre_stat, tmp_rb, mut hash_buf)
+    let post_fd_res = try std.sys.Fs.stat_fd(src_fd)
+    let post_fol_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(tx.canonical_path))
+    std.sys.Fs.close_quiet(move src_fd)
+
+    let copied_b3 = match copy_res {
+        .Ok(h) => h
+        .Err(e) => {
+            remove_quiet_one(tmp_rb)
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "fallback copy from canonical failed: ${e.message()}",
+            }
+        }
+    }
+    if copied_b3 != tx.expected_blake3 {
+        remove_quiet_one(tmp_rb)
+        fail modelvault.model.ModelVaultError.RollbackFailed {
+            tx_id: tx.tx_id,
+            reason: "canonical '${tx.canonical_path}' BLAKE3 mismatch (expected ${tx.expected_blake3}, got $copied_b3)",
+        }
+    }
+    let stable = match (post_fd_res, post_fol_res) {
+        (.Ok(pf), .Ok(pl)) => stat_matches(pre_stat, pf) && stat_matches(pre_stat, pl)
+        _ => false
+    }
+    if !stable {
+        remove_quiet_one(tmp_rb)
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: tx.canonical_path }
+    }
+
+    std.sys.Fs.rename_os(
+        std.path.OsPath.from_str(tmp_rb),
+        std.path.OsPath.from_str(tx.duplicate_path),
+    ) catch {
+        std.sys.IoError { kind, path: ep } => {
+            remove_quiet_one(tmp_rb)
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+        }
+    }
+    sync_dir_best_effort(dup_parent)?
+
+    let rb_tx = modelvault.model.RollbackTx {
+        status: "rolled_back",
+        backup_removed: true,
+        updated_at_ns: std.sys.Clock.wall().ns,
+        ..tx.clone()
+    }
+    save_rollback_tx(rollback_dir, rb_tx)?
+    let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
+    let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+    modelvault.model.RollbackResult {
+        schema_version: 1,
+        tx_id: tx.tx_id,
+        status: "rolled_back",
+        mode: "canonical_copy",
+        restored_path: tx.duplicate_path,
+        canonical_path: tx.canonical_path,
+        backup_removed: true,
+        verified_blake3: copied_b3,
+        detail: "backup absent; restored independent copy verified from canonical source",
+    }
+}
+
+// ============================================================================
+// modelvault move (same-FS non-clobbering & 2-phase EXDEV cross-FS protocol)
+// ============================================================================
+
+priv fn is_move_protected_engine_path(path: str) -> bool {
+    is_ollama_manifest_or_internal(path)
+        || is_ollama_blob_path(path)
+        || is_hf_lock_path(path)
+        || is_hf_blob_path(path)
+        || is_hf_snapshot_path(path)
+}
+
+priv fn collect_move_sources(
+    norm_src: str,
+    allow_partial_shard: bool,
+) -> (Vec<str>, bool, Vec<str>) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let warnings: Vec<str> = []
+    let leaf = file_name_of(norm_src)
+    let parent = parent_dir_of(norm_src)
+    let shard_opt = modelvault.discover.parse_shard_info(leaf)
+    if shard_opt is .None || allow_partial_shard {
+        if shard_opt.is_some() && allow_partial_shard {
+            warnings.push("moving single split shard with --allow-partial-shard; remaining shards left in '$parent'")
+        }
+        return ([norm_src.clone()], shard_opt.is_some(), warnings)
+    }
+    let .Some(info) = shard_opt else {
+        return ([norm_src.clone()], false, warnings)
+    }
+
+    let list_res = try std.sys.Fs.list_lossless(parent)
+    let listing = match list_res {
+        .Ok(l) => l
+        .Err(e) => fail modelvault.model.ModelVaultError.from_io(e, parent)
+    }
+    let siblings: Vec<str> = []
+    for i in 0..listing.entries.len() {
+        let de_v = listing.entries.get_view(i)
+        let .Some(de) = de_v else { continue }
+        if !(de.kind is .File) { continue }
+        if modelvault.discover.parse_shard_info(de.name) is .Some(si) {
+            if si.base == info.base && si.total == info.total {
+                siblings.push(std.path.normalize(std.path.join(parent, de.name)))
+            }
+        }
+    }
+    siblings.sort_by { a, b => cmp_str_asc(a, b) }
+    if siblings.is_empty() {
+        return ([norm_src.clone()], true, warnings)
+    }
+    if siblings.len() < info.total {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src.clone(),
+            reason: "incomplete split shard group '${info.base}' (found ${siblings.len()} of ${info.total} shards); pass --allow-partial-shard to override",
+        }
+    }
+    (siblings, true, warnings)
+}
+
+priv fn attempt_same_fs_move(
+    sources: [str],
+    dests: [str],
+    force: bool,
+    src_parent: str,
+    dst_parent: str,
+    sizes: [u64],
+    is_shard_group: bool,
+) -> Option<Vec<modelvault.model.MoveFileOutcome>> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    if force && sources.len() == 1 {
+        let ren_res = try std.sys.Fs.rename_os(
+            std.path.OsPath.from_str(sources[0]),
+            std.path.OsPath.from_str(dests[0]),
+        )
+        match ren_res {
+            .Ok(()) => {
+                sync_dir_best_effort(dst_parent)?
+                sync_dir_best_effort(src_parent)?
+                return .Some([modelvault.model.MoveFileOutcome {
+                    source_path: sources[0].clone(),
+                    dest_path: dests[0].clone(),
+                    size_bytes: sizes[0],
+                    method: "same_fs_rename_force",
+                    shard_group: is_shard_group,
+                }])
+            }
+            .Err(e) => {
+                if is_exdev(e) {
+                    return .None
+                }
+                fail modelvault.model.ModelVaultError.from_io(e, dests[0])
+            }
+        }
+    }
+
+    if force && sources.len() > 1 {
+        // Multi-shard --force uses cross-FS 2-phase protocol when EXDEV is possible so
+        // partial shard renames never strand half a model; same-FS checks dev first.
+        let s_st = std.sys.Fs.stat_os(std.path.OsPath.from_str(sources[0])) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[0])
+        }
+        let d_st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dst_parent)) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
+        }
+        if s_st.dev != d_st.dev {
+            return .None
+        }
+        let renamed_idx: u64 = 0
+        for i in 0..sources.len() {
+            let rr = try std.sys.Fs.rename_os(
+                std.path.OsPath.from_str(sources[i]),
+                std.path.OsPath.from_str(dests[i]),
+            )
+            match rr {
+                .Ok(()) => { renamed_idx += 1 }
+                .Err(e) => {
+                    if is_exdev(e) && renamed_idx == 0 {
+                        return .None
+                    }
+                    fail modelvault.model.ModelVaultError.from_io(e, dests[i])
+                }
+            }
+        }
+        sync_dir_best_effort(dst_parent)?
+        sync_dir_best_effort(src_parent)?
+        let outs: Vec<modelvault.model.MoveFileOutcome> = []
+        for i in 0..sources.len() {
+            outs.push(modelvault.model.MoveFileOutcome {
+                source_path: sources[i].clone(),
+                dest_path: dests[i].clone(),
+                size_bytes: sizes[i],
+                method: "same_fs_rename_force",
+                shard_group: is_shard_group,
+            })
+        }
+        return .Some(outs)
+    }
+
+    // Default non-clobbering same-FS move: link_os (no exists->rename TOCTOU) + remove_os.
+    let linked_dsts: Vec<str> = []
+    for i in 0..sources.len() {
+        let lr = try std.sys.Fs.link_os(
+            std.path.OsPath.from_str(sources[i]),
+            std.path.OsPath.from_str(dests[i]),
+        )
+        match lr {
+            .Ok(()) => linked_dsts.push(dests[i].clone())
+            .Err(e) => {
+                remove_quiet_list(linked_dsts.view_of())
+                if is_exdev(e) {
+                    return .None
+                }
+                if e.kind is .Exists {
+                    fail modelvault.model.ModelVaultError.SafetyRefused {
+                        path: dests[i].clone(),
+                        reason: "destination already exists (pass --force to overwrite)",
+                    }
+                }
+                fail modelvault.model.ModelVaultError.from_io(e, dests[i])
+            }
+        }
+    }
+    sync_dir_best_effort(dst_parent)?
+    for i in 0..sources.len() {
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(sources[i])) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[i])
+        }
+    }
+    sync_dir_best_effort(src_parent)?
+    let outs: Vec<modelvault.model.MoveFileOutcome> = []
+    for i in 0..sources.len() {
+        outs.push(modelvault.model.MoveFileOutcome {
+            source_path: sources[i].clone(),
+            dest_path: dests[i].clone(),
+            size_bytes: sizes[i],
+            method: "same_fs_link",
+            shard_group: is_shard_group,
+        })
+    }
+    .Some(outs)
+}
+
+pub fn run_move(
+    options: MoveOptions,
+    global: modelvault.ops.GlobalOptions,
+) -> modelvault.model.MoveResult needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    modelvault.fs.StorageInfo,
+    std.sys.Random,
+} fails { modelvault.model.ModelVaultError } {
+    if options.source.trim().is_empty() || options.destination.trim().is_empty() {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "source and destination paths must be non-empty",
+        }
+    }
+    let norm_src = std.path.normalize(options.source)
+    let norm_dst = std.path.normalize(options.destination)
+    let is_dry_run = options.dry_run || (!options.apply && !options.yes)
+
+    if is_move_protected_engine_path(norm_src) {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src,
+            reason: "refusing to move individual Ollama/Hugging Face managed file; move the entire root/repo directory or update engine config",
+        }
+    }
+
+    let src_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(norm_src)) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .NotFound {
+                fail modelvault.model.ModelVaultError.NotFound { target: norm_src }
+            }
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_src)
+        }
+    }
+    if src_lstat.kind is .Symlink {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src,
+            reason: "refusing to move symbolic link; move the backing regular file or containing directory",
+        }
+    }
+    if !(src_lstat.kind is .File) {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src,
+            reason: "source is not a regular file",
+        }
+    }
+
+    let (sources, is_shard_group, warnings) = collect_move_sources(norm_src, options.allow_partial_shard)?
+    let dst_lstat_opt = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm_dst))).ok()
+    let dst_is_dir = match dst_lstat_opt {
+        .Some(ds) => ds.kind is .Dir
+        .None => false
+    }
+    if sources.len() > 1 && !dst_is_dir {
+        if dst_lstat_opt.is_some() {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: norm_dst,
+                reason: "destination must be a directory when moving a multi-shard group (${sources.len()} files)",
+            }
+        }
+        // Will create destination directory when applying
+        dst_is_dir = true
+    }
+
+    let dests: Vec<str> = []
+    let sizes: Vec<u64> = []
+    let total_bytes: u64 = 0
+    let has_hardlink = false
+    for i in 0..sources.len() {
+        let sp = sources[i].clone()
+        if is_move_protected_engine_path(sp) {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: sp,
+                reason: "refusing to move engine-managed shard path",
+            }
+        }
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(sp)) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sp)
+        }
+        if st.kind is .Symlink || !(st.kind is .File) {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: sp,
+                reason: "shard group member is not a regular file",
+            }
+        }
+        if st.nlink > 1 {
+            has_hardlink = true
+        }
+        sizes.push(st.len)
+        let next_tot = (try std.u64.checked_add(total_bytes, st.len)).ok()
+        let .Some(tb) = next_tot else {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: sp,
+                reason: "total group byte size overflowed u64",
+            }
+        }
+        total_bytes = tb
+        let dp = if dst_is_dir {
+            std.path.normalize(std.path.join(norm_dst, file_name_of(sp)))
+        } else {
+            norm_dst.clone()
+        }
+        if dp == sp {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: sp,
+                reason: "source and destination are identical",
+            }
+        }
+        dests.push(dp)
+    }
+
+    let src_parent = parent_dir_of(sources[0])
+    let dst_parent = parent_dir_of(dests[0])
+
+    if has_hardlink {
+        warnings.push("source has nlink > 1 (hard-linked); cross-FS move unlinks only one directory entry and copies data")
+    }
+
+    let dst_parent_ex = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(dst_parent))).ok() ?? false
+    let same_dev_hint = false
+    if dst_parent_ex {
+        let dp_st_opt = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dst_parent))).ok()
+        if dp_st_opt is .Some(dp_st) {
+            same_dev_hint = dp_st.dev == src_lstat.dev
+        }
+    }
+    if has_hardlink && !same_dev_hint && !options.break_hardlink {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src,
+            reason: "source is hard-linked (nlink > 1) and moving across devices requires --break-hardlink",
+        }
+    }
+
+    if is_dry_run {
+        let planned_outs: Vec<modelvault.model.MoveFileOutcome> = []
+        for i in 0..sources.len() {
+            planned_outs.push(modelvault.model.MoveFileOutcome {
+                source_path: sources[i].clone(),
+                dest_path: dests[i].clone(),
+                size_bytes: sizes[i],
+                method: "dry_run",
+                shard_group: is_shard_group,
+            })
+        }
+        let mode_lbl = if same_dev_hint { "dry_run_same_fs" } else { "dry_run_cross_fs" }
+        return modelvault.model.MoveResult {
+            schema_version: 1,
+            dry_run: true,
+            source: norm_src,
+            destination: norm_dst,
+            mode: mode_lbl,
+            shard_count: sources.len(),
+            total_bytes,
+            moved: planned_outs,
+            warnings,
+            index_updated: false,
+        }
+    }
+
+    if !options.force {
+        for i in 0..dests.len() {
+            if ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(dests[i]))).ok() ?? false) {
+                fail modelvault.model.ModelVaultError.SafetyRefused {
+                    path: dests[i].clone(),
+                    reason: "destination already exists (pass --force to overwrite)",
+                }
+            }
+        }
+    }
+
+    std.sys.Fs.make_dir_all(dst_parent) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
+    }
+
+    let index_path = modelvault.index.resolve_index_path(global.index)
+    // Attempt same-FS move first (handles EXDEV even when dev matches on bind mounts/subvolumes).
+    let same_res = attempt_same_fs_move(
+        sources.view_of(),
+        dests.view_of(),
+        options.force,
+        src_parent,
+        dst_parent,
+        sizes.view_of(),
+        is_shard_group,
+    )?
+    if same_res is .Some(outs) {
+        let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of())
+        return modelvault.model.MoveResult {
+            schema_version: 1,
+            dry_run: false,
+            source: norm_src,
+            destination: norm_dst,
+            mode: if options.force { "same_fs_rename_force" } else { "same_fs_link" },
+            shard_count: sources.len(),
+            total_bytes,
+            moved: outs,
+            warnings,
+            index_updated: idx_updated,
+        }
+    }
+
+    // EXDEV cross-FS 2-phase protocol (docs/ARCHITECTURE.md §7.3 item 2)
+    if has_hardlink && !options.break_hardlink {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_src,
+            reason: "EXDEV encountered on hard-linked source (nlink > 1); pass --break-hardlink to copy and unlink this link",
+        }
+    }
+
+    let required_bytes = total_bytes.saturating_add(options.reserve_bytes)
+    let space_res = try modelvault.fs.StorageInfo.disk_space(dst_parent)
+    if space_res is .Ok(sp) {
+        if sp.available && sp.available_bytes < required_bytes {
+            fail modelvault.model.ModelVaultError.InsufficientSpace {
+                path: dst_parent,
+                required_bytes,
+                available_bytes: sp.available_bytes,
+            }
+        }
+    }
+
+    // Phase A: Open all source fds, copy all N files to O_EXCL temps, ordered sync, re-read verify.
+    let buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+    let src_fds = std.Vec.new_linear<std.os.Fd>()
+    let staged: Vec<PreparedMoveFile> = []
+    let tmp_paths: Vec<str> = []
+
+    let phase_a_res: Result<(), modelvault.model.ModelVaultError> = try {
+        for i in 0..sources.len() {
+            let sp = sources[i].clone()
+            let dp = dests[i].clone()
+            let fd = std.sys.Fs.open(sp, std.sys.OpenHow.ReadNonBlock) catch {
+                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sp)
+            }
+            let pre_res = try std.sys.Fs.stat_fd(fd)
+            let pre_st = match pre_res {
+                .Ok(s) => s
+                .Err(e) => {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail modelvault.model.ModelVaultError.from_io(e, sp)
+                }
+            }
+            if !(pre_st.kind is .File) {
+                std.sys.Fs.close_quiet(move fd)
+                fail modelvault.model.ModelVaultError.SafetyRefused {
+                    path: sp,
+                    reason: "source ceased to be a regular file",
+                }
+            }
+            let pf_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(sp))
+            let pf_st = match pf_res {
+                .Ok(s) => s
+                .Err(e) => {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail modelvault.model.ModelVaultError.from_io(e, sp)
+                }
+            }
+            if pf_st.file_id() != pre_st.file_id() {
+                std.sys.Fs.close_quiet(move fd)
+                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: sp }
+            }
+            let nonce = generate_nonce(i + 1)
+            let tmp_p = "${dp}.mv-tmp-$nonce"
+            tmp_paths.push(tmp_p.clone())
+            let copy_res = try stream_copy_fd_to_new_file(fd, sp, pre_st, tmp_p, mut buf)
+            match copy_res {
+                .Ok(b3_hex) => {
+                    staged.push(PreparedMoveFile {
+                        src_path: sp,
+                        dst_path: dp,
+                        tmp_path: tmp_p,
+                        pre_stat: pre_st,
+                        blake3: b3_hex,
+                        size_bytes: pre_st.len,
+                        shard_group: is_shard_group,
+                    })
+                    src_fds.push_linear(move fd)
+                }
+                .Err(e) => {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail e
+                }
+            }
+        }
+    }
+
+    if phase_a_res is .Err(ae) {
+        close_linear_fds(move src_fds)
+        remove_quiet_list(tmp_paths.view_of())
+        fail ae
+    }
+
+    // Phase B: Source stability gate across ALL N files BEFORE any destination commit.
+    let unstable_path: Option<str> = .None
+    let stability_err: Option<modelvault.model.ModelVaultError> = .None
+    let checked_fds = std.Vec.new_linear<std.os.Fd>()
+    let idx_b: u64 = 0
+    while !src_fds.is_empty() {
+        let pop_res = try src_fds.pop_linear()
+        let .Ok(fd) = pop_res else { break }
+        // pop_linear pops from back, so match index from end.
+        let cur_i = src_fds.len()
+        let item = staged[cur_i].clone()
+        let post_fd_res = try std.sys.Fs.stat_fd(fd)
+        let post_fol_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(item.src_path))
+        checked_fds.push_linear(move fd)
+        idx_b += 1
+        match (post_fd_res, post_fol_res) {
+            (.Ok(pf), .Ok(pl)) => {
+                if !stat_matches(item.pre_stat, pf) || !stat_matches(item.pre_stat, pl) {
+                    unstable_path = .Some(item.src_path)
+                    break
+                }
+            }
+            (.Err(e), _) => {
+                if e.kind is .NotFound {
+                    unstable_path = .Some(item.src_path)
+                } else {
+                    stability_err = .Some(modelvault.model.ModelVaultError.from_io(e, item.src_path))
+                }
+                break
+            }
+            (_, .Err(e)) => {
+                if e.kind is .NotFound {
+                    unstable_path = .Some(item.src_path)
+                } else {
+                    stability_err = .Some(modelvault.model.ModelVaultError.from_io(e, item.src_path))
+                }
+                break
+            }
+        }
+    }
+    close_linear_fds(move src_fds)
+    close_linear_fds(move checked_fds)
+    let _ = idx_b
+
+    if unstable_path is .Some(up) {
+        remove_quiet_list(tmp_paths.view_of())
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: up }
+    }
+    if stability_err is .Some(se) {
+        remove_quiet_list(tmp_paths.view_of())
+        fail se
+    }
+
+    // Phase C: Commit all N staged temps -> final destinations (non-clobbering unless --force).
+    let committed_dsts: Vec<str> = []
+    if options.force {
+        for i in 0..staged.len() {
+            let rr = try std.sys.Fs.rename_os(
+                std.path.OsPath.from_str(staged[i].tmp_path),
+                std.path.OsPath.from_str(staged[i].dst_path),
+            )
+            if rr is .Err(e) {
+                remove_quiet_list(tmp_paths.view_of())
+                fail modelvault.model.ModelVaultError.from_io(e, staged[i].dst_path)
+            }
+            committed_dsts.push(staged[i].dst_path.clone())
+        }
+    } else {
+        for i in 0..staged.len() {
+            let lr = try std.sys.Fs.link_os(
+                std.path.OsPath.from_str(staged[i].tmp_path),
+                std.path.OsPath.from_str(staged[i].dst_path),
+            )
+            if lr is .Err(e) {
+                remove_quiet_list(committed_dsts.view_of())
+                remove_quiet_list(tmp_paths.view_of())
+                if e.kind is .Exists {
+                    fail modelvault.model.ModelVaultError.SafetyRefused {
+                        path: staged[i].dst_path.clone(),
+                        reason: "destination appeared concurrently (pass --force to overwrite)",
+                    }
+                }
+                fail modelvault.model.ModelVaultError.from_io(e, staged[i].dst_path)
+            }
+            committed_dsts.push(staged[i].dst_path.clone())
+        }
+        remove_quiet_list(tmp_paths.view_of())
+    }
+    sync_dir_best_effort(dst_parent)?
+
+    // Phase D: Remove sources, sync source parent dir, and update VaultIndex.
+    for i in 0..staged.len() {
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(staged[i].src_path)) catch {
+            std.sys.IoError { kind, path: ep } => {
+                fail modelvault.model.ModelVaultError.Io {
+                    kind: "${kind.message()}",
+                    path: staged[i].src_path.clone(),
+                    message: "destination copy verified and committed at '${staged[i].dst_path}', but removing source failed ($ep); both copies retained safely",
+                }
+            }
+        }
+    }
+    sync_dir_best_effort(src_parent)?
+
+    let outs: Vec<modelvault.model.MoveFileOutcome> = []
+    for item in move staged {
+        outs.push(modelvault.model.MoveFileOutcome {
+            source_path: item.src_path,
+            dest_path: item.dst_path,
+            size_bytes: item.size_bytes,
+            blake3: item.blake3,
+            method: "cross_fs_copy",
+            shard_group: item.shard_group,
+        })
+    }
+    let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of())
+    modelvault.model.MoveResult {
+        schema_version: 1,
+        dry_run: false,
+        source: norm_src,
+        destination: norm_dst,
+        mode: "cross_fs_copy",
+        shard_count: sources.len(),
+        total_bytes,
+        moved: outs,
+        warnings,
+        index_updated: idx_updated,
+    }
+}
+
+// ============================================================================
+// Human-Readable Formatters
+// ============================================================================
+
+pub fn format_share_human(res: modelvault.model.ShareResult) -> str {
+    let out = ""
+    let hdr = if res.dry_run { "Share plan (dry-run)" } else { "Share results" }
+    out.push("$hdr: planned=${res.planned_count}, applied=${res.applied_count}, skipped=${res.skipped_count}, failed=${res.failed_count}, saved=${modelvault.model.format_bytes_human(res.total_saved_bytes)}\n")
+    for w in res.warnings {
+        out.push("  [warn] $w\n")
+    }
+    for a in res.actions {
+        out.push("  [${a.status}] (${a.method}) ${a.duplicate_path} -> ${a.canonical_path}")
+        if !a.tx_id.is_empty() {
+            out.push(" [tx=${a.tx_id}]")
+        }
+        if !a.reason.is_empty() {
+            out.push(": ${a.reason}")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn format_rollback_human(res: modelvault.model.RollbackResult) -> str {
+    "Rollback ${res.tx_id}: status=${res.status}, mode=${res.mode}, restored=${res.restored_path}, backup_removed=${res.backup_removed}\n  ${res.detail}\n"
+}
+
+pub fn format_move_human(res: modelvault.model.MoveResult) -> str {
+    let out = ""
+    let hdr = if res.dry_run { "Move plan (dry-run)" } else { "Move complete" }
+    out.push("$hdr: mode=${res.mode}, files=${res.shard_count}, total=${modelvault.model.format_bytes_human(res.total_bytes)}, index_updated=${res.index_updated}\n")
+    for w in res.warnings {
+        out.push("  [warn] $w\n")
+    }
+    for m in res.moved {
+        out.push("  [${m.method}] ${m.source_path} -> ${m.dest_path} (${modelvault.model.format_bytes_human(m.size_bytes)})\n")
+    }
+    out
+}

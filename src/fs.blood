@@ -413,7 +413,11 @@ pub enum FaultOp {
     Stat
     List
     Sync
+    Link
 }
+
+/// POSIX `EMLINK` errno value (31 on both Linux and Darwin; not exported by Blood 0.0.25 `std.os`).
+pub const EMLINK_ERRNO: i32 = 31
 
 @derive(Eq, Show)
 pub enum FaultKind {
@@ -423,6 +427,8 @@ pub enum FaultKind {
     Io
     NotFound
     Exdev
+    Emlink
+    Exists
     MutateOnRead { new_bytes: Vec<u8> }
 }
 
@@ -475,7 +481,10 @@ priv fn untrack_fd_path(
 
 priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
     if rule.remaining == 0 { return false }
-    if !(rule.op is .Any) && rule.op != op { return false }
+    let op_ok = (rule.op is .Any)
+        || rule.op == op
+        || (rule.op is .Write && op is .Link)
+    if !op_ok { return false }
     if rule.match_prefix.is_empty() { return true }
     path.starts_with(rule.match_prefix)
 }
@@ -488,6 +497,8 @@ priv fn kind_to_io_error(kind: FaultKind, move path: str) -> std.sys.IoError {
         .Io => std.sys.io_of(std.os.EIO, path)
         .NotFound => std.sys.IoError { kind: std.sys.IoKind.NotFound, path }
         .Exdev => std.sys.io_of(std.os.EXDEV, path)
+        .Emlink => std.sys.io_of(EMLINK_ERRNO, path)
+        .Exists => std.sys.IoError { kind: std.sys.IoKind.Exists, path }
         .MutateOnRead { .. } => std.sys.io_of(std.os.EIO, path)
     }
 }
@@ -747,7 +758,7 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
 
     fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
         let p = to.to_str_lossy()
-        maybe_fail(state, p, FaultOp.Write)?
+        maybe_fail(state, p, FaultOp.Link)?
         std.sys.Fs.link_os(from, to)?
     }
 

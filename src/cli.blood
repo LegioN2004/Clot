@@ -5,9 +5,9 @@ namespace modelvault.cli
 @derive(cli.Command, Eq, Show)
 @cli.Command(
     name: "modelvault",
-    version: "0.1.0",
-    about: "Universal local AI model manager (read-only core)",
-    after_help: "Read-only release: never modifies or deletes model files. Use --json for machine-readable output.",
+    version: "0.2.0",
+    about: "Universal local AI model manager",
+    after_help: "Mutating commands (share, move) default to --dry-run and require --apply or --yes. Use --json for machine-readable output.",
 )
 pub struct RootCli {
     @cli.Command(short: "j", help: "Emit machine-readable RFC 8259 JSON on stdout")
@@ -110,6 +110,59 @@ pub enum SubCmd {
         @cli.Command(long: "min-free-bytes", value_name: "BYTES", help: "Minimum free disk bytes before warning")
         min_free_bytes: u64 = 1_073_741_824
     }
+    /// Deduplicate byte-identical models safely via hard links or symlinks (dry-run by default)
+    Share {
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit path(s) instead of reading the index")
+        paths: Vec<str> = []
+        @cli.Command(long: "live", help: "Discover models live across configured/default roots")
+        live: bool = false
+        @cli.Command(long: "dry-run", help: "Preview planned links without mutating files (default)")
+        dry_run: bool = false
+        @cli.Command(long: "apply", help: "Execute planned deduplication changes")
+        apply: bool = false
+        @cli.Command(long: "yes", help: "Alias for --apply")
+        yes: bool = false
+        @cli.Command(long: "symlink", help: "Use symbolic links instead of hard links (enables cross-device sharing)")
+        symlink: bool = false
+        @cli.Command(long: "keep-backup", help: "Retain .mv-bak-* backup link for instant inode-swap rollback")
+        keep_backup: bool = false
+        @cli.Command(long: "prune-backup", help: "Remove .mv-bak-* backup link after WAL commit")
+        prune_backup: bool = false
+        @cli.Command(long: "allow-mutable-alias", help: "Allow aliasing immutable Ollama/HF blobs into writable engines")
+        allow_mutable_alias: bool = false
+        @cli.Command(long: "allow-symlink-replace", help: "Allow replacing non-HF symlink targets")
+        allow_symlink_replace: bool = false
+        @cli.Command(long: "blake3", value_name: "DIGEST", help: "Restrict sharing to a specific duplicate group (blake3:<hex> or <hex>)")
+        blake3: Option<str> = .None
+        @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
+        concurrency: u64 = 0
+    }
+    /// Restore a deduplicated file from a `modelvault share` rollback transaction
+    Rollback {
+        @cli.Command(positional: true, value_name: "TX_ID", help: "Transaction ID from `modelvault share`")
+        tx_id: str
+    }
+    /// Safely relocate a model file or llama.cpp split-shard group (dry-run by default)
+    Move {
+        @cli.Command(positional: true, value_name: "SOURCE", help: "Source model file or shard path")
+        source: str
+        @cli.Command(positional: true, value_name: "DESTINATION", help: "Destination file or directory path")
+        destination: str
+        @cli.Command(long: "dry-run", help: "Preview move plan without mutating files (default)")
+        dry_run: bool = false
+        @cli.Command(long: "apply", help: "Execute the move")
+        apply: bool = false
+        @cli.Command(long: "yes", help: "Alias for --apply")
+        yes: bool = false
+        @cli.Command(long: "force", help: "Allow overwriting an existing destination")
+        force: bool = false
+        @cli.Command(long: "break-hardlink", help: "Allow cross-FS move of hard-linked sources (nlink > 1)")
+        break_hardlink: bool = false
+        @cli.Command(long: "allow-partial-shard", help: "Move a single llama.cpp split shard instead of the full group")
+        allow_partial_shard: bool = false
+        @cli.Command(long: "reserve-bytes", value_name: "BYTES", help: "Extra free-space reserve required on destination volume")
+        reserve_bytes: u64 = 0
+    }
 }
 
 priv fn write_stdout_text(text: str) -> u8 needs { std.sys.Stdio } {
@@ -147,7 +200,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     modelvault.fs.StorageInfo,
     std.sys.Random,
 } {
-    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.1.0", args)
+    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.2.0", args)
     let parsed = match parsed_res {
         .Ok(v) => v
         .Err(u) => return cli.report(move u)
@@ -307,6 +360,81 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     write_stdout_text(modelvault.ops.format_doctor_human(res))
                 }
                 if io_rc != 0 { io_rc } else { code }
+            }
+            .Share {
+                paths,
+                live,
+                dry_run,
+                apply,
+                yes,
+                symlink,
+                keep_backup,
+                prune_backup,
+                allow_mutable_alias,
+                allow_symlink_replace,
+                blake3,
+                concurrency,
+            } => {
+                let opts = modelvault.migrate.ShareOptions {
+                    paths,
+                    live,
+                    dry_run,
+                    apply,
+                    yes,
+                    symlink,
+                    keep_backup,
+                    prune_backup,
+                    allow_mutable_alias,
+                    allow_symlink_replace,
+                    blake3,
+                    concurrency,
+                }
+                let res = modelvault.migrate.run_share(opts, global)?
+                let code = modelvault.migrate.share_exit_code(res)
+                let io_rc = if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.migrate.format_share_human(res))
+                }
+                if io_rc != 0 { io_rc } else { code }
+            }
+            .Rollback { tx_id } => {
+                let opts = modelvault.migrate.RollbackOptions { tx_id }
+                let res = modelvault.migrate.run_rollback(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.migrate.format_rollback_human(res))
+                }
+            }
+            .Move {
+                source,
+                destination,
+                dry_run,
+                apply,
+                yes,
+                force,
+                break_hardlink,
+                allow_partial_shard,
+                reserve_bytes,
+            } => {
+                let opts = modelvault.migrate.MoveOptions {
+                    source,
+                    destination,
+                    dry_run,
+                    apply,
+                    yes,
+                    force,
+                    break_hardlink,
+                    allow_partial_shard,
+                    reserve_bytes,
+                }
+                let res = modelvault.migrate.run_move(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(modelvault.migrate.format_move_human(res))
+                }
             }
         }
     }

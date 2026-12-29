@@ -51,7 +51,7 @@ blood build modelvault.main --release --opt 3 -o target/modelvault   # PASS: 2,7
 **Platform Coverage:**
 - **`x86_64-unknown-linux-gnu` (WSL2):** Built & tested.
 - **`aarch64-apple-darwin` (macOS Sequoia / APFS):** Re-verification required for `v0.2.0` (`QA-042`, `QA-043`, `QA-045`) and `v0.3.0`.
-- **`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not tested.**
+- **`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not tested.** *(Note: `origin/agent/qa` @ `80e1e7c` confirmed `--target aarch64-unknown-linux-gnu` compiles/codegens cleanly on `563efee` and stops only at linking due to missing `aarch64` cross-linker / `qemu-aarch64` on WSL2 `x86_64`; native `arm64` Linux remains `BLOCKED` / `NOT TESTED`.)*
 
 ---
 

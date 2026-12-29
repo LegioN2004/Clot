@@ -288,7 +288,7 @@ struct EntryRegistry {
     entries: Vec<modelvault.model.ModelEntry>
     by_path: std.SecureMap<str, u64>
     by_canon: std.SecureMap<str, u64>
-    by_symlink_inode: std.SecureMap<modelvault.model.FileIdKey, u64>
+    dir_resolve_cache: std.SecureMap<str, str>
 }
 
 priv fn registry_new() -> EntryRegistry needs { std.sys.Random } {
@@ -296,7 +296,62 @@ priv fn registry_new() -> EntryRegistry needs { std.sys.Random } {
         entries: [],
         by_path: modelvault.model.new_secure_map(),
         by_canon: modelvault.model.new_secure_map(),
-        by_symlink_inode: modelvault.model.new_secure_map(),
+        dir_resolve_cache: modelvault.model.new_secure_map(),
+    }
+}
+
+priv fn has_structured_model_name(eng: modelvault.model.EngineKind) -> bool {
+    eng is .Ollama | .LmStudio | .HuggingFace
+}
+
+priv fn is_resolve_unsupported(e: std.sys.IoError) -> bool {
+    if e.kind is .Other { code } {
+        return code == std.os.ENOTSUP || code == std.os.ENOSYS
+    }
+    false
+}
+
+priv fn resolve_dir_cached(
+    mut reg: EntryRegistry,
+    dir_path: str,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if reg.dir_resolve_cache.get_view(dir_path) is .Some(cached_v) {
+        return cached_v.to_owned()
+    }
+    let resolved = std.sys.Fs.resolve(dir_path)?
+    reg.dir_resolve_cache.insert(dir_path.clone(), resolved.clone())
+    resolved
+}
+
+priv fn resolve_regular_path_cached(mut reg: EntryRegistry, path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() || path == "/" || path.contains("..") {
+        return (try std.sys.Fs.resolve(path)).ok() ?? path.clone()
+    }
+    let flavor = std.path.host_flavor()
+    let leaf = match try std.path.file_name_in(flavor, path) {
+        .Ok(name) => name
+        .Err(std.NotFound { .. }) => {
+            return (try std.sys.Fs.resolve(path)).ok() ?? path.clone()
+        }
+    }
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return (try std.sys.Fs.resolve(path)).ok() ?? path.clone()
+    }
+    let parent = match try std.path.parent_in(flavor, path) {
+        .Ok(p) => {
+            if p.is_empty() { "." } else { p }
+        }
+        .Err(std.NotFound { .. }) => "."
+    }
+    match try resolve_dir_cached(mut reg, parent) {
+        .Ok(resolved_parent) => std.path.join_in(flavor, resolved_parent, leaf)
+        .Err(e) => {
+            if is_resolve_unsupported(e) {
+                path.clone()
+            } else {
+                (try std.sys.Fs.resolve(path)).ok() ?? path.clone()
+            }
+        }
     }
 }
 
@@ -318,7 +373,10 @@ priv fn promote_regular_over_symlink(
     for i in 0..incoming.extra_engines.len() {
         push_extra_engine(mut existing, incoming.extra_engines[i])
     }
-    if !incoming.model_name.is_empty() {
+    let preserve_structured_name = !existing.model_name.is_empty()
+        && has_structured_model_name(old_engine)
+        && !has_structured_model_name(incoming.engine)
+    if !preserve_structured_name && !incoming.model_name.is_empty() {
         existing.model_name = incoming.model_name.clone()
     }
     if existing.tag_or_revision.is_empty() && !incoming.tag_or_revision.is_empty() {
@@ -357,13 +415,19 @@ priv fn add_consolidated_entry(
 
     let canon_raw = match entry.resolved_path {
         .Some(rp) => rp.clone()
-        .None => (try std.sys.Fs.resolve(entry.path)).ok() ?? entry.path.clone()
+        .None => {
+            if !entry.is_symlink {
+                resolve_regular_path_cached(mut reg, entry.path)
+            } else {
+                (try std.sys.Fs.resolve(entry.path)).ok() ?? entry.path.clone()
+            }
+        }
     }
     let norm_canon = std.path.normalize(canon_raw)
 
-    // Consolidate symlink overlaps (both cross-engine and same-engine) against their
-    // canonical target path or symlink target inode, while keeping distinct regular
-    // hard-linked files separate so HardLinkedGroup reports them accurately.
+    // Consolidate entries strictly by path and canonical resolved path (`by_canon`),
+    // so same-target symlinks (even via symlinked dirs) consolidate while distinct
+    // hard-linked regular files (and symlinks to distinct hard links) remain separate.
     if entry.is_symlink {
         if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
             let cidx: u64 = cidx_v.to_owned()
@@ -371,18 +435,9 @@ priv fn add_consolidated_entry(
             reg.by_path.insert(norm_path, cidx)
             return false
         }
-        if entry.identity.key() is .Some(fk) {
-            if reg.by_symlink_inode.get_view(fk) is .Some(sidx_v) {
-                let sidx: u64 = sidx_v.to_owned()
-                merge_entry(mut reg.entries[sidx], entry)
-                reg.by_path.insert(norm_path, sidx)
-                return false
-            }
-        }
     } else {
         // Consolidate a regular file against an earlier symlink or another canonical
-        // alias reaching the same real file (never by symlink inode alone, which
-        // would collapse distinct sibling hard links).
+        // alias reaching the same real file.
         if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
             let cidx: u64 = cidx_v.to_owned()
             if reg.entries[cidx].is_symlink {
@@ -396,16 +451,9 @@ priv fn add_consolidated_entry(
     }
 
     let new_idx = reg.entries.len()
-    let is_sym = entry.is_symlink
-    let fk_opt = entry.identity.key()
     reg.entries.push(move entry)
     reg.by_path.insert(move norm_path, new_idx)
-    if is_sym {
-        reg.by_canon.insert(move norm_canon, new_idx)
-        if fk_opt is .Some(fk) {
-            reg.by_symlink_inode.insert(fk, new_idx)
-        }
-    } else if !reg.by_canon.contains(norm_canon) {
+    if !reg.by_canon.contains(norm_canon) {
         reg.by_canon.insert(move norm_canon, new_idx)
     }
     true
@@ -827,6 +875,7 @@ priv fn parse_hf_repo_name(dir_name: str) -> str {
 }
 
 priv fn extract_hf_blob_sha256(
+    mut reg: EntryRegistry,
     path: str,
     resolved_path: Option<str>,
     repo_dir: str,
@@ -842,7 +891,7 @@ priv fn extract_hf_blob_sha256(
     }
     let norm_target = std.path.normalize(target)
     let raw_blobs_dir = std.path.join(repo_dir, "blobs")
-    let resolved_blobs = (try std.sys.Fs.resolve(raw_blobs_dir)).ok() ?? raw_blobs_dir
+    let resolved_blobs = (try resolve_dir_cached(mut reg, raw_blobs_dir)).ok() ?? raw_blobs_dir
     let blobs_dir = std.path.normalize(resolved_blobs)
     let blobs_prefix = if blobs_dir.ends_with("/") { blobs_dir.clone() } else { "${blobs_dir}/" }
     let norm_target_fwd = norm_target.replace("\\", "/")
@@ -939,7 +988,7 @@ priv fn discover_hf_root(
                 }
 
                 let exp_sha: Option<str> = if we.is_symlink {
-                    extract_hf_blob_sha256(we.path, we.resolved_path.clone(), repo_dir)
+                    extract_hf_blob_sha256(mut reg, we.path, we.resolved_path.clone(), repo_dir)
                 } else {
                     .None
                 }

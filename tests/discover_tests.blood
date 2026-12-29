@@ -636,3 +636,564 @@ test "M4 discover malformed GGUF sets gguf_invalid and emits malformed_gguf" {
         assert saw_bad
     }
 }
+
+priv layer ResolveCountFs(move count: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        count.with_mutex { mut c =>
+            c += 1
+        }
+        std.sys.Fs.resolve(path)?
+    }
+
+    ..
+}
+
+test "QA-031 discover promote_regular_over_symlink preserves structured HuggingFace, LmStudio, and Ollama model_name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa031_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let custom_dir = std.path.join(root, "custom")
+        let hf_snap = std.path.join(root, "hf_cache/models--org--structured-hf/snapshots/main")
+        let lms_repo = std.path.join(root, "lmstudio/pub/lms-repo")
+        let ollama_dir = std.path.join(root, "ollama")
+        let ollama_man = std.path.join(ollama_dir, "manifests/registry.ollama.ai/library/ollama-structured")
+        let ollama_blobs = std.path.join(ollama_dir, "blobs")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.Fs.make_dir_all(hf_snap)?
+        std.sys.Fs.make_dir_all(lms_repo)?
+        std.sys.Fs.make_dir_all(ollama_man)?
+        std.sys.Fs.make_dir_all(ollama_blobs)?
+
+        let hf_raw = std.path.join(custom_dir, "hf_raw_blob.gguf")
+        let lms_raw = std.path.join(custom_dir, "lms_raw.gguf")
+        let ollama_raw = std.path.join(custom_dir, "ollama_raw.gguf")
+        let hf_gguf = make_minimal_gguf_header("llama")
+        let lms_gguf = make_minimal_gguf_header("qwen2")
+        let ol_gguf = make_minimal_gguf_header("phi3")
+        std.sys.Fs.write_atomic(hf_raw, hf_gguf.view_of())?
+        std.sys.Fs.write_atomic(lms_raw, lms_gguf.view_of())?
+        std.sys.Fs.write_atomic(ollama_raw, ol_gguf.view_of())?
+
+        // Structured engine symlinks pointing to regular files in custom_dir
+        std.sys.Fs.symlink(hf_raw, std.path.join(hf_snap, "model.gguf"))?
+        std.sys.Fs.symlink(lms_raw, std.path.join(lms_repo, "alias.gguf"))?
+
+        let hex_ol = "abababababababababababababababababababababababababababababababab"
+        std.sys.Fs.symlink(ollama_raw, std.path.join(ollama_blobs, "sha256-$hex_ol"))?
+        let ol_manifest = """
+        {
+          "schemaVersion": 2,
+          "layers": [
+            { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$hex_ol" }
+          ]
+        }
+        """
+        std.sys.write_text(std.path.join(ollama_man, "8b"), ol_manifest)?
+
+        let cfg = modelvault.model.VaultConfig {
+            ollama_dir: .Some(ollama_dir),
+            lmstudio_dir: .Some(std.path.join(root, "lmstudio")),
+            hf_cache_dir: .Some(std.path.join(root, "hf_cache")),
+            custom_dirs: [custom_dir],
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                use_env_defaults: false,
+                parse_gguf: true,
+            })
+        }
+
+        assert res.entries.len() == 3
+        let saw_hf = false
+        let saw_lms = false
+        let saw_ol = false
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            assert !item.is_symlink
+            assert item.engine == modelvault.model.EngineKind.Custom
+            if item.path.ends_with("/hf_raw_blob.gguf") {
+                assert item.extra_engines == [modelvault.model.EngineKind.HuggingFace]
+                assert item.model_name == "org/structured-hf"
+                assert item.tag_or_revision == "main"
+                saw_hf = true
+            } else if item.path.ends_with("/lms_raw.gguf") {
+                assert item.extra_engines == [modelvault.model.EngineKind.LmStudio]
+                assert item.model_name == "pub/lms-repo"
+                saw_lms = true
+            } else if item.path.ends_with("/ollama_raw.gguf") {
+                assert item.extra_engines == [modelvault.model.EngineKind.Ollama]
+                assert item.model_name == "library/ollama-structured"
+                assert item.tag_or_revision == "8b"
+                assert item.expected_sha256 == .Some(hex_ol.clone())
+                saw_ol = true
+            }
+        }
+        assert saw_hf
+        assert saw_lms
+        assert saw_ol
+    }
+}
+
+test "QA-033 discover double-symlink-to-hardlinks preserves extra_engines on both hardlinked paths" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa033_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let custom_dir = std.path.join(root, "custom")
+        let llama_dir = std.path.join(root, "llamacpp")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.Fs.make_dir_all(llama_dir)?
+
+        let hl1 = std.path.join(custom_dir, "hl1.gguf")
+        let hl2 = std.path.join(custom_dir, "hl2.gguf")
+        std.sys.Fs.write_atomic(hl1, b"QA033-HARDLINK-PAYLOAD-32-BYTES!")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(hl1), std.path.OsPath.from_str(hl2))?
+
+        std.sys.Fs.symlink("../custom/hl1.gguf", std.path.join(llama_dir, "s1.gguf"))?
+        std.sys.Fs.symlink("../custom/hl2.gguf", std.path.join(llama_dir, "s2.gguf"))?
+
+        let cfg = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(llama_dir),
+            custom_dirs: [custom_dir],
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                use_env_defaults: false,
+            })
+        }
+
+        assert res.entries.len() == 2
+        let saw_hl1 = false
+        let saw_hl2 = false
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            assert !item.is_symlink
+            assert item.engine == modelvault.model.EngineKind.Custom
+            assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+            if item.path == hl1 {
+                saw_hl1 = true
+            } else if item.path == hl2 {
+                saw_hl2 = true
+            }
+        }
+        assert saw_hl1
+        assert saw_hl2
+
+        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        assert drep.hard_linked_groups.len() == 1
+        assert drep.hard_linked_groups[0].paths.len() == 2
+        assert drep.duplicate_groups.is_empty()
+        assert drep.total_recoverable_bytes == 0
+    }
+}
+
+test "PERF-1 discover caches Fs.resolve per parent directory while resolving symlinked parent dirs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_perf1_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let real_parent = std.path.join(root, "real_parent")
+        let sym_parent = std.path.join(root, "sym_parent")
+        let dir_a = std.path.join(real_parent, "dir_a")
+        let dir_b = std.path.join(real_parent, "dir_b")
+        std.sys.Fs.make_dir_all(dir_a)?
+        std.sys.Fs.make_dir_all(dir_b)?
+        std.sys.Fs.symlink(real_parent, sym_parent)?
+
+        for i in 0..20u64 {
+            std.sys.Fs.write_atomic(std.path.join(dir_a, "a_${i}.gguf"), b"PERF1-A")?
+            std.sys.Fs.write_atomic(std.path.join(dir_b, "b_${i}.gguf"), b"PERF1-B")?
+        }
+
+        // Scan dir_a via symlinked parent (LlamaCpp) AND real_parent (Custom), plus dir_b (Custom)
+        let cfg = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(std.path.join(sym_parent, "dir_a")),
+            custom_dirs: [dir_a, dir_b],
+        }
+
+        let count = std.sync.Shared.new_mutex(0u64)
+        defer std.sync.Shared.release_mutex(move count)
+        let count_layer = count.share()
+        let res = provide { ResolveCountFs(move count_layer) } {
+            provide { std.sys.Env.Empty } {
+                modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                    config: cfg,
+                    use_env_defaults: false,
+                })
+            }
+        }
+        let resolve_calls = count.with_mutex { c => c }
+        assert resolve_calls <= 4
+
+        // 20 files in dir_a consolidated across sym_parent & real_parent + 20 files in dir_b = 40
+        assert res.entries.len() == 40
+        let consolidated_a: u64 = 0
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            if item.path.contains("/dir_a/") {
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                consolidated_a += 1
+            }
+        }
+        assert consolidated_a == 20
+    }
+}
+
+test "QA-031 discover structured name preservation across merge_entry, LlamaCpp promotion, and 3-way chain" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa031_ord_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // 1. Regular files in structured engines + overlapping custom_dirs (merge_entry path)
+        let hf_root = std.path.join(root, "hf_cache")
+        let hf_snap = std.path.join(hf_root, "models--org--reg-hf/snapshots/main")
+        let lms_root = std.path.join(root, "lmstudio")
+        let lms_repo = std.path.join(lms_root, "pub/reg-lms")
+        let ol_root = std.path.join(root, "ollama")
+        let ol_man = std.path.join(ol_root, "manifests/registry.ollama.ai/library/reg-ol")
+        let ol_blobs = std.path.join(ol_root, "blobs")
+        std.sys.Fs.make_dir_all(hf_snap)?
+        std.sys.Fs.make_dir_all(lms_repo)?
+        std.sys.Fs.make_dir_all(ol_man)?
+        std.sys.Fs.make_dir_all(ol_blobs)?
+
+        let hf_reg_file = std.path.join(hf_snap, "raw_hf_name.gguf")
+        let lms_reg_file = std.path.join(lms_repo, "raw_lms_name.gguf")
+        let g1 = make_minimal_gguf_header("llama")
+        let g2 = make_minimal_gguf_header("qwen2")
+        let g3 = make_minimal_gguf_header("phi3")
+        std.sys.Fs.write_atomic(hf_reg_file, g1.view_of())?
+        std.sys.Fs.write_atomic(lms_reg_file, g2.view_of())?
+
+        let hex_ol = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        let ol_blob = std.path.join(ol_blobs, "sha256-$hex_ol")
+        std.sys.Fs.write_atomic(ol_blob, g3.view_of())?
+        let ol_manifest = """
+        {
+          "schemaVersion": 2,
+          "layers": [
+            { "mediaType": "application/vnd.ollama.image.model", "digest": "sha256:$hex_ol" }
+          ]
+        }
+        """
+        std.sys.write_text(std.path.join(ol_man, "q4"), ol_manifest)?
+
+        // 2. 3-way chain: HF symlink -> LlamaCpp symlink -> Custom regular file
+        //    and LlamaCpp regular file <- HF symlink
+        let custom_dir = std.path.join(root, "custom")
+        let llama_dir = std.path.join(root, "llamacpp")
+        let hf_chain_snap = std.path.join(hf_root, "models--org--chain-hf/snapshots/rev1")
+        let hf_llama_snap = std.path.join(hf_root, "models--org--llama-backed/snapshots/rev2")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.Fs.make_dir_all(llama_dir)?
+        std.sys.Fs.make_dir_all(hf_chain_snap)?
+        std.sys.Fs.make_dir_all(hf_llama_snap)?
+
+        let custom_target = std.path.join(custom_dir, "ugly_blob_filename.gguf")
+        let g4 = make_minimal_gguf_header("llama")
+        std.sys.Fs.write_atomic(custom_target, g4.view_of())?
+        let llama_mid_sym = std.path.join(llama_dir, "mid_alias.gguf")
+        std.sys.Fs.symlink(custom_target, llama_mid_sym)?
+        std.sys.Fs.symlink(llama_mid_sym, std.path.join(hf_chain_snap, "model.gguf"))?
+
+        let llama_reg = std.path.join(llama_dir, "ugly_llamacpp_file.gguf")
+        let g5 = make_minimal_gguf_header("gemma")
+        std.sys.Fs.write_atomic(llama_reg, g5.view_of())?
+        std.sys.Fs.symlink(llama_reg, std.path.join(hf_llama_snap, "model.gguf"))?
+
+        let cfg = modelvault.model.VaultConfig {
+            ollama_dir: .Some(ol_root),
+            lmstudio_dir: .Some(lms_root),
+            hf_cache_dir: .Some(hf_root),
+            llamacpp_dir: .Some(llama_dir),
+            custom_dirs: [hf_snap, lms_repo, ol_blob.clone(), custom_dir],
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                use_env_defaults: false,
+                parse_gguf: true,
+            })
+        }
+
+        assert res.entries.len() == 5
+        let saw_reg_hf = false
+        let saw_reg_lms = false
+        let saw_reg_ol = false
+        let saw_chain = false
+        let saw_llama_backed = false
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            if item.path == hf_reg_file {
+                assert item.engine == modelvault.model.EngineKind.HuggingFace
+                assert item.model_name == "org/reg-hf"
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                saw_reg_hf = true
+            } else if item.path == lms_reg_file {
+                assert item.engine == modelvault.model.EngineKind.LmStudio
+                assert item.model_name == "pub/reg-lms"
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                saw_reg_lms = true
+            } else if item.path == ol_blob {
+                assert item.engine == modelvault.model.EngineKind.Ollama
+                assert item.model_name == "library/reg-ol"
+                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                saw_reg_ol = true
+            } else if item.path == custom_target {
+                assert !item.is_symlink
+                assert item.engine == modelvault.model.EngineKind.Custom
+                assert item.model_name == "org/chain-hf"
+                assert item.tag_or_revision == "rev1"
+                assert has_engine(item, modelvault.model.EngineKind.HuggingFace)
+                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                saw_chain = true
+            } else if item.path == llama_reg {
+                assert !item.is_symlink
+                assert item.engine == modelvault.model.EngineKind.LlamaCpp
+                assert item.model_name == "org/llama-backed"
+                assert item.tag_or_revision == "rev2"
+                assert has_engine(item, modelvault.model.EngineKind.HuggingFace)
+                saw_llama_backed = true
+            }
+        }
+        assert saw_reg_hf
+        assert saw_reg_lms
+        assert saw_reg_ol
+        assert saw_chain
+        assert saw_llama_backed
+    }
+}
+
+test "QA-033 discover chained symlinks s1 -> s2 -> hl1 and s3 -> hl2 preserve extra_engines on both hardlinks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa033_chain_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let custom_dir = std.path.join(root, "custom")
+        let llama_dir = std.path.join(root, "llamacpp")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.Fs.make_dir_all(llama_dir)?
+
+        let hl1 = std.path.join(custom_dir, "hl1.gguf")
+        let hl2 = std.path.join(custom_dir, "hl2.gguf")
+        std.sys.Fs.write_atomic(hl1, b"QA033-CHAINED-SYMLINK-HARDLINKS!")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(hl1), std.path.OsPath.from_str(hl2))?
+
+        let s2 = std.path.join(llama_dir, "s2.gguf")
+        let s1 = std.path.join(llama_dir, "s1.gguf")
+        let s3 = std.path.join(llama_dir, "s3.gguf")
+        std.sys.Fs.symlink("../custom/hl1.gguf", s2)?
+        std.sys.Fs.symlink("s2.gguf", s1)?
+        std.sys.Fs.symlink("../custom/hl2.gguf", s3)?
+
+        let cfg = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(llama_dir),
+            custom_dirs: [custom_dir],
+        }
+        let res = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg,
+                use_env_defaults: false,
+            })
+        }
+
+        assert res.entries.len() == 2
+        let saw_hl1 = false
+        let saw_hl2 = false
+        for i in 0..res.entries.len() {
+            let e_v = res.entries.get_view(i)
+            let .Some(item) = e_v else { continue }
+            assert !item.is_symlink
+            assert item.engine == modelvault.model.EngineKind.Custom
+            assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+            if item.path == hl1 {
+                saw_hl1 = true
+            } else if item.path == hl2 {
+                saw_hl2 = true
+            }
+        }
+        assert saw_hl1
+        assert saw_hl2
+
+        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        assert drep.hard_linked_groups.len() == 1
+        assert drep.hard_linked_groups[0].paths.len() == 2
+        assert drep.duplicate_groups.is_empty()
+        assert drep.total_recoverable_bytes == 0
+    }
+}
+
+test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient errors, MemFs ENOSYS, and symlinked HF blobs" {
+    // 1. Consecutive discover_models FS-change isolation, .. paths, FaultFs transient errors, and symlinked HF blobs
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_perf1_edge_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // 1a. FS-change between consecutive discover_models calls (dir_a regular -> replaced by symlink to dir_b)
+        let dir_a = std.path.join(root, "dir_a")
+        let dir_b = std.path.join(root, "dir_b")
+        std.sys.Fs.make_dir_all(dir_a)?
+        std.sys.Fs.write_atomic(std.path.join(dir_a, "m1.gguf"), b"PERF1-SWAP-A")?
+
+        let cfg1 = modelvault.model.VaultConfig {
+            custom_dirs: [dir_a.clone()],
+        }
+        let r1 = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg1,
+                use_env_defaults: false,
+            })
+        }
+        assert r1.entries.len() == 1
+        assert r1.entries[0].path == std.path.join(dir_a, "m1.gguf")
+
+        // Replace dir_a with symlink -> dir_b
+        std.sys.Fs.rename(dir_a, dir_b)?
+        std.sys.Fs.symlink(dir_b, dir_a)?
+
+        let cfg2 = modelvault.model.VaultConfig {
+            llamacpp_dir: .Some(dir_a.clone()),
+            custom_dirs: [dir_b.clone()],
+        }
+        let r2 = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: cfg2,
+                use_env_defaults: false,
+            })
+        }
+        assert r2.entries.len() == 1
+        assert has_engine(r2.entries[0], modelvault.model.EngineKind.LlamaCpp)
+        assert has_engine(r2.entries[0], modelvault.model.EngineKind.Custom)
+
+        // 1b. .. path components resolve accurately and consolidate
+        let real_p = std.path.join(root, "real_p")
+        let sym_p = std.path.join(root, "sym_p")
+        let real_sub = std.path.join(real_p, "sub")
+        std.sys.Fs.make_dir_all(real_sub)?
+        std.sys.Fs.symlink(real_p, sym_p)?
+        std.sys.Fs.write_atomic(std.path.join(real_sub, "dotdot.gguf"), b"DOTDOT-MODEL")?
+        let dotdot_root = "${sym_p}/../real_p/sub"
+        let r_dd = provide { std.sys.Env.Empty } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig { llamacpp_dir: .Some(real_sub.clone()) },
+                extra_paths: [dotdot_root],
+                use_env_defaults: false,
+            })
+        }
+        assert r_dd.entries.len() == 1
+        assert has_engine(r_dd.entries[0], modelvault.model.EngineKind.LlamaCpp)
+        assert has_engine(r_dd.entries[0], modelvault.model.EngineKind.Custom)
+
+        // 1c. FaultFs transient Denied & Io (IoKind.Other) on dir resolve are NOT cached and recover cleanly
+        let fault_dir = std.path.join(root, "fault_dir")
+        std.sys.Fs.make_dir_all(fault_dir)?
+        for i in 0..10u64 {
+            std.sys.Fs.write_atomic(std.path.join(fault_dir, "f_${i}.gguf"), b"FAULT-CACHE")?
+        }
+        // Note: check_root_exists calls stat_follow_os(fault_dir) (1),
+        // walk_tree calls stat(fault_dir) (2) and stat(f_0..f_9) (3..12),
+        // then resolve_dir_cached calls resolve(fault_dir) (13) and fallback resolve(f_0) (14).
+        let rule_denied = modelvault.fs.FaultRule {
+            match_prefix: fault_dir.clone(),
+            op: modelvault.fs.FaultOp.Stat,
+            kind: modelvault.fs.FaultKind.Denied,
+            after_calls: 12,
+            remaining: 1,
+        }
+        let rule_io = modelvault.fs.FaultRule {
+            match_prefix: fault_dir.clone(),
+            op: modelvault.fs.FaultOp.Stat,
+            kind: modelvault.fs.FaultKind.Io,
+            after_calls: 13,
+            remaining: 1,
+        }
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_denied, move rule_io] })
+        let r_cnt = std.sync.Shared.new_mutex(0u64)
+        defer std.sync.Shared.release_mutex(move r_cnt)
+        let r_cnt_layer = r_cnt.share()
+        let r_fault = provide { ResolveCountFs(move r_cnt_layer) } {
+            provide { modelvault.fs.FaultFs(move fst) } {
+                provide { std.sys.Env.Empty } {
+                    modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                        config: modelvault.model.VaultConfig { custom_dirs: [fault_dir] },
+                        use_env_defaults: false,
+                    })
+                }
+            }
+        }
+        assert r_fault.entries.len() == 10
+        assert r_fault.diagnostics.is_empty()
+        let fault_resolves = r_cnt.with_mutex { c => c }
+        // Must have retried after transient failure and then cached (<< 20 calls)
+        assert fault_resolves <= 6
+
+        // 1d. HF blobs/ as a symlinked directory resolves expected_sha256 with resolve_dir_cached
+        let hf_root = std.path.join(root, "hf_sym_blobs")
+        let ext_blobs = std.path.join(root, "ext_hf_blobs")
+        let repo_dir = std.path.join(hf_root, "models--org--symblobs")
+        let snap_main = std.path.join(repo_dir, "snapshots/main")
+        std.sys.Fs.make_dir_all(ext_blobs)?
+        std.sys.Fs.make_dir_all(snap_main)?
+        std.sys.Fs.symlink(ext_blobs, std.path.join(repo_dir, "blobs"))?
+
+        let hex_prefix = "555555555555555555555555555555555555555555555555555555555555555"
+        for i in 0..10u64 {
+            let sha = "${hex_prefix}${i}"
+            std.sys.Fs.write_atomic(std.path.join(ext_blobs, sha), b"HF-SYM-BLOB")?
+            std.sys.Fs.symlink("../../blobs/$sha", std.path.join(snap_main, "m_${i}.gguf"))?
+        }
+
+        let hf_cnt = std.sync.Shared.new_mutex(0u64)
+        defer std.sync.Shared.release_mutex(move hf_cnt)
+        let hf_cnt_layer = hf_cnt.share()
+        let r_hf = provide { ResolveCountFs(move hf_cnt_layer) } {
+            provide { std.sys.Env.Empty } {
+                modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                    config: modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
+                    use_env_defaults: false,
+                })
+            }
+        }
+        assert r_hf.entries.len() == 10
+        for i in 0..r_hf.entries.len() {
+            assert r_hf.entries[i].expected_sha256.is_some()
+        }
+        let hf_resolves = hf_cnt.with_mutex { c => c }
+        // 10 file symlink resolves + 1 cached blobs dir resolve = 11 (not 20)
+        assert hf_resolves <= 12
+    }
+
+    // 2. MemFs ENOSYS/ENOTSUP: resolve_regular_path_cached must NOT call Fs.resolve twice per file
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/mem_perf")?
+        for i in 0..8u64 {
+            std.sys.Fs.write_atomic("/mem_perf/m_${i}.gguf", b"MEM-PERF")?
+        }
+        let mem_cnt = std.sync.Shared.new_mutex(0u64)
+        defer std.sync.Shared.release_mutex(move mem_cnt)
+        let mem_cnt_layer = mem_cnt.share()
+        let r_mem = provide { ResolveCountFs(move mem_cnt_layer) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig { custom_dirs: ["/mem_perf"] },
+                use_env_defaults: false,
+            })
+        }
+        assert r_mem.entries.len() == 8
+        let mem_resolves = mem_cnt.with_mutex { c => c }
+        assert mem_resolves <= 8
+    }
+}

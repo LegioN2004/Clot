@@ -2,13 +2,32 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `116079ebfcb88f473a2cdfed095f2fd46d61f477` (`116079e`, `b3584d6..116079e`; prior `b3584d6`, `3951b94`, `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§15)  
+**Reviewed Target:** `agent/dev` @ `c37ce818ce71f008202ca785601b8f885ca5f8de` (`c37ce81`, `116079e..c37ce81`) + macOS Sequoia APFS gate on `116079e`  
+**Full Report:** `docs/QA-REPORT.md` (§8–§17)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Latest Verdict: `v0.2.0` (`agent/dev` @ `116079e`) — **`PASS` on Linux `x86_64`** *(macOS APFS Pending)*
+## 0. Latest Verdict: `v0.2.0` macOS (`116079e`) & `v0.3.0` (`c37ce81`) — **`FAIL` (Release Hold — Changes Requested)**
+
+- **Decisions:**
+  - **`v0.2.0` @ `116079e` on macOS Sequoia `15.8.3` (`aarch64-apple-darwin`, case-insensitive APFS):** **`FAIL`** — user-supplied gate (§16) passed `69/69`, VM `3/3`, `blood bench`, `share`/`rollback`, APFS clones, `move`/shards, `QA-038`–`QA-041`, and `v0.1.x` sanity, but uncovered **`QA-042` (High)**, **`QA-043` (Medium)**, **`QA-044` (Low)**, and **`QA-045` (Low)**.
+  - **`v0.3.0` @ `c37ce81` on Linux `x86_64`:** **`FAIL` (Release Hold)** solely due to **inherited `QA-042` (High) and `QA-043` (Medium)** still open in `src/migrate.blood` (plus **`QA-045` Low** on APFS). The **new `v0.3.0` scope (`2e219a3` `QA-037` hardening + Safetensors, ONNX, MLX package dirs, split-shard GGUF inspect, `config` CLI, `--watch`) PASSED** (`blood check`/`lint` `0` err/warn, `74/74`, VM `3/3`, `phase0` `19/19` Linux, release `2,709,896` B / `0.3.0`, `38/38` live CLI probes).
+- **Required Builder Fixes (in Priority Order — see `docs/QA-REPORT.md` §16.3 & §17.3):**
+  1. **`QA-042` (HIGH — `src/migrate.blood:170-225`, open in `116079e` & `c37ce81`):** Case-insensitive APFS bypasses ALL `QA-035`/`QA-036` engine-store guardrails (`Blobs/`, `Manifests-v2/`, HF `Blobs/`, HF `Snapshots/`, `.ollama/models/Blobs/` all exited `0`). **Fix:** ASCII-lowercase candidate paths via `modelvault.model.to_lower_ascii` in all five `is_ollama_*` / `is_hf_*` predicates and add uppercase/mixed-case regression tests.
+  2. **`QA-043` (MEDIUM — `src/migrate.blood:190-196`, reproduced live on Linux `c37ce81` & macOS `116079e`):** `is_ollama_blob_path` only checks `"/blobs/sha256-"`, allowing arbitrary writes into `<ollama>/blobs/x.gguf` (`rc=0`). **Fix:** Protect the entire Ollama `blobs/` subtree (plus configured/canonical `<ollama_dir>/blobs/`, `manifests*/`, `metadata/`).
+  3. **`QA-045` (LOW — `phase0/tests/phase0_tests.blood:27-48`, open in `116079e` & `c37ce81`):** `phase0.tests.T2` fails on APFS (`18/19`) creating invalid UTF-8 (`0xFF`) filename. **Fix:** Mirror `e38bc3d` portability pattern (`MemFs`/mock + graceful APFS `EINVAL`/`EILSEQ` skip).
+  4. **Non-Blocking Follow-Ups:**
+     - **`QA-044` (Low):** `doctor` version string was stale `0.1.0` at `116079e`; bumped to `0.3.0` at `c37ce81:src/ops.blood:2583` — derive from a single shared version constant.
+     - **`QA-046` (Low — `src/ops.blood:2884, 2917, 2946, 2972`):** Cap `--interval-ms` so `timeout_ns.to_i64()` cannot wrap negative in the `Signals.open` fallback.
+     - **`QA-047` (Info/Low — `src/ops.blood:2681-2703`):** Acquire the sibling advisory lock in `run_config_init --force`.
+     - **APFS clone note (Info):** Qualify `share` `saved_bytes` as logical upper bound when clone status is unknown.
+- **Not Tested / Pending:** `v0.3.0` on macOS Sequoia APFS, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, real cross-volume `EXDEV` `move` on macOS, and `blood bench` on `c37ce81`.
+- **Builder Next Action:** Fix `QA-042`, `QA-043`, and `QA-045` on `agent/dev`, add regression tests, and mark a new exact commit SHA `ready_for_QA` for Linux re-QA + macOS APFS verification of `v0.2.0` + `v0.3.0`.
+
+---
+
+### 0.0 Prior Verdict: `v0.2.0` (`agent/dev` @ `116079e`) — **`PASS` on Linux `x86_64`** *(superseded by macOS APFS `FAIL` above)*
 
 - **Milestone Decision:** **`PASS` on `x86_64-unknown-linux-gnu`** for `v0.2.0` (`share`, `rollback`, `move`) at `116079ebfcb88f473a2cdfed095f2fd46d61f477` (`d5a14c1` + `116079e`). **Not yet approved for macOS Sequoia APFS / other arches / Windows** (still `NOT TESTED` / `BLOCKED` in this Linux WSL2 container).
 - **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-116079e`).

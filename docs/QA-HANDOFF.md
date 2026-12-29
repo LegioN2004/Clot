@@ -2,13 +2,31 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `b910a033b7399028e1130514f8392035c01b794f` (`b910a03`, `63a14b2..b910a03`; prior `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8, §9, §10 & §11)  
+**Reviewed Target:** `agent/dev` @ `3951b9482b0126d8c19683f96e26de3099d55d70` (`3951b94`, `b910a03..3951b94`; prior `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§12)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Updated Verification Verdict (`agent/dev` @ `b910a03`, `63a14b2..b910a03`)
+## 0. Latest Verification Verdict (`agent/dev` @ `3951b94`, `QA-034` Closure)
+
+- **Reviewed Target & Environment:** `agent/dev` @ `3951b9482b0126d8c19683f96e26de3099d55d70` (`1094ee7` fix/tests + `3951b94` docs), verified in isolated detached worktree `/tmp/mv-qa-3951b94` on `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64` with pinned `blood 0.0.25 (store vintage #e480e909)` and `clang version 21.1.8`.
+- **Milestone Decision:** **`PASS`** — **`QA-034` Verified Fixed** on Linux `x86_64`; zero new defects found (**NOT release-approved** pending external **`QA-023`** macOS Sequoia `aarch64-apple-darwin` + real Ollama `0.40.17+` smoke check).
+- **Verified Gates (`3951b94`):**
+  - `blood check` (`ok`), `blood lint` (exit `0`: `0` err, `0` warn, `7` pre-existing `src/` advice), `blood test` (`58/58`), `blood test --engine vm -k "(VM)"` (`3/3`, `cases=8`), `phase0` (`19/19`), `QA-v01x` (`7/7`), `QA-034` (`6/6`: `4` builder + `2` new independent `tests/qa_qa034_tests.blood`).
+  - Release build: `2,136,456` B (`2.04 MiB`, `--version` -> `0.1.0`).
+  - Live adversarial CLI battery: `11/11` passed (`real -> sym`, `sym -> real`, `sym_parent/sub`, 2-hop, relative `./rel_sym`, retargeted, 1-hop & 2-hop dangling symlinks, prefix-collision safety, `REG-1`/`QA-023` Linux/`QA-024`/`OBS-1`/`QA-025`, and `snap_ok=True`).
+- **Remaining External / Platform Gates (`BLOCKED` / `NOT TESTED`):**
+  - **`QA-023`:** macOS Sequoia (`aarch64-apple-darwin`) build + real Ollama `0.40.17+` (`manifests-v2/`) smoke check (**`BLOCKED`** on Linux WSL2; blocks final `v0.1.x` release sign-off).
+  - `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows (**`NOT TESTED`**).
+- **Builder Next Actions:**
+  1. Run external **`QA-023`** macOS Sequoia + real Ollama `0.40.17+` smoke check against `3951b94`.
+  2. Begin `v0.2.0` (`share`/`rollback`/`move`) and `agent/qa` test rebase (`tests/qa_gguf_cli_tests.blood:443-455`) only after `QA-023` sign-off.
+- **Note:** `tests/qa_qa034_tests.blood` is archived on `agent/qa` (`bd89c66` base per no-merge rule) and verified against `3951b94` inside `/tmp/mv-qa-3951b94`.
+
+---
+
+## 0.1 Prior Verification Verdict (`agent/dev` @ `b910a03`, `63a14b2..b910a03`)
 
 - **Reviewed Target & Environment:** `agent/dev` @ `b910a033b7399028e1130514f8392035c01b794f` (`b910a03`), verified in isolated detached checkout `/tmp/mv-qa-b910a03-fs8V62` on `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64` (`AMD Ryzen 5 3500U`, `6.73 GiB RAM`, `tmpfs`) with pinned `blood 0.0.25 (store vintage #e480e909)` and `clang version 21.1.8`.
 - **Milestone Decision:** **`PASS`** — Linux `v0.1.x` remediation, `PERF-1` caching, and all canonical/adversarial gates are **verified** (**NOT release-approved** pending external **`QA-023`** macOS Sequoia `aarch64-apple-darwin` + real Ollama `0.40.17` smoke check; non-blocking **`QA-034` Medium** logged).

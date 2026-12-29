@@ -948,3 +948,663 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
         }
     }
 }
+
+test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_hashed on cold, warm, and partial-hit runs" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa030_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let models_dir = std.path.join(root, "models")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(models_dir)?
+
+            let hl_bytes = make_test_gguf("llama", "hl-model", 2048)
+            let m3_bytes = make_test_gguf("qwen2", "m3-model", 4096)
+            let hl1 = std.path.join(models_dir, "hl_1.gguf")
+            let hl2 = std.path.join(models_dir, "hl_2.gguf")
+            let m3 = std.path.join(models_dir, "m3.gguf")
+            std.sys.Fs.write_atomic(hl1, hl_bytes.view_of())?
+            std.sys.Fs.link_os(std.path.OsPath.from_str(hl1), std.path.OsPath.from_str(hl2))?
+            std.sys.Fs.write_atomic(m3, m3_bytes.view_of())?
+
+            // Cold run: 3 entries across 2 unique physical inodes
+            let (c1, out1, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--hash", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let r1 = std.json.decode<modelvault.ops.ScanResult>(out1)?
+            assert r1.models_found == 3
+            assert r1.hashed_count == 3
+            assert r1.unique_inodes_hashed == 2
+
+            // Warm run (full cache hit): must preserve hashed_count == 3 and unique_inodes_hashed == 2
+            let (c2, out2, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--hash", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c2 == 0
+            let r2 = std.json.decode<modelvault.ops.ScanResult>(out2)?
+            assert r2.models_found == 3
+            assert r2.hashed_count == 3
+            assert r2.unique_inodes_hashed == 2
+
+            // Partial-hit 1: add new hardlink hl_3 -> hl_1 (same cached inode)
+            let hl3 = std.path.join(models_dir, "hl_3.gguf")
+            std.sys.Fs.link_os(std.path.OsPath.from_str(hl1), std.path.OsPath.from_str(hl3))?
+            let (c3, out3, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--hash", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c3 == 0
+            let r3 = std.json.decode<modelvault.ops.ScanResult>(out3)?
+            assert r3.models_found == 4
+            assert r3.hashed_count == 4
+            assert r3.unique_inodes_hashed == 2
+
+            // Partial-hit 2: add distinct file m4.gguf (new inode)
+            let m4_bytes = make_test_gguf("phi3", "m4-model", 8192)
+            std.sys.Fs.write_atomic(std.path.join(models_dir, "m4.gguf"), m4_bytes.view_of())?
+            let (c4, out4, _) = run_cli_captured(
+                ["--index", idx_path, "--json", "--quiet", "scan", "--hash", "--path", models_dir],
+                sp,
+            )?
+            assert c4 == 0
+            let r4 = std.json.decode<modelvault.ops.ScanResult>(out4)?
+            assert r4.models_found == 5
+            assert r4.hashed_count == 5
+            assert r4.unique_inodes_hashed == 3
+        }
+    }
+}
+
+test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malformed_gguf across incremental scan" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa032_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let legacy_root = std.path.join(root, "legacy_models")
+            let other_root = std.path.join(root, "other_models")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(legacy_root)?
+            std.sys.Fs.make_dir_all(other_root)?
+
+            let unparsed_path = std.path.join(legacy_root, "unparsed_legacy.gguf")
+            let legacy_bad_path = std.path.join(legacy_root, "legacy_bad.gguf")
+
+            let leg_root_esc = legacy_root.replace("\\", "\\\\")
+            let unparsed_esc = unparsed_path.replace("\\", "\\\\")
+            let bad_esc = legacy_bad_path.replace("\\", "\\\\")
+
+            // Raw pre-5c9976a v1 JSON index completely omitting "gguf_invalid" on entries
+            let raw_json = """
+            {
+              "schema_version": 1,
+              "created_at_ns": 1700000000000000000,
+              "updated_at_ns": 1700000000000000000,
+              "roots": [
+                {
+                  "path": "${leg_root_esc}",
+                  "engine": "Custom",
+                  "exists": true,
+                  "files_found": 2
+                }
+              ],
+              "entries": [
+                {
+                  "id": "${unparsed_esc}",
+                  "path": "${unparsed_esc}",
+                  "size_bytes": 64,
+                  "identity": { "dev": 1, "inode_low": 100, "inode_high": 0, "nlink": 1 },
+                  "engine": "Custom",
+                  "format": "Gguf",
+                  "model_name": "unparsed_legacy",
+                  "gguf": null
+                },
+                {
+                  "id": "${bad_esc}",
+                  "path": "${bad_esc}",
+                  "size_bytes": 29,
+                  "identity": { "dev": 1, "inode_low": 101, "inode_high": 0, "nlink": 1 },
+                  "engine": "Custom",
+                  "format": "Gguf",
+                  "model_name": "legacy_bad",
+                  "gguf": null
+                }
+              ],
+              "diagnostics": [
+                {
+                  "severity": "Warning",
+                  "code": "malformed_gguf",
+                  "path": "${bad_esc}",
+                  "message": "bad magic"
+                }
+              ]
+            }
+            """
+            assert !raw_json.contains("gguf_invalid")
+            std.sys.write_text(idx_path, raw_json)?
+
+            // 1. Before incremental scan: list --json and list mark only legacy_bad
+            let (c_lj1, out_lj1, _) = run_cli_captured(["--index", idx_path.clone(), "--json", "list"], sp)?
+            assert c_lj1 == 0
+            let lj1 = std.json.decode<modelvault.ops.ListResult>(out_lj1)?
+            assert lj1.count == 2
+            for i in 0..lj1.entries.len() {
+                let e_v = lj1.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.model_name == "unparsed_legacy" {
+                    assert !item.gguf_invalid
+                } else if item.model_name == "legacy_bad" {
+                    assert item.gguf_invalid
+                }
+            }
+
+            let (c_lh1, out_lh1, _) = run_cli_captured(["--index", idx_path.clone(), "list"], sp)?
+            assert c_lh1 == 0
+            let lines1 = out_lh1.lines()
+            let saw_unparsed_1 = false
+            let saw_bad_1 = false
+            for i in 0..lines1.len() {
+                let ln = lines1[i]
+                if ln.contains("unparsed_legacy") {
+                    assert !ln.contains("[malformed]")
+                    saw_unparsed_1 = true
+                } else if ln.contains("legacy_bad") {
+                    assert ln.contains("[malformed]")
+                    saw_bad_1 = true
+                }
+            }
+            assert saw_unparsed_1
+            assert saw_bad_1
+
+            // 2. Incremental scan --path <other_root> (without --rebuild) preserves legacy malformed_gguf diagnostic
+            let other_gguf = make_test_gguf("llama", "other-good", 4096)
+            std.sys.Fs.write_atomic(std.path.join(other_root, "other_good.gguf"), other_gguf.view_of())?
+            let (c_inc, out_inc, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", other_root],
+                sp,
+            )?
+            assert c_inc == 0
+            let inc_res = std.json.decode<modelvault.ops.ScanResult>(out_inc)?
+            assert inc_res.models_found == 1
+
+            let saved_idx = modelvault.index.load_index(idx_path)?
+            assert saved_idx.entries.len() == 3
+            let has_leg_diag = false
+            for i in 0..saved_idx.diagnostics.len() {
+                let d_v = saved_idx.diagnostics.get_view(i)
+                let .Some(d) = d_v else { continue }
+                if d.code == "malformed_gguf" && d.path == legacy_bad_path {
+                    has_leg_diag = true
+                }
+            }
+            assert has_leg_diag
+
+            // 3. list --json and list STILL report gguf_invalid / [malformed] for legacy_bad, and duplicates --json succeeds
+            let (c_lj2, out_lj2, _) = run_cli_captured(["--index", idx_path.clone(), "--json", "list"], sp)?
+            assert c_lj2 == 0
+            let lj2 = std.json.decode<modelvault.ops.ListResult>(out_lj2)?
+            assert lj2.count == 3
+            let saw_bad_json_2 = false
+            for i in 0..lj2.entries.len() {
+                let e_v = lj2.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.model_name == "unparsed_legacy" {
+                    assert !item.gguf_invalid
+                } else if item.model_name == "legacy_bad" {
+                    assert item.gguf_invalid
+                    saw_bad_json_2 = true
+                }
+            }
+            assert saw_bad_json_2
+
+            let (c_lh2, out_lh2, _) = run_cli_captured(["--index", idx_path.clone(), "list"], sp)?
+            assert c_lh2 == 0
+            let lines2 = out_lh2.lines()
+            let saw_unparsed_2 = false
+            let saw_bad_2 = false
+            for i in 0..lines2.len() {
+                let ln = lines2[i]
+                if ln.contains("unparsed_legacy") {
+                    assert !ln.contains("[malformed]")
+                    saw_unparsed_2 = true
+                } else if ln.contains("legacy_bad") {
+                    assert ln.contains("[malformed]")
+                    saw_bad_2 = true
+                }
+            }
+            assert saw_unparsed_2
+            assert saw_bad_2
+
+            let (c_dup, out_dup, _) = run_cli_captured(["--index", idx_path, "--json", "duplicates"], sp)?
+            assert c_dup == 0
+            let dup_res = std.json.decode<modelvault.ops.DuplicatesResult>(out_dup)?
+            assert dup_res.duplicate_groups.is_empty()
+        }
+    }
+}
+
+test "OBS-1 CLI doctor disk_space deduplicates volumes by st.dev for existing and non-existing index parents" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_obs1_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let root_a = std.path.join(root, "root_a")
+            let root_b = std.path.join(root, "root_b")
+            std.sys.Fs.make_dir_all(root_a)?
+            std.sys.Fs.make_dir_all(root_b)?
+
+            // 1. Existing index parent directory on same TempDir filesystem
+            let idx_existing = std.path.join(root, "index.json")
+            let (c1, out1, _) = run_cli_captured(
+                ["--index", idx_existing, "--json", "doctor", "--path", root_a.clone(), "--path", root_b.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let d1 = std.json.decode<modelvault.ops.DoctorResult>(out1)?
+            let ds_count_1: u64 = 0
+            for i in 0..d1.checks.len() {
+                let c_v = d1.checks.get_view(i)
+                let .Some(chk) = c_v else { continue }
+                if chk.name == "disk_space" {
+                    ds_count_1 += 1
+                }
+            }
+            assert ds_count_1 == 1
+
+            // 2. Not-yet-existing nested index parent directory on the same TempDir filesystem
+            let idx_missing = std.path.join(root, "not_created_yet/nested/index.json")
+            let (c2, out2, _) = run_cli_captured(
+                ["--index", idx_missing, "--json", "doctor", "--path", root_a, "--path", root_b],
+                sp,
+            )?
+            assert c2 == 0
+            let d2 = std.json.decode<modelvault.ops.DoctorResult>(out2)?
+            let ds_count_2: u64 = 0
+            for i in 0..d2.checks.len() {
+                let c_v = d2.checks.get_view(i)
+                let .Some(chk) = c_v else { continue }
+                if chk.name == "disk_space" {
+                    ds_count_2 += 1
+                }
+            }
+            assert ds_count_2 == 1
+        }
+    }
+}
+
+test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and symlink+hardlink inode counting" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa030_edge_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            // 1. scan --hash followed by scan (without --hash) resets hashed_count and unique_inodes_hashed to 0
+            let models_dir = std.path.join(root, "models")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(models_dir)?
+            let g1 = make_test_gguf("llama", "m1", 2048)
+            let g2 = make_test_gguf("qwen2", "m2", 4096)
+            let m1 = std.path.join(models_dir, "m1.gguf")
+            let m1_hl = std.path.join(models_dir, "m1_hl.gguf")
+            let m2 = std.path.join(models_dir, "m2.gguf")
+            std.sys.Fs.write_atomic(m1, g1.view_of())?
+            std.sys.Fs.link_os(std.path.OsPath.from_str(m1), std.path.OsPath.from_str(m1_hl))?
+            std.sys.Fs.write_atomic(m2, g2.view_of())?
+
+            let (c1, out1, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--hash", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let r1 = std.json.decode<modelvault.ops.ScanResult>(out1)?
+            assert r1.hashed_count == 3
+            assert r1.unique_inodes_hashed == 2
+
+            let (c2, out2, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", models_dir.clone()],
+                sp,
+            )?
+            assert c2 == 0
+            let r2 = std.json.decode<modelvault.ops.ScanResult>(out2)?
+            assert r2.models_found == 3
+            assert r2.hashed_count == 0
+            assert r2.unique_inodes_hashed == 0
+
+            // Index still retains cached blake3 hashes after non-hash scan
+            let saved_after = modelvault.index.load_index(idx_path)?
+            for i in 0..saved_after.entries.len() {
+                assert saved_after.entries[i].blake3.is_some()
+            }
+
+            // 2. FaultFs MutateOnRead on volatile.safetensors during scan --hash excludes failed file from hashed_count & unique_inodes_hashed
+            //    (Use .safetensors so discovery does not read it for GGUF parsing before hashing)
+            let mut_dir = std.path.join(root, "mut_models")
+            let mut_idx = std.path.join(root, "mut_index.json")
+            std.sys.Fs.make_dir_all(mut_dir)?
+            let f_bad = std.path.join(mut_dir, "volatile.safetensors")
+            let f_ok = std.path.join(mut_dir, "stable.gguf")
+            std.sys.Fs.write_atomic(f_bad, b"SAFETENSORS-PAYLOAD-1")?
+            std.sys.Fs.write_atomic(f_ok, g2.view_of())?
+
+            let mut_rule = modelvault.fs.FaultRule {
+                match_prefix: f_bad.clone(),
+                op: modelvault.fs.FaultOp.Read,
+                kind: modelvault.fs.FaultKind.MutateOnRead {
+                    new_bytes: std.bytes.of_str("MUTATED_LONGER_PAYLOAD_FOR_MID_SCAN_DETECTION"),
+                },
+                remaining: 1,
+            }
+            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move mut_rule] })
+            let (cm, out_m, _) = provide { modelvault.fs.FaultFs(move fst) } {
+                run_cli_captured(
+                    ["--index", mut_idx, "--json", "--quiet", "scan", "--hash", "--path", mut_dir],
+                    sp,
+                )?
+            }
+            assert cm == 0
+            let rm = std.json.decode<modelvault.ops.ScanResult>(out_m)?
+            assert rm.models_found == 2
+            assert rm.skipped_changed_files == 1
+            assert rm.hashed_count == 1
+            assert rm.unique_inodes_hashed == 1
+            let saw_mid_diag = false
+            for i in 0..rm.diagnostics.len() {
+                if rm.diagnostics[i].code == "file_changed_mid_scan" && rm.diagnostics[i].path == f_bad {
+                    saw_mid_diag = true
+                }
+            }
+            assert saw_mid_diag
+
+            // 3. Symlink + regular file pointing to same inode (consolidated -> 1 hashed, 1 unique)
+            //    and two symlinks to unscanned hardlinks sharing 1 inode (2 hashed, 1 unique)
+            let sym_reg_dir = std.path.join(root, "sym_reg")
+            let sym_llama = std.path.join(sym_reg_dir, "llama")
+            let sym_custom = std.path.join(sym_reg_dir, "custom")
+            let sym_ext = std.path.join(sym_reg_dir, "ext_unscanned")
+            std.sys.Fs.make_dir_all(sym_llama)?
+            std.sys.Fs.make_dir_all(sym_custom)?
+            std.sys.Fs.make_dir_all(sym_ext)?
+
+            let reg_target = std.path.join(sym_custom, "reg.gguf")
+            std.sys.Fs.write_atomic(reg_target, g1.view_of())?
+            std.sys.Fs.symlink(reg_target, std.path.join(sym_llama, "sym_to_reg.gguf"))?
+
+            let hl_ext1 = std.path.join(sym_ext, "hl1.gguf")
+            let hl_ext2 = std.path.join(sym_ext, "hl2.gguf")
+            std.sys.Fs.write_atomic(hl_ext1, g2.view_of())?
+            std.sys.Fs.link_os(std.path.OsPath.from_str(hl_ext1), std.path.OsPath.from_str(hl_ext2))?
+            std.sys.Fs.symlink(hl_ext1, std.path.join(sym_llama, "s_ext1.gguf"))?
+            std.sys.Fs.symlink(hl_ext2, std.path.join(sym_llama, "s_ext2.gguf"))?
+
+            let sr_cfg_p = std.path.join(sym_reg_dir, "cfg.json")
+            let sr_idx_p = std.path.join(sym_reg_dir, "idx.json")
+            let sr_cfg = modelvault.model.VaultConfig {
+                schema_version: modelvault.index.SCHEMA_VERSION,
+                llamacpp_dir: .Some(sym_llama),
+                custom_dirs: [sym_custom],
+            }
+            std.sys.write_text(sr_cfg_p, std.json.encode_pretty(sr_cfg))?
+            let (csr, out_sr, _) = run_cli_captured(
+                ["--config", sr_cfg_p, "--index", sr_idx_p, "--json", "--quiet", "scan", "--hash"],
+                sp,
+            )?
+            assert csr == 0
+            let rsr = std.json.decode<modelvault.ops.ScanResult>(out_sr)?
+            assert rsr.models_found == 3
+            assert rsr.hashed_count == 3
+            assert rsr.unique_inodes_hashed == 2
+        }
+    }
+}
+
+test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered rescan replaces repaired malformed diagnostic" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa032_rep_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let legacy_root = std.path.join(root, "legacy_models")
+            let other_root = std.path.join(root, "other_models")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(legacy_root)?
+            std.sys.Fs.make_dir_all(other_root)?
+
+            let legacy_bad_path = std.path.join(legacy_root, "legacy_bad.gguf")
+            let leg_root_esc = legacy_root.replace("\\", "\\\\")
+            let bad_esc = legacy_bad_path.replace("\\", "\\\\")
+
+            let raw_json = """
+            {
+              "schema_version": 1,
+              "created_at_ns": 1700000000000000000,
+              "updated_at_ns": 1700000000000000000,
+              "roots": [
+                {
+                  "path": "${leg_root_esc}",
+                  "engine": "Custom",
+                  "exists": true,
+                  "files_found": 1
+                }
+              ],
+              "entries": [
+                {
+                  "id": "${bad_esc}",
+                  "path": "${bad_esc}",
+                  "size_bytes": 29,
+                  "identity": { "dev": 1, "inode_low": 101, "inode_high": 0, "nlink": 1 },
+                  "engine": "Custom",
+                  "format": "Gguf",
+                  "model_name": "legacy_bad",
+                  "gguf": null
+                }
+              ],
+              "diagnostics": [
+                {
+                  "severity": "Warning",
+                  "code": "malformed_gguf",
+                  "path": "${bad_esc}",
+                  "message": "bad magic"
+                }
+              ]
+            }
+            """
+            std.sys.write_text(idx_path, raw_json)?
+
+            let other_target = std.path.join(other_root, "repair_me.gguf")
+            std.sys.Fs.write_atomic(other_target, b"BROKEN-GGUF-HEADER-PAYLOAD")?
+
+            // Run incremental scan --path <other_root> TWICE in a row
+            let (c1, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", other_root.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let (c2, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", other_root.clone()],
+                sp,
+            )?
+            assert c2 == 0
+
+            let idx_twice = modelvault.index.load_index(idx_path)?
+            let leg_diag_cnt: u64 = 0
+            let other_diag_cnt: u64 = 0
+            for i in 0..idx_twice.diagnostics.len() {
+                let d_v = idx_twice.diagnostics.get_view(i)
+                let .Some(d) = d_v else { continue }
+                if d.code == "malformed_gguf" && d.path == legacy_bad_path {
+                    leg_diag_cnt += 1
+                } else if d.code == "malformed_gguf" && d.path == other_target {
+                    other_diag_cnt += 1
+                }
+            }
+            assert leg_diag_cnt == 1
+            assert other_diag_cnt == 1
+
+            // Repair repair_me.gguf and re-scan other_root -> stale malformed_gguf for other_root must disappear
+            let valid_gguf = make_test_gguf("llama", "repaired-model", 4096)
+            std.sys.Fs.write_atomic(other_target, valid_gguf.view_of())?
+            let (c3, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", other_root],
+                sp,
+            )?
+            assert c3 == 0
+
+            let idx_repaired = modelvault.index.load_index(idx_path)?
+            let leg_after: u64 = 0
+            let other_after: u64 = 0
+            for i in 0..idx_repaired.diagnostics.len() {
+                let d_v = idx_repaired.diagnostics.get_view(i)
+                let .Some(d) = d_v else { continue }
+                if d.code == "malformed_gguf" && d.path == legacy_bad_path {
+                    leg_after += 1
+                } else if d.code == "malformed_gguf" && d.path == other_target {
+                    other_after += 1
+                }
+            }
+            assert leg_after == 1
+            assert other_after == 0
+
+            let (c_list, out_list, _) = run_cli_captured(["--index", idx_path, "--json", "list"], sp)?
+            assert c_list == 0
+            let lres = std.json.decode<modelvault.ops.ListResult>(out_list)?
+            let saw_repaired = false
+            for i in 0..lres.entries.len() {
+                let e_v = lres.entries.get_view(i)
+                let .Some(item) = e_v else { continue }
+                if item.path == other_target {
+                    assert !item.gguf_invalid
+                    assert item.gguf.is_some()
+                    saw_repaired = true
+                }
+            }
+            assert saw_repaired
+        }
+    }
+}
+
+test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps distinct root paths" {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+
+    // 1. FaultFs Denied on parent stat does NOT walk up past Denied to collapse with root_a
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_obs1_fault_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let root_a = std.path.join(root, "root_a")
+            let root_b = std.path.join(root, "root_b")
+            let denied_parent = std.path.join(root, "denied_parent")
+            std.sys.Fs.make_dir_all(root_a)?
+            std.sys.Fs.make_dir_all(root_b)?
+            std.sys.Fs.make_dir_all(denied_parent)?
+
+            let idx_under_denied = std.path.join(denied_parent, "missing_leaf/index.json")
+            // Stat calls matching denied_parent before parent fallback:
+            // (1) try_load_index(idx_under_denied), (2) push_unique_disk_target first stat(missing_leaf),
+            // then (3) loop step 0 stat(denied_parent) -> inject Denied!
+            let rule = modelvault.fs.FaultRule {
+                match_prefix: denied_parent,
+                op: modelvault.fs.FaultOp.Stat,
+                kind: modelvault.fs.FaultKind.Denied,
+                after_calls: 2,
+                remaining: 1,
+            }
+            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule] })
+            let (cf, out_f, _) = provide { modelvault.fs.FaultFs(move fst) } {
+                run_cli_captured(
+                    ["--index", idx_under_denied, "--json", "doctor", "--path", root_a, "--path", root_b],
+                    sp,
+                )?
+            }
+            assert cf == 0
+            let df = std.json.decode<modelvault.ops.DoctorResult>(out_f)?
+            let ds_fault_cnt: u64 = 0
+            for i in 0..df.checks.len() {
+                let c_v = df.checks.get_view(i)
+                let .Some(chk) = c_v else { continue }
+                if chk.name == "disk_space" {
+                    ds_fault_cnt += 1
+                }
+            }
+            // index parent stopped at Denied (kept separate), while root_a & root_b collapsed by st.dev
+            assert ds_fault_cnt == 2
+        }
+    }
+
+    // 2. MemFs (st.dev == 0) keeps distinct root paths instead of collapsing all dev==0 targets into 1
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/mem_obs1/root_a")?
+        std.sys.Fs.make_dir_all("/mem_obs1/root_b")?
+        std.sys.Fs.make_dir_all("/mem_obs1/state")?
+
+        let (cm, out_m, _) = run_cli_captured(
+            [
+                "--index", "/mem_obs1/state/index.json",
+                "--json",
+                "doctor",
+                "--path", "/mem_obs1/root_a",
+                "--path", "/mem_obs1/root_b",
+                "--path", "/mem_obs1/root_a",
+            ],
+            sp,
+        )?
+        assert cm == 0
+        let dm = std.json.decode<modelvault.ops.DoctorResult>(out_m)?
+        let ds_mem_cnt: u64 = 0
+        for i in 0..dm.checks.len() {
+            let c_v = dm.checks.get_view(i)
+            let .Some(chk) = c_v else { continue }
+            if chk.name == "disk_space" {
+                ds_mem_cnt += 1
+            }
+        }
+        // /mem_obs1/state, /mem_obs1/root_a, /mem_obs1/root_b kept distinct; duplicate root_a deduped by path
+        assert ds_mem_cnt == 3
+    }
+}

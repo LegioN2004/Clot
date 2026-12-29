@@ -1,0 +1,162 @@
+namespace modelvault.tests
+
+// Independent QA regression tests for QA-034 (agent/dev @ 3951b94 / 1094ee7):
+// symlink-aware incremental scan --path eviction, root deduplication, dangling
+// symlink targets, retargeted symlinks, and prefix-collision safety.
+// All fixtures and helpers are self-contained inside disposable TempDirs.
+
+priv fn qa034_gguf(fill: u8) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+    while b.len() < 64 {
+        b.push_byte(fill)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa034_corrupt_gguf() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(32)
+    b.push_str("BAD!")
+    while b.len() < 32 {
+        b.push_byte(0x55)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa034_run_cli(args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 50_000_000_000,
+        free_bytes: 25_000_000_000,
+        available_bytes: 25_000_000_000,
+    }
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(sp), std.sys.Random.Fixed } {
+        let code = modelvault.cli.run_args(args)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        (code, out, err)
+    }
+}
+
+priv fn qa034_load_index(idx_path: str) -> modelvault.model.VaultIndex needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text(idx_path)?
+    std.json.decode<modelvault.model.VaultIndex>(text)?
+}
+
+test "QA-034 incremental scan via symlink root and symlinked parent evicts stale entries and diagnostics" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa034_sym_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+
+        let real_parent = std.path.join(base, "real_parent")
+        let sym_parent = std.path.join(base, "sym_parent")
+        let real_sub = std.path.join(real_parent, "sub")
+        let sym_sub = std.path.join(sym_parent, "sub")
+        std.sys.Fs.make_dir_all(real_sub)?
+        std.sys.Fs.symlink(real_parent, sym_parent)?
+
+        let keep_p = std.path.join(real_sub, "keep.gguf")
+        let drop_p = std.path.join(real_sub, "drop.gguf")
+        let bad_p = std.path.join(real_sub, "bad.gguf")
+        let brk_p = std.path.join(real_sub, "broken.gguf")
+        std.sys.Fs.write_atomic(keep_p, qa034_gguf(0x11).view_of())?
+        std.sys.Fs.write_atomic(drop_p, qa034_gguf(0x22).view_of())?
+        std.sys.Fs.write_atomic(bad_p, qa034_corrupt_gguf().view_of())?
+        std.sys.Fs.symlink("/nonexistent/qa034_missing.gguf", brk_p)?
+
+        let idx_p = std.path.join(base, "idx.json")
+        let (rc1, _, _) = qa034_run_cli(["--index", idx_p.clone(), "--quiet", "scan", "--rebuild", "--path", real_sub])?
+        assert rc1 == 0
+        let idx1 = qa034_load_index(idx_p)?
+        assert idx1.entries.len() == 3
+        assert idx1.diagnostics.len() == 2
+        assert idx1.roots.len() == 1
+
+        // Delete one valid file, malformed file, and broken symlink; rescan via symlinked parent
+        std.sys.Fs.remove(drop_p)?
+        std.sys.Fs.remove(bad_p)?
+        std.sys.Fs.remove(brk_p)?
+
+        let (rc2, _, _) = qa034_run_cli(["--index", idx_p.clone(), "--quiet", "scan", "--path", sym_sub])?
+        assert rc2 == 0
+        let idx2 = qa034_load_index(idx_p)?
+        assert idx2.entries.len() == 1
+        assert idx2.diagnostics.len() == 0
+        assert idx2.roots.len() == 1
+    }
+}
+
+test "QA-034 dangling symlink, retargeted symlink, and prefix collision isolation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mv_qa034_edge_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+
+        // 1. Prefix collision: /dir_a vs /dir_a_other and /sym_a vs /sym_a_other
+        let da = std.path.join(base, "dir_a")
+        let dao = std.path.join(base, "dir_a_other")
+        let sa = std.path.join(base, "sym_a")
+        let sao = std.path.join(base, "sym_a_other")
+        std.sys.Fs.make_dir_all(da)?
+        std.sys.Fs.make_dir_all(dao)?
+        std.sys.Fs.symlink(da, sa)?
+        std.sys.Fs.symlink(dao, sao)?
+        std.sys.Fs.write_atomic(std.path.join(da, "in_a.gguf"), qa034_gguf(0x31).view_of())?
+        std.sys.Fs.write_atomic(std.path.join(dao, "in_other.gguf"), qa034_gguf(0x32).view_of())?
+
+        let idx_p = std.path.join(base, "idx_pref.json")
+        let (rc_p1, _, _) = qa034_run_cli(["--index", idx_p.clone(), "--quiet", "scan", "--rebuild", "--path", da.clone(), "--path", dao])?
+        assert rc_p1 == 0
+        std.sys.Fs.remove(std.path.join(da, "in_a.gguf"))?
+        let (rc_p2, _, _) = qa034_run_cli(["--index", idx_p.clone(), "--quiet", "scan", "--path", sa])?
+        assert rc_p2 == 0
+        let idx_p2 = qa034_load_index(idx_p)?
+        assert idx_p2.entries.len() == 1
+        assert idx_p2.entries[0].path.ends_with("in_other.gguf")
+        assert idx_p2.roots.len() == 2
+
+        // 2. Retargeted symlink preserves prior target entries and adds new target
+        let ta = std.path.join(base, "tgt_a")
+        let tb = std.path.join(base, "tgt_b")
+        let sr = std.path.join(base, "sym_ret")
+        std.sys.Fs.make_dir_all(ta)?
+        std.sys.Fs.make_dir_all(tb)?
+        std.sys.Fs.symlink(ta, sr)?
+        std.sys.Fs.write_atomic(std.path.join(ta, "from_a.gguf"), qa034_gguf(0x41).view_of())?
+        std.sys.Fs.write_atomic(std.path.join(tb, "from_b.gguf"), qa034_gguf(0x42).view_of())?
+
+        let idx_r = std.path.join(base, "idx_ret.json")
+        let (rc_r1, _, _) = qa034_run_cli(["--index", idx_r.clone(), "--quiet", "scan", "--rebuild", "--path", sr.clone()])?
+        assert rc_r1 == 0
+        std.sys.Fs.remove(sr)?
+        std.sys.Fs.symlink(tb, sr)?
+        let (rc_r2, _, _) = qa034_run_cli(["--index", idx_r.clone(), "--quiet", "scan", "--path", sr])?
+        assert rc_r2 == 0
+        let idx_r2 = qa034_load_index(idx_r)?
+        assert idx_r2.entries.len() == 2
+        assert idx_r2.roots.len() == 1
+
+        // 3. 1-hop dangling symlink root evicts deleted target entries & diagnostics
+        let dr = std.path.join(base, "dang_real")
+        let dl = std.path.join(base, "dang_link")
+        std.sys.Fs.make_dir_all(dr)?
+        std.sys.Fs.symlink(dr, dl)?
+        std.sys.Fs.write_atomic(std.path.join(dr, "gone.gguf"), qa034_gguf(0x51).view_of())?
+        std.sys.Fs.write_atomic(std.path.join(dr, "bad.gguf"), qa034_corrupt_gguf().view_of())?
+
+        let idx_d = std.path.join(base, "idx_dang.json")
+        let (rc_d1, _, _) = qa034_run_cli(["--index", idx_d.clone(), "--quiet", "scan", "--rebuild", "--path", dr.clone()])?
+        assert rc_d1 == 0
+        std.sys.Fs.remove_tree(dr)?
+        let (rc_d2, _, _) = qa034_run_cli(["--index", idx_d.clone(), "--quiet", "scan", "--path", dl])?
+        assert rc_d2 == 0
+        let idx_d2 = qa034_load_index(idx_d)?
+        assert idx_d2.entries.len() == 0
+        assert idx_d2.diagnostics.len() == 0
+        assert idx_d2.roots.len() == 1
+    }
+}

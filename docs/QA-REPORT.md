@@ -1288,3 +1288,139 @@ All `44/44` live CLI and adversarial probes against `/tmp/mv-qa-b910a03-fs8V62/t
 3. **Fix `QA-034` (Medium — `src/ops.blood:407-450, 673-695`):** Canonicalize root paths in `entry_covered_by_roots`, `diag_covered_by_roots`, and `root_in_list` before implementing mutating `v0.2.0` commands (`share` / `rollback` / `move`) so incremental `--path` pruning works reliably under symlinked roots and macOS `/tmp -> /private/tmp`.
 4. **Keep `v0.2.0` Mutating Work Gated:** Do not begin mutating `share` / `rollback` / `move` implementation until `QA-023` passes external verification.
 5. **`agent/qa` `v0.2.0` Rebase Sync:** When rebasing `agent/qa` onto `agent/dev` for `v0.2.0`, wire `std.sys.Random.Fixed` / `std.sys.Random` into `tests/qa_fs_concurrency_tests.blood` and `tests/qa_gguf_cli_tests.blood`, update `tests/qa_fs_concurrency_tests.blood:398` for `QA-003` `max_len=65536` clamping, update `tests/qa_gguf_cli_tests.blood:443-455` for APFS non-UTF-8 portability (`e38bc3d`), and activate archived `tests/qa_v01x_tests.blood` against the rebased codebase.
+
+---
+
+## 14. `v0.2.0` Independent QA Review (`agent/dev` @ `b3584d6`, `3951b94..b3584d6`)
+
+**Milestone:** ModelVault `v0.2.0` Mutating Core (`ready_for_QA` — `share`, `rollback`, `move`)  
+**Reviewed Commit SHA:** `b3584d669b816f53f7f05bbbe42480775d782b54` (`b3584d6`, atop `3951b94`)  
+**Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8`  
+**Isolation:** Detached worktree `/tmp/mv-qa-b3584d6` and disposable `/tmp/mv-qa020-repro-*` fixtures (cleaned up on exit). Zero edits to `src/`, `agent/dev`, `main`, real user model directories, or external repositories.
+
+### 14.1 Reviewed Commit Range (`3951b94..b3584d6`)
+
+| Commit | Summary | Diffstat |
+|---|---|---|
+| `59b1d3a` | `feat(migrate): implement v0.2.0 safe share, rollback, and move engine` | `7` files, `+2600/-44` (`package.blood`, `src/{cli,discover,fs,index,migrate,model}.blood`; `src/migrate.blood` is `2,279` lines) |
+| `1950f7c` | `test(migrate): add FaultFs, SimFs cut-sweep, and CLI E2E tests for v0.2.0` | `2` files, `+972/-1` (`tests/cli_e2e_tests.blood`, `tests/migrate_tests.blood`) |
+| `b3584d6` | `docs(v0.2.0): add ADR-008 and sync roadmap, progress, AGENTS, and QA handoff` | `5` files, `+128/-201` (`AGENTS.md`, `docs/{DECISIONS,HANDOFF,PROGRESS,ROADMAP}.md`) |
+
+### 14.2 Milestone Verdict & Acceptance-Criteria Checklist
+
+- **Milestone Verdict:** **`FAIL` — Changes Requested** (`2` High, `3` Medium, `2` Low defects in `src/migrate.blood`).
+- Passing automated tests (`65/65` workspace, `3/3` VM property, `19/19` `phase0`) and `12/12` core CLI probes do **not** override reproducible High-severity engine-corruption and guardrail-bypass defects (`QA-035`, `QA-036`), nor the symlink-injection rollback flaw (`QA-041`). `v0.2.0` is **NOT** approved on Linux or macOS until fixes are re-verified on a new fixed commit SHA.
+
+| Criterion / Area | Status | Evidence Summary |
+|---|---|---|
+| **Compiler, Lint, Build & Existing Tests** | **`PASS`** | `blood check` ok; `blood lint` exit `0` (`0` err, `0` warn, `7` pre-existing `src/` advice); `blood test` `65/65`; VM `(VM)` `3/3` (`cases=8`); `phase0` `19/19` (`ok: check`, `0` lint findings); release build `2,361,736` B (`2.25 MiB`, `--version` -> `0.2.0`). |
+| **Core `share`/`rollback`/`move` Safety Defaults & Happy Paths** | **`PASS`** | `12/12` live probes passed: `--version` (`0.2.0`), absolute Ollama blob `move` refused (`rc=1`), `share` dry-run default and `--dry-run --apply` (dry-run wins), `share --apply --keep-backup` + `rollback` (`backup_inode_swap`), double rollback rejected (`rc=1`), `rollback "../../etc/passwd"` traversal rejected (`rc=1`), pruned-backup `rollback` (`canonical_copy`), corrupt backup rejected (`rc=1`), cross-FS `EXDEV` (`/tmp` -> `/dev/shm`) 2-shard move, incomplete shard group refused (`rc=1`), same-FS non-clobbering move refused without `--force` (`rc=1`), hard-linked cross-FS move requires `--break-hardlink` (`rc=1`). |
+| **Engine-Managed Path Guardrails (`Ollama` / `HuggingFace`)** | **`FAIL`** | **`QA-035` (High):** `run_move` does not validate destination paths against `is_move_protected_engine_path`, overwriting Ollama blobs, Ollama manifests, HF blobs, and HF snapshot symlinks (`rc=0`). **`QA-036` (High):** relative engine paths bypass all `is_ollama_*`/`is_hf_*` predicates in both `move` and `share` (`rc=0`). |
+| **`rollback` Integrity & Symlink Confinement** | **`FAIL`** | **`QA-041` (Medium):** `run_rollback` (`backup_inode_swap`) follows symlinks when hashing `tx.backup_path` and then `link_os` links the symlink itself over `tx.duplicate_path` (`rc=0`, `b_is_symlink=True`). |
+| **Multi-Shard `--force` Atomicity & Same-Inode `--force` Handling** | **`FAIL`** | **`QA-037` (Medium, code-audited):** Phase C cross-FS multi-shard `--force` rename loop overwrites `dst[i]` without backup staging; failure on shard `i > 0` leaves torn state. **`QA-038` (Medium):** `move --apply --force` on same-inode hard links reports false success (`mode="same_fs_rename_force"`, `a_still_exists=True`). |
+| **Index Refresh & Trailing-Slash UX** | **`FAIL`** | **`QA-039` (Low):** `refresh_index_paths` uses exact string compare `e.path == old_paths[i]` (misses symlinked roots) and swallows index load/save errors. **`QA-040` (Low):** `std.path.normalize` strips trailing `/` before directory detection, creating a regular file instead of a directory. |
+| **Prior `v0.1.x` Baseline & `QA-024`** | **`PASS` (no change)** | `QA-001`–`QA-034`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, and `QA-023` remain closed at `3951b94`; `QA-024` remains mitigated via `logical_upper_bound` labeling (per `ADR-008`). |
+| **`blood bench` Microbenchmarks** | **`NOT TESTED`** | Not re-run in this pass (pure CPU hash/GGUF kernels unchanged from `3951b94`). |
+| **`v0.2.0` on macOS (`aarch64-apple-darwin`), `aarch64-linux`, `x86_64-darwin`, Windows** | **`NOT TESTED`** | Executed solely on `x86_64-unknown-linux-gnu` (WSL2); macOS APFS `v0.2.0` mutating commands not yet tested (`BLOCKED` in this container). |
+
+### 14.3 Exact Commands, Exit Codes & Gate Evidence (`b3584d6`)
+
+| Command | Exit | Key Output |
+|---|---|---|
+| `git -C /tmp/mv-qa-b3584d6 rev-parse HEAD` | `0` | `b3584d669b816f53f7f05bbbe42480775d782b54` |
+| `blood check` | `0` | `ok: check` |
+| `blood lint` | `0` | `0` errors, `0` warnings, `7` pre-existing `src/` advice items (`DedupReport`, `GgufInspectResult`, `GgufSource`, `HashDigest`, `MemoryEstimate`, `ModelEntry`, `ModelFormat`) |
+| `blood test` | `0` | `ok listed=0 picked=65 executed=65 passed=65 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `M1`, `M2`, `M3` `pass cases=8`; `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `(cd phase0 && blood check && blood lint && blood test)` | `0` | `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| `blood build modelvault.main --release --opt 3 -o /tmp/mv-qa-b3584d6-bin` | `0` | `2,361,736` bytes (`2.25 MiB`); `/tmp/mv-qa-b3584d6-bin --version` -> `0.2.0` |
+| Live adversarial CLI repro (`QA-035`, `QA-036`, `QA-038`–`QA-041`) | `0` | All 6 live defects reproduced verbatim (see §14.4) |
+
+### 14.4 Detailed Findings (`QA-035`–`QA-041`)
+
+#### `QA-035` — HIGH: `run_move` Never Validates Protected Engine Paths on Destinations
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:1641-1647, 1837-1842, 1886-1927` (`is_move_protected_engine_path`, `run_move`)
+- **Reproduction Steps:** Create disposable Ollama (`blobs/sha256-<64-hex>`, `manifests-v2/ollama.com/library/m/latest`) and Hugging Face (`models--org--repo/blobs/<64-hex>`, `models--org--repo/snapshots/main/model.gguf` symlink) layouts plus regular files `evil1.gguf`–`evil4.gguf`. Run `modelvault move --apply --force --json --config <cfg> --index <idx> <evil> <target>` against each of the four engine-managed targets.
+- **Expected Behavior:** Refuse with exit code `1` (`SafetyRefused`) because destination lies inside an Ollama or Hugging Face managed store.
+- **Actual Behavior (all 4 exited `0`):**
+  - `QA-035 evil1.gguf: rc=0 is_sym=False has_B=True` (Ollama blob overwritten)
+  - `QA-035 evil2.gguf: rc=0 is_sym=False has_B=True` (HF blob overwritten)
+  - `QA-035 evil3.gguf: rc=0 is_sym=False has_B=True` (Ollama `manifests-v2` manifest replaced with GGUF payload)
+  - `QA-035 evil4.gguf: rc=0 is_sym=False has_B=True` (HF snapshot symlink replaced with regular file)
+- **Proposed Fix:** Enforce `is_move_protected_engine_path` on canonicalized `norm_dst` and every `dests[i]` (and refuse symlinked engine destinations) before planning or executing any move.
+- **Verification Status:** Open (reproduced live).
+
+#### `QA-036` — HIGH: Relative Engine-Managed Paths Bypass All `is_ollama_*` / `is_hf_*` Guardrails
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:130-166` (`is_ollama_manifest_or_internal`, `is_ollama_blob_path`, `is_hf_lock_path`, `is_hf_blob_path`, `is_hf_snapshot_path`)
+- **Root Cause:** All five predicates match substrings containing a leading slash (`"/blobs/sha256-"`, `"/models--"`, `"/manifests/"`, `"/manifests-v2/"`, `"/.locks/"`) against `std.path.normalize(path)` without first resolving relative paths against the current working directory.
+- **Reproduction Steps:**
+  - (a) `cwd=<ollama>`: `move --apply --json --config <cfg> --index <idx> blobs/sha256-<64-hex> <dst>` (contrast with identical absolute source path).
+  - (b) `cwd=<hf>`: `move --apply --json --config <cfg> --index <idx> models--org--repo/blobs/<64-hex> <dst>`.
+  - (c) `cwd=<hf2>` (with HF snapshot symlink `models--org--repo/snapshots/main/m.gguf -> ../../blobs/<64-hex>` and duplicate `cust/dup.gguf`, non-existent `--config`): run `scan --rebuild --hash` and `share --apply --allow-symlink-replace --json --config <no_cfg> --index <idx> --path models--org--repo/snapshots/main --path cust`.
+- **Expected Behavior:** Refuse all three operations with exit code `1` (`SafetyRefused`), matching the absolute-path control (`rc=1`, `refusing to move individual Ollama/Hugging Face managed file`).
+- **Actual Behavior:**
+  - `QA-036a ollama_rel_move: rc=0 escaped=True orig_exists=False`
+  - `QA-036b hf_rel_move: rc=0 escaped=True orig_exists=False`
+  - Control `QA-036 ctrl_abs_ollama: rc=1 err=modelvault: refused unsafe operation on '.../ollama/blobs/sha256-...': refusing to move individual Ollama/Hugging Face managed file; move the entire root/repo directory or update engine config`
+  - `QA-036c hf_rel_share: rc=0 applied=1 snap_is_sym=False same_ino=True` (`"duplicate_path": "models--org--repo/snapshots/main/m.gguf"`, `"method": "hardlink"` — replaced HF snapshot symlink with hard link to `cust/dup.gguf`)
+- **Proposed Fix:** Resolve/absolutize paths (via `Fs.resolve` with cwd-prepended `std.path.normalize` fallback, and matching leading-segment paths as well as `/segment/`) before applying engine-path guardrail predicates in both `run_share` and `run_move`.
+- **Verification Status:** Open (reproduced live).
+
+#### `QA-037` — MEDIUM: Non-Atomic Multi-Shard `--force` Overwrite Without Backup Staging (Code-Audited)
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:1731-1760` (`attempt_same_fs_move`), `src/migrate.blood:2164-2177` (`run_move` Phase C cross-FS `--force`)
+- **Analysis:** In Phase C when `options.force` is true, `rename_os(staged[i].tmp_path, staged[i].dst_path)` overwrites each destination shard directly with no backup link saved. If shard `i == 0` succeeds and shard `i > 0` fails, `remove_quiet_list(tmp_paths.view_of())` cleans up only remaining temp files while the original `dst[0]` is permanently lost, leaving a torn multi-shard destination. Similarly, same-FS `attempt_same_fs_move` (`force && sources.len() > 1`, lines `1743-1758`) renames shards sequentially without rolling back prior renames on non-`EXDEV` error.
+- **Proposed Fix:** Before committing multi-shard `--force` renames, stage backup hard links for existing `dst[i]` entries and restore them on any partial failure before removing backups.
+- **Verification Status:** Open (code-audited; deterministic `FaultFs` regression test recommended alongside fix).
+
+#### `QA-038` — MEDIUM: `move --apply --force` on Same-Inode Hard Links Reports False Success on POSIX No-Op
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:1705-1729` (`attempt_same_fs_move`), `src/migrate.blood:1920-1925` (`run_move`)
+- **Reproduction Steps:** Hard-link `ha.gguf` and `hb.gguf` (`nlink=2`, same inode) and run `modelvault move --apply --force --json --config <cfg> --index <idx> ha.gguf hb.gguf`.
+- **Expected Behavior:** Refuse or explicitly report a no-op because POSIX `rename(2)` of two hard links to the same file does nothing and leaves `ha.gguf` intact. (Note also lexical `dp == sp` at line `1920` misses symlinked-parent aliases.)
+- **Actual Behavior:** `QA-038 hl_force_move: rc=0 a_exists=True nlink=2` with JSON `"mode": "same_fs_rename_force"`, `"method": "same_fs_rename_force"`, `"index_updated": false`.
+- **Proposed Fix:** Compare canonicalized paths and `FileIdentity` (`dev`/`ino`) before `--force` rename; refuse or report explicit no-op when source and destination refer to the same directory entry or same inode.
+- **Verification Status:** Open (reproduced live).
+
+#### `QA-039` — LOW: `refresh_index_paths` Uses Exact String Equality and Swallows Errors
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:445-512` (`refresh_index_paths`, lines `455`, `511`)
+- **Reproduction Steps:** Create `sym_r -> real_r` containing `m.gguf`. Scan `--path real_r`, then run `move --apply --json --config <cfg> --index <idx> sym_r/m.gguf dst_r/m.gguf`.
+- **Expected Behavior:** Match the indexed entry canonically and update its path to `dst_r/m.gguf` (`index_updated: true`), or emit a warning if lock/load/save fails.
+- **Actual Behavior:** `QA-039 sym_index_refresh: rc=0 index_updated=False`. Load/save errors are silently discarded (`return false` / `.is_ok()`).
+- **Proposed Fix:** Match normalized/canonicalized paths (reusing `QA-034` resolution helpers) and record warnings when index lock/load/save fails.
+- **Verification Status:** Open (reproduced live).
+
+#### `QA-040` — LOW: Trailing Slash Stripped by `std.path.normalize` Creates Regular File Instead of Directory
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:1834, 1866-1880` (`run_move`)
+- **Reproduction Steps:** Run `modelvault move --apply --json --config <cfg> --index <idx> ts_src.gguf <root>/new_dir_trailing/`.
+- **Expected Behavior:** Treat a destination ending in `/` as a directory (creating it or refusing if non-existent/invalid for single file).
+- **Actual Behavior:** `QA-040 trailing_slash: rc=0 is_file=True is_dir=False` (`std.path.normalize` strips the trailing `/` before `dst_is_dir` is evaluated).
+- **Proposed Fix:** Capture `let dst_has_trailing_slash = options.destination.ends_with("/")` prior to `std.path.normalize` and handle directory semantics explicitly.
+- **Verification Status:** Open (reproduced live).
+
+#### `QA-041` — MEDIUM: `run_rollback` Follows Symlinked `backup_path` and Replaces Duplicate With External Symlink
+- **Reviewed Commit:** `b3584d6` (`59b1d3a`)
+- **Affected Code:** `src/migrate.blood:1472-1510` (`run_rollback`, `backup_inode_swap`)
+- **Reproduction Steps:** Create `r41/{a_canon.gguf,b_dup.gguf}` (identical `4096`-byte payload) plus `ext_copy.gguf` outside `r41`. Run `scan --rebuild --hash` and `share --apply --keep-backup`. Replace the recorded `backup_path` (`*.mv-bak-*`) with a symlink pointing to `ext_copy.gguf`, then run `modelvault rollback --json --config <no_cfg> --index <idx> <tx_id>`.
+- **Expected Behavior:** Reject `backup_path` with `RollbackFailed` (exit `1`) because a backup file must be a regular file, never a symlink.
+- **Actual Behavior:** `compute_full_hashes_with_buf` follows the symlink and validates identical bytes, and `link_os` links the symlink itself onto `tx.duplicate_path`:
+  `QA-041 rollback: 0 mode= backup_inode_swap status= rolled_back b_is_symlink= True target= .../ext_copy.gguf`.
+- **Proposed Fix:** Check `Fs.stat_os` (no-follow) to require `st.kind is .File` (reject `.Symlink`), and verify opened-fd identity/metadata (`stat_fd`) before linking into place.
+- **Verification Status:** Open (reproduced live).
+
+### 14.5 Additional Audit Notes & Required Builder Next Actions
+
+- **Other Observations:** `src/migrate.blood:768` honestly warns that `std.sys.Fs` does not expose `fchmod` (matching `ADR-008`); `QA-024` (APFS/FIEMAP CoW clone detection) remains `logical_upper_bound`.
+- **Prioritized Builder Fixes (Required Before Re-QA):**
+  1. **`QA-035` (High):** Validate canonicalized `norm_dst` and every `dests[i]` with `is_move_protected_engine_path` (and reject symlinked engine destinations).
+  2. **`QA-036` (High):** Absolutize/resolve paths before running all `is_ollama_*` / `is_hf_*` guardrails in both `run_share` and `run_move`.
+  3. **`QA-041` (Medium):** Use no-follow `Fs.stat_os` + fd identity check to refuse symlinked `backup_path` in `run_rollback`.
+  4. **`QA-037` (Medium):** Stage backup links before multi-shard `--force` renames (cross-FS Phase C and same-FS loop) and restore on failure; add `FaultFs` test coverage.
+  5. **`QA-038` (Medium):** Detect same-inode / canonical-path identity in `move --apply --force` instead of reporting false `same_fs_rename_force` success.
+  6. **`QA-039` (Low):** Canonicalize path matching in `refresh_index_paths` and surface index refresh errors as warnings.
+  7. **`QA-040` (Low):** Preserve trailing-slash intent before `std.path.normalize` in `run_move`.
+- **Re-QA Requirement:** Once fixed, push a new commit SHA and mark `ready_for_QA` for full Linux re-verification (plus subsequent macOS Sequoia APFS `v0.2.0` smoke verification, which remains `NOT TESTED`).

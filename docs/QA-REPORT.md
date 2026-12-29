@@ -1246,6 +1246,39 @@ All `44/44` live CLI and adversarial probes against `/tmp/mv-qa-b910a03-fs8V62/t
 - **Required Next Actions:**
   1. Execute external **`QA-023`** smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17+` (`manifests-v2/`) using `3951b94` before final `v0.1.x` release approval.
   2. Proceed with `v0.2.0` (`share`/`rollback`/`move`) and `agent/qa` test rebase (`tests/qa_gguf_cli_tests.blood:443-455`) only after `QA-023` sign-off.
+
+---
+
+## 13. External `QA-023` macOS Sequoia Gate Closure & Final `v0.1.x` Release Sign-Off (`3951b94`)
+
+**Reviewed Commit SHA:** `3951b9482b0126d8c19683f96e26de3099d55d70` (`3951b94`, `agent/dev`)  
+**Evidence Provenance:** User-supplied macOS Sequoia gate output *(not independently executed on macOS hardware by this Linux WSL2 container; combined with independent Linux `x86_64` verification in §12)*  
+**macOS Host:** `macOS Sequoia 15.8.3 (24H241)`, `aarch64-apple-darwin` (10 cores, APFS)  
+**Toolchain:** `blood 0.0.25 (store vintage #e480e909)` | **Ollama:** `0.40.17` (isolated `manifests-v2/` store; real user dirs untouched)
+
+### 13.1 Final `v0.1.x` Verdict: **`PASS` — Approved for `v0.1.x` Read-Only Release**
+
+*(Approves **`v0.1.x` read-only core** on `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` only. Does **not** approve unfinished `v0.2.0+` mutating features `share`/`rollback`/`move`, native APFS/FIEMAP CoW clone detection, or untested architectures.)*
+
+### 13.2 User-Supplied macOS Sequoia (`aarch64-apple-darwin`, `3951b94`) Gate Results
+
+| Check | Status | Reported Evidence |
+|---|---|---|
+| **Build & Lint** | **`PASS`** | `blood check`: `ok: check`; `blood lint`: `0` errors, `0` warnings (`7` expected advice items); `blood build modelvault.main --release --opt 3 -o target/modelvault`: `ok` (`1.8 MiB` Mach-O `arm64`, `0.1.0`) |
+| **Automated Tests** | **`PASS`** | `blood test`: **`58/58 PASSED`** (`0` failed/skipped/refused, incl. APFS non-UTF-8 fix from `e38bc3d`); `blood test --engine vm -k "(VM)"`: **`3/3 PASSED`** (`8/8` cases each) |
+| **`QA-023` Real Ollama `0.40.17` (`manifests-v2/`)** | **`PASS`** | Isolated `scan --hash --sha256`: `models_found=1`, `total_bytes=105454432`, `hashed=1`, `unique_inodes=1`, `skipped=0`; `list --engine ollama`: `library/smollm2-test` (`Q4_K_M`, `100.56 MiB`, `blobs/sha256-2e8040ce...`); `verify --all`: `checked=1, ok=1, missing=0, modified=0, hash_mismatch=0, gguf_invalid=0`; `storage`: `Logical 100.56 MiB`, `Unique physical 100.56 MiB`, `1` disk; `doctor`: `status=ok` (`10 ok, 0 warn, 0 error`), `1` deduplicated `disk_space`, experimental/unaudited disclaimer present |
+| **Full `/tmp/modelvault-macos-test.TerhPG` (`/tmp -> /private/tmp`)** | **`PASS`** | Cold scan `0.67s` real (`15.03 MiB` max RSS), `models_found=26`, `hashed=26`, `unique_inodes=25`, `skipped=0`; warm scan identical counts |
+| **`REG-1` (HF `expected_sha256` under `/tmp`)** | **`PASS`** | `bartowski/SmolLM2-135M-Instruct-GGUF`: `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`; `unsloth/Qwen3-0.6B-GGUF`: `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a` |
+| **`REG-2` (Consolidation parity under `/tmp`)** | **`PASS`** | `list.count == 26`; `storage.logical_bytes == sum(by_engine) == sum(by_format) == 2,144,198,788` (`1.99 GiB`); `hard_linked_saved_bytes == 105,454,432`; `disks == 1` |
+| **`OBS-2` (Regular-over-symlink promotion)** | **`PASS`** | `linked_q8_from_custom.gguf` consolidated with `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf` (`engine=Custom`, `extra_engines=["LlamaCpp"]`, `model_name="SmolLM2-135M-Instruct-Q8_0"`, `is_symlink=False`) |
+| **`QA-034` (Incremental `scan --path /tmp/...`)** | **`PASS`** | Deleting `remove_me.gguf`, `bad_remove.gguf`, `broken_remove.gguf` evicted stale entry + both stale diagnostics (`models=3->1`, `diags=2->0`, `roots=1`); follow-up scan via `/private/tmp/...` kept `entries=1`, `roots=1`, `diags=0` |
+| **Malformed GGUFs, `doctor`, Parity & Safety** | **`PASS`** | `6/6` flagged `gguf_invalid=true`; `verify --all`: `checked=26, ok=20, gguf_invalid=6` (exit `1`); `doctor`: `1` deduplicated `disk_space` line; `/usr/bin/shasum -a 256` parity `26/26` (`0` mismatches), `3/3` dup groups verified; `~/.ollama`, `~/.lmstudio`, `~/.lmstudio/models`, `~/.cache/huggingface/hub` mtimes unchanged |
+
+### 13.3 Remaining Non-Blocking Gaps & Next Actions
+
+- **Untested Platforms (`NOT TESTED`):** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows.
+- **Deferred Scope (`v0.2.0+`):** `modelvault share`, `modelvault rollback`, `modelvault move`, native APFS/FIEMAP CoW clone detection (`QA-024`, currently mitigated via `logical_upper_bound`), and rebasing `agent/qa` QA test files (`tests/qa_gguf_cli_tests.blood:443-455` APFS non-UTF-8 & `std.sys.Random.Fixed` sync).
+- **Builder Next Action:** Safe to tag/finalize `v0.1.x` read-only release and open `v0.2.0` development on `agent/dev` (following the hardened `docs/ARCHITECTURE.md` §7 protocol).
 2. **Cosmetic documentation wording (`AGENTS.md:73`, Info):** `AGENTS.md:73` reads `"Read-only v0.1.0 boundary"` while `README.md:10` and `docs/*` refer to `v0.1.x`; the read-only safety rule and `v0.2.0` deferral are still accurately conveyed.
 
 ### 11.6 Remaining Verification Gaps & Builder Next Actions

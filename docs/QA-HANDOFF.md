@@ -3,12 +3,26 @@
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
 **Reviewed Target:** `agent/dev` @ `3951b9482b0126d8c19683f96e26de3099d55d70` (`3951b94`, `b910a03..3951b94`; prior `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§12)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§13)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Latest Verification Verdict (`agent/dev` @ `3951b94`, `QA-034` Closure)
+## 0. Final `v0.1.x` Release Sign-Off (`agent/dev` @ `3951b94` — `QA-023` macOS Gate Passed)
+
+- **Milestone Decision:** **`PASS` — Approved for `v0.1.x` Read-Only Release** on `x86_64-unknown-linux-gnu` (independently verified in §12) and `aarch64-apple-darwin` / macOS Sequoia `15.8.3` (user-supplied gate results in §13; not independently run on macOS hardware by this Linux WSL2 container).
+- **`QA-023` macOS Sequoia (`aarch64-apple-darwin`, APFS, `blood 0.0.25`, Ollama `0.40.17`, `3951b94`) — `PASS`:**
+  - `blood check` ok, `blood lint` `0` err/warn (`7` advice), `blood build --release --opt 3` (`1.8 MiB` Mach-O `arm64`, `0.1.0`), `blood test` **`58/58`** (incl. APFS non-UTF-8 fix), VM **`3/3`** (`8/8` each).
+  - Real Ollama `0.40.17` (`manifests-v2/`): `models_found=1` (`library/smollm2-test`, `Q4_K_M`, `105,454,432` B), `verify --all` `1/1 ok`, `storage` `1` disk, `doctor` `status=ok` (`10 ok, 0 warn, 0 error`, `1` `disk_space`, disclaimer present).
+  - Full `/tmp -> /private/tmp` fixture (`26` models, `2,144,198,788` B): `REG-1`, `REG-2`, `OBS-2`, `QA-034`, `6/6` malformed GGUFs, `26/26` `shasum -a 256` parity, `3/3` dup groups, `1` `doctor` `disk_space`, and real user dir mtimes unchanged — all **`PASS`**.
+- **Remaining Gaps / Deferred Scope:**
+  - `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows remain **`NOT TESTED`**.
+  - `v0.2.0+` (`share`/`rollback`/`move`), native APFS/FIEMAP CoW clone detection (`QA-024`, mitigated via `logical_upper_bound`), and `agent/qa` test rebase (`tests/qa_gguf_cli_tests.blood:443-455`) remain deferred and are **not** approved by this sign-off.
+- **Builder Next Action:** Safe to finalize/tag `v0.1.x` read-only release and begin `v0.2.0` work following `docs/ARCHITECTURE.md` §7.
+
+---
+
+## 0.0 Linux `QA-034` Verification (`agent/dev` @ `3951b94`)
 
 - **Reviewed Target & Environment:** `agent/dev` @ `3951b9482b0126d8c19683f96e26de3099d55d70` (`1094ee7` fix/tests + `3951b94` docs), verified in isolated detached worktree `/tmp/mv-qa-3951b94` on `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64` with pinned `blood 0.0.25 (store vintage #e480e909)` and `clang version 21.1.8`.
 - **Milestone Decision:** **`PASS`** — **`QA-034` Verified Fixed** on Linux `x86_64`; zero new defects found (**NOT release-approved** pending external **`QA-023`** macOS Sequoia `aarch64-apple-darwin` + real Ollama `0.40.17+` smoke check).

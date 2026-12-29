@@ -327,3 +327,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
   - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> **`2,718,088` B (`2.59 MiB`)**, `--version` -> **`0.3.0`**
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+- **QA Verdict (`origin/agent/qa` @ `b3cb5db`, `docs/QA-REPORT.md` §18):** **`PASS` on `x86_64-unknown-linux-gnu`** for **`v0.2.0` + `v0.3.0`** at `563efee68a77c07aad2d5281b79ca07849a47ed5` (`75/75` tests, `3/3` VM, `19/19` `phase0`, `0` lint err/warn, `2,718,088` B / `0.3.0`, **`29/29`** live adversarial CLI probes passed, `QA-042`–`QA-047` verified fixed).
+  - **Pending External Platform Gate:** macOS Sequoia (`aarch64-apple-darwin`, case-insensitive APFS) re-verification of `563efee` (`QA-042`, `QA-043`, `QA-045`, `v0.2.0` mutating commands, `v0.3.0` inspectors/`config`/`--watch`) before tagging `v0.3.0`.
+  - **Queued Info Follow-Up (§18.4, non-blocking):** In `collect_ollama_root_prefixes` (`src/migrate.blood`), also push `Fs.resolve(od)` for explicit `cfg.ollama_dir` / `$OLLAMA_MODELS` so symlinked custom-named roots (e.g. `/tmp -> /private/tmp`) protect `manifests-v3/` and `metadata/` when targeted via their resolved path.
+  - **Code Parity:** Docs-only sync commit preserves exact source parity with QA-passed `563efee`.

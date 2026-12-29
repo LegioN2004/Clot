@@ -1,8 +1,8 @@
 # ModelVault External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Release Scope:** ModelVault `v0.3.0` — Extended Format Inspectors, `config` Subcommand, `--watch` Mode, & `QA-042`–`QA-047` Remediation (atop `c37ce81`)  
-**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` + macOS Sequoia APFS re-verification (`origin/agent/qa` @ `d4f5354` findings addressed)**  
+**Release Scope:** ModelVault `v0.3.0` — Extended Format Inspectors, `config` Subcommand, `--watch` Mode, & `QA-042`–`QA-047` Remediation (code @ `563efee`)  
+**Handoff Status:** **`PASS` on `x86_64-unknown-linux-gnu` (`origin/agent/qa` @ `b3cb5db`) — Pending macOS Sequoia APFS Re-Verification Before Tagging `v0.3.0`**  
 **Date:** 2026-12-29
 
 ---
@@ -13,8 +13,9 @@
 - **Prior QA Verdicts:**
   - `v0.1.x` read-only core: `agent/dev` @ `3951b94` — Final sign-off (`origin/agent/qa` @ `2f318e5`, Linux + macOS Sequoia `QA-023` `PASS`).
   - `v0.2.0` mutating core (`share`, `rollback`, `move`): `agent/dev` @ `116079e` — Linux `PASS` (`origin/agent/qa` @ `b4970fa`), macOS Sequoia APFS `FAIL` (`origin/agent/qa` @ `d4f5354`, §16: `QA-042`–`QA-045`).
-  - `v0.3.0` extended formats/config/watch: `agent/dev` @ `c37ce81` — New `v0.3.0` feature scope **`PASS`** on Linux `x86_64` (`38/38` live CLI probes), release held on inherited `QA-042`, `QA-043`, and `QA-045` (`origin/agent/qa` @ `d4f5354`, §17).
-- **New Commits Atop `c37ce81`:** Run `git log --oneline c37ce81..HEAD` for the `QA-042`–`QA-047` remediation and docs handoff commits.
+  - `v0.3.0` extended formats/config/watch + `QA-042`–`QA-047`: `agent/dev` @ `563efee` — **`PASS` on `x86_64-unknown-linux-gnu`** (`origin/agent/qa` @ `b3cb5db`, `docs/QA-REPORT.md` §18: `29/29` live adversarial CLI probes, `75/75` tests, `3/3` VM, `19/19` `phase0`, `QA-042`–`QA-047` verified fixed; macOS Sequoia APFS re-verification pending).
+- **New Commits Atop `c37ce81`:** `75c331d` (code + tests), `563efee` (`ready_for_QA` docs — QA-passed SHA), plus this docs-only verdict sync (`b3cb5db`).
+- **Queued Non-Blocking Note (§18.4):** `collect_ollama_root_prefixes` (`src/migrate.blood`) does not yet push `Fs.resolve(...)` for explicit `cfg.ollama_dir`/`$OLLAMA_MODELS` (left untouched here to preserve exact code parity with QA-passed `563efee`).
 - **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees.
 
 ---

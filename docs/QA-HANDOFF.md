@@ -2,13 +2,33 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `b3584d669b816f53f7f05bbbe42480775d782b54` (`b3584d6`, `3951b94..b3584d6`; prior `3951b94`, `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§14)  
+**Reviewed Target:** `agent/dev` @ `116079ebfcb88f473a2cdfed095f2fd46d61f477` (`116079e`, `b3584d6..116079e`; prior `b3584d6`, `3951b94`, `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§15)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Latest Verdict: `v0.2.0` (`agent/dev` @ `b3584d6`) — **`FAIL` (Changes Requested)**
+## 0. Latest Verdict: `v0.2.0` (`agent/dev` @ `116079e`) — **`PASS` on Linux `x86_64`** *(macOS APFS Pending)*
+
+- **Milestone Decision:** **`PASS` on `x86_64-unknown-linux-gnu`** for `v0.2.0` (`share`, `rollback`, `move`) at `116079ebfcb88f473a2cdfed095f2fd46d61f477` (`d5a14c1` + `116079e`). **Not yet approved for macOS Sequoia APFS / other arches / Windows** (still `NOT TESTED` / `BLOCKED` in this Linux WSL2 container).
+- **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-116079e`).
+- **Passing Gates:** `blood check` ok; `blood lint` exit `0` (`0` err, `0` warn, `7` pre-existing `src/` advice, `0` in `src/migrate.blood` & `tests/migrate_tests.blood`); `blood test` **`69/69`**; VM `(VM)` **`3/3`** (`cases=8`); `phase0` **`19/19`**; release build **`2,382,216` B** (`2.27 MiB`, `--version` → `0.2.0`); independent adversarial CLI probes verified all 7 fixes, `ADR-008` `fchmod` warning on writable `0o644` Ollama blob, `QA-024` `logical_upper_bound`, `REG-1`, and `QA-034`. (`blood bench` = `NOT TESTED`.)
+- **Closure Status (`QA-035`–`QA-041`):**
+  - **`QA-035` (High):** **Verified Fixed** (`13/13` live destination/symlink/traversal/relative-target probes refused `rc=1`).
+  - **`QA-036` (High):** **Verified Fixed** (`9/9` live relative/bare-filename/CWD `move` and `share --allow-symlink-replace` probes refused/skipped; HF snapshot stayed symlink).
+  - **`QA-037` (Medium):** **Verified Fixed** (code audit of `commit_multi_shard_force_with_backups` + builder `FaultFs` test + live same-FS/`EXDEV` clean commits with `leftovers=[]`).
+  - **`QA-038` (Medium):** **Verified Fixed** (`4/4` live hard-link and symlinked-parent alias `--force` probes refused `rc=1`).
+  - **`QA-039` (Low):** **Verified Fixed** (symlinked-root move updates real index `index_updated: true`; corrupt index emits warning with `index_updated: false`).
+  - **`QA-040` (Low):** **Verified Fixed** (`new_dir/` and multi-shard `ms_out_dir/` create dirs; distinct `existing_file/` and `sym_to_file/` refused `rc=1`; `sym_to_dir/` places inside dir).
+  - **`QA-041` (Medium):** **Verified Fixed** (symlink, wrong-inode regular copy, FIFO without hang, and directory backups all rejected `rc=1`; authentic backup restores original inode).
+- **Non-Blocking Notes (`docs/QA-REPORT.md` §15.4):**
+  - `src/migrate.blood:1953-1971`: gate `restore_dst` on `restore_src` succeeding when `restore_sources` is `true` so asymmetric `EMLINK`/`ENOSPC` cannot overwrite moved source data during rollback.
+  - `src/migrate.blood:2005-2017`: best-effort cleanup of `created_baks` if post-rename `sync_dir_best_effort` fails.
+- **Next Action:** Run macOS Sequoia (`aarch64-apple-darwin`, APFS) smoke verification of `v0.2.0` mutating commands (`share`, `rollback`, `move`, `/tmp -> /private/tmp`) against `116079ebfcb88f473a2cdfed095f2fd46d61f477` before tagging a `v0.2.0` release.
+
+---
+
+### 0.0 Prior Verdict: `v0.2.0` (`agent/dev` @ `b3584d6`) — **`FAIL` (Changes Requested)**
 
 - **Milestone Decision:** **`FAIL` — Changes Requested** on `v0.2.0` mutating core (`share`, `rollback`, `move`) at `b3584d669b816f53f7f05bbbe42480775d782b54` (`59b1d3a`, `1950f7c`, `b3584d6`). **`v0.2.0` is NOT approved on Linux or macOS.**
 - **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-b3584d6`).

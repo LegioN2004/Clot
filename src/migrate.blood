@@ -127,8 +127,48 @@ priv fn is_perm_or_emlink(err: std.sys.IoError) -> bool {
     err.kind is .Denied || err.kind is .NotPermitted || is_emlink(err)
 }
 
-priv fn is_ollama_manifest_or_internal(path: str) -> bool {
+priv fn with_leading_slash(path: str) -> str {
     let p = std.path.normalize(path)
+    if p.starts_with("/") { p } else { "/$p" }
+}
+
+/// Resolve `path`'s parent directory via `Fs.resolve` and re-join its leaf name so
+/// relative paths, symlinked parent dirs, and already-removed entries all resolve cleanly.
+priv fn resolve_parent_plus_leaf(path: str) -> str needs { std.sys.Fs } {
+    let norm = std.path.normalize(path)
+    if norm.is_empty() || norm == "/" {
+        return norm
+    }
+    let parent = parent_dir_of(norm)
+    let leaf = file_name_of(norm)
+    match try std.sys.Fs.resolve(parent) {
+        .Ok(res_parent) => std.path.normalize(std.path.join(res_parent, leaf))
+        .Err(std.sys.IoError { .. }) => norm
+    }
+}
+
+/// Return both lexical-parent-resolved and fully symlink-resolved candidate paths
+/// so guardrail predicates catch relative paths, symlinked parents, snapshot symlinks,
+/// and symlinks targeting engine-managed blobs.
+priv fn guardrail_candidates(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let cands: Vec<str> = []
+    let norm = std.path.normalize(path)
+    let p_leaf = resolve_parent_plus_leaf(norm)
+    cands.push(with_leading_slash(norm))
+    let pl_s = with_leading_slash(p_leaf)
+    if !cands.contains(pl_s) {
+        cands.push(pl_s)
+    }
+    if (try std.sys.Fs.resolve(norm)).ok() is .Some(full_res) {
+        let fr_s = with_leading_slash(full_res)
+        if !cands.contains(fr_s) {
+            cands.push(fr_s)
+        }
+    }
+    cands
+}
+
+priv fn is_ollama_manifest_or_internal_str(p: str) -> bool {
     p.contains("/manifests/")
         || p.contains("/manifests-v2/")
         || p.ends_with("/id_ed25519")
@@ -138,27 +178,52 @@ priv fn is_ollama_manifest_or_internal(path: str) -> bool {
         || p.ends_with(".sqlite3")
 }
 
-priv fn is_ollama_blob_path(path: str) -> bool {
-    let p = std.path.normalize(path)
-    p.contains("/blobs/sha256-")
+priv fn is_ollama_manifest_or_internal(path: str) -> bool needs { std.sys.Fs } {
+    for p in guardrail_candidates(path) {
+        if is_ollama_manifest_or_internal_str(p) {
+            return true
+        }
+    }
+    false
 }
 
-priv fn is_hf_lock_path(path: str) -> bool {
-    let p = std.path.normalize(path)
-    p.contains("/.locks/")
+priv fn is_ollama_blob_path(path: str) -> bool needs { std.sys.Fs } {
+    for p in guardrail_candidates(path) {
+        if p.contains("/blobs/sha256-") {
+            return true
+        }
+    }
+    false
 }
 
-priv fn is_hf_blob_path(path: str) -> bool {
-    let p = std.path.normalize(path)
-    p.contains("/models--") && p.contains("/blobs/")
+priv fn is_hf_lock_path(path: str) -> bool needs { std.sys.Fs } {
+    for p in guardrail_candidates(path) {
+        if p.contains("/.locks/") {
+            return true
+        }
+    }
+    false
 }
 
-priv fn is_hf_snapshot_path(path: str) -> bool {
-    let p = std.path.normalize(path)
-    p.contains("/models--") && p.contains("/snapshots/")
+priv fn is_hf_blob_path(path: str) -> bool needs { std.sys.Fs } {
+    for p in guardrail_candidates(path) {
+        if p.contains("/models--") && p.contains("/blobs/") {
+            return true
+        }
+    }
+    false
 }
 
-priv fn is_immutable_blob_entry(entry: modelvault.model.ModelEntry) -> bool {
+priv fn is_hf_snapshot_path(path: str) -> bool needs { std.sys.Fs } {
+    for p in guardrail_candidates(path) {
+        if p.contains("/models--") && p.contains("/snapshots/") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_immutable_blob_entry(entry: modelvault.model.ModelEntry) -> bool needs { std.sys.Fs } {
     entry.engine is .Ollama
         || entry.engine is .HuggingFace
         || is_ollama_blob_path(entry.path)
@@ -425,10 +490,37 @@ priv fn stream_copy_fd_to_new_file(
     expected_hex
 }
 
+priv fn hash_open_fd_blake3(
+    fd: std.os.Fd,
+    expected_len: u64,
+    path: str,
+    mut buf: std.bytes.Bytes,
+) -> (str, u64) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let b3 = std.hash.Blake3.new()
+    let total_read: u64 = 0
+    loop {
+        buf.clear()
+        let got = std.sys.Fs.read_some_max(fd, mut buf, modelvault.hash.CHUNK_SIZE) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+        if got == 0 { break }
+        if got > expected_len - total_read {
+            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        }
+        b3.update(buf.view_of())
+        total_read += got
+    }
+    if total_read != expected_len {
+        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+    }
+    (modelvault.model.to_hex_lower(b3.finish()), total_read)
+}
+
 priv fn refresh_index_paths(
     index_path: str,
     old_paths: [str],
     new_paths: [str],
+    mut warnings: Vec<str>,
 ) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if old_paths.is_empty() || old_paths.len() != new_paths.len() {
         return false
@@ -436,23 +528,39 @@ priv fn refresh_index_paths(
     let lock_res = try modelvault.index.acquire_index_lock(index_path)
     let lock_opt = match lock_res {
         .Ok(opt) => opt
-        .Err(_) => { return false }
+        .Err(e) => {
+            warnings.push("failed locking index '$index_path' for refresh: ${e.message()}")
+            return false
+        }
     }
     defer modelvault.index.release_index_lock(move lock_opt)
 
     let idx_res = try modelvault.index.try_load_index(index_path)
     let idx_opt = match idx_res {
         .Ok(opt) => opt
-        .Err(_) => { return false }
+        .Err(e) => {
+            warnings.push("failed loading index '$index_path' for refresh: ${e.message()}")
+            return false
+        }
     }
     let .Some(idx) = idx_opt else { return false }
+
+    let old_norms: Vec<str> = []
+    let old_canons: Vec<str> = []
+    for i in 0..old_paths.len() {
+        let on = std.path.normalize(old_paths[i])
+        old_canons.push(resolve_parent_plus_leaf(on))
+        old_norms.push(on)
+    }
 
     let changed = false
     let updated_entries: Vec<modelvault.model.ModelEntry> = []
     for e in move idx.entries {
         let matched: Option<u64> = .None
-        for i in 0..old_paths.len() {
-            if e.path == old_paths[i] {
+        let e_norm = std.path.normalize(e.path)
+        let e_canon = resolve_parent_plus_leaf(e_norm)
+        for i in 0..old_norms.len() {
+            if e_norm == old_norms[i] || e_canon == old_canons[i] {
                 matched = .Some(i)
                 break
             }
@@ -508,7 +616,13 @@ priv fn refresh_index_paths(
         entries: updated_entries,
         diagnostics: idx.diagnostics,
     }
-    (try modelvault.index.save_index(index_path, next_idx, false)).is_ok()
+    match try modelvault.index.save_index(index_path, next_idx, false) {
+        .Ok(()) => true
+        .Err(se) => {
+            warnings.push("failed saving refreshed index '$index_path': ${se.message()}")
+            false
+        }
+    }
 }
 
 priv fn find_entry_by_path(
@@ -1369,7 +1483,7 @@ pub fn run_share(
     }
 
     if !is_dry_run && options.paths.is_empty() && !options.live && !updated_paths.is_empty() {
-        let _ = refresh_index_paths(index_path, updated_paths.view_of(), updated_paths.view_of())
+        let _ = refresh_index_paths(index_path, updated_paths.view_of(), updated_paths.view_of(), mut warnings)
     }
 
     modelvault.model.ShareResult {
@@ -1453,8 +1567,14 @@ pub fn run_rollback(
             ..tx.clone()
         }
         save_rollback_tx(rollback_dir, rb_tx)?
+        let rb_warns: Vec<str> = []
         let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
-        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of(), mut rb_warns)
+        let detail = if rb_warns.is_empty() {
+            "restored original symbolic link target"
+        } else {
+            "restored original symbolic link target (warning: ${rb_warns[0]})"
+        }
         return modelvault.model.RollbackResult {
             schema_version: 1,
             tx_id: tx.tx_id,
@@ -1464,7 +1584,7 @@ pub fn run_rollback(
             canonical_path: tx.canonical_path,
             backup_removed: true,
             verified_blake3: tx.expected_blake3,
-            detail: "restored original symbolic link target",
+            detail,
         }
     }
 
@@ -1474,16 +1594,91 @@ pub fn run_rollback(
         && ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(tx.backup_path))).ok() ?? false)
 
     if backup_exists {
-        let bak_digest = modelvault.hash.compute_full_hashes_with_buf(tx.backup_path, false, mut hash_buf) catch {
-            e => fail modelvault.model.ModelVaultError.RollbackFailed {
+        // QA-041: Require backup_path to be a regular file via no-follow lstat + O_NOFOLLOW fd checks.
+        let bak_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(tx.backup_path)) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "failed lstat backup '${tx.backup_path}' ($ep: ${kind.message()})",
+            }
+        }
+        if !(bak_lstat.kind is .File) {
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' is not a regular file (refusing symlink or special file)",
+            }
+        }
+        let bak_fd = std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(tx.backup_path),
+            std.sys.OpenHow.ReadNonBlockNoFollow,
+            0,
+        ) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "failed opening backup '${tx.backup_path}' with O_NOFOLLOW ($ep: ${kind.message()})",
+            }
+        }
+        let bak_fd_res = try std.sys.Fs.stat_fd(bak_fd)
+        let bak_fd_st = match bak_fd_res {
+            .Ok(s) => s
+            .Err(e) => {
+                std.sys.Fs.close_quiet(move bak_fd)
+                fail modelvault.model.ModelVaultError.RollbackFailed {
+                    tx_id: tx.tx_id,
+                    reason: "failed fstat backup '${tx.backup_path}': ${e.kind.message()}",
+                }
+            }
+        }
+        let bak_fid = modelvault.model.FileIdKey.from_stat(bak_fd_st)
+        let bak_lstat_fid = modelvault.model.FileIdKey.from_stat(bak_lstat)
+        if !(bak_fd_st.kind is .File) || bak_fid != bak_lstat_fid {
+            std.sys.Fs.close_quiet(move bak_fd)
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' identity changed or is not a regular file",
+            }
+        }
+        if tx.duplicate_id is .Some(orig_dup_id) {
+            if bak_fid != .Some(orig_dup_id) {
+                std.sys.Fs.close_quiet(move bak_fd)
+                fail modelvault.model.ModelVaultError.RollbackFailed {
+                    tx_id: tx.tx_id,
+                    reason: "backup '${tx.backup_path}' inode does not match recorded original duplicate_id",
+                }
+            }
+        }
+        if bak_fd_st.len != tx.size_bytes {
+            std.sys.Fs.close_quiet(move bak_fd)
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' size mismatch (expected ${tx.size_bytes}, got ${bak_fd_st.len})",
+            }
+        }
+        let bak_hash_res = try hash_open_fd_blake3(bak_fd, tx.size_bytes, tx.backup_path, mut hash_buf)
+        std.sys.Fs.close_quiet(move bak_fd)
+        let (bak_b3, _bak_len) = match bak_hash_res {
+            .Ok(pair) => pair
+            .Err(e) => fail modelvault.model.ModelVaultError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "failed verifying backup '${tx.backup_path}': ${e.message()}",
             }
         }
-        if bak_digest.blake3 != tx.expected_blake3 || bak_digest.size_bytes != tx.size_bytes {
+        if bak_b3 != tx.expected_blake3 {
             fail modelvault.model.ModelVaultError.RollbackFailed {
                 tx_id: tx.tx_id,
-                reason: "backup '${tx.backup_path}' digest/size mismatch (expected ${tx.expected_blake3}, got ${bak_digest.blake3})",
+                reason: "backup '${tx.backup_path}' digest mismatch (expected ${tx.expected_blake3}, got $bak_b3)",
+            }
+        }
+        // Re-verify no-follow lstat immediately before hard-linking into tmp_rb.
+        let bak_post_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(tx.backup_path)) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' vanished before restore ($ep: ${kind.message()})",
+            }
+        }
+        if !(bak_post_lstat.kind is .File) || modelvault.model.FileIdKey.from_stat(bak_post_lstat) != bak_fid {
+            fail modelvault.model.ModelVaultError.RollbackFailed {
+                tx_id: tx.tx_id,
+                reason: "backup '${tx.backup_path}' changed before restore (refusing swap)",
             }
         }
         std.sys.Fs.link_os(
@@ -1520,8 +1715,14 @@ pub fn run_rollback(
             ..tx.clone()
         }
         save_rollback_tx(rollback_dir, rb_tx)?
+        let rb_warns: Vec<str> = []
         let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
-        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+        let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of(), mut rb_warns)
+        let detail = if rb_warns.is_empty() {
+            "restored original inode atomically from backup hard link"
+        } else {
+            "restored original inode atomically from backup hard link (warning: ${rb_warns[0]})"
+        }
         return modelvault.model.RollbackResult {
             schema_version: 1,
             tx_id: tx.tx_id,
@@ -1530,8 +1731,8 @@ pub fn run_rollback(
             restored_path: tx.duplicate_path,
             canonical_path: tx.canonical_path,
             backup_removed: bak_removed,
-            verified_blake3: bak_digest.blake3,
-            detail: "restored original inode atomically from backup hard link",
+            verified_blake3: bak_b3,
+            detail,
         }
     }
 
@@ -1619,8 +1820,14 @@ pub fn run_rollback(
         ..tx.clone()
     }
     save_rollback_tx(rollback_dir, rb_tx)?
+    let rb_warns: Vec<str> = []
     let two_paths: Vec<str> = [tx.canonical_path.clone(), tx.duplicate_path.clone()]
-    let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of())
+    let _ = refresh_index_paths(index_path, two_paths.view_of(), two_paths.view_of(), mut rb_warns)
+    let detail = if rb_warns.is_empty() {
+        "backup absent; restored independent copy verified from canonical source"
+    } else {
+        "backup absent; restored independent copy verified from canonical source (warning: ${rb_warns[0]})"
+    }
     modelvault.model.RollbackResult {
         schema_version: 1,
         tx_id: tx.tx_id,
@@ -1630,7 +1837,7 @@ pub fn run_rollback(
         canonical_path: tx.canonical_path,
         backup_removed: true,
         verified_blake3: copied_b3,
-        detail: "backup absent; restored independent copy verified from canonical source",
+        detail,
     }
 }
 
@@ -1638,12 +1845,178 @@ pub fn run_rollback(
 // modelvault move (same-FS non-clobbering & 2-phase EXDEV cross-FS protocol)
 // ============================================================================
 
-priv fn is_move_protected_engine_path(path: str) -> bool {
+priv fn is_move_protected_engine_path(path: str) -> bool needs { std.sys.Fs } {
     is_ollama_manifest_or_internal(path)
         || is_ollama_blob_path(path)
         || is_hf_lock_path(path)
         || is_hf_blob_path(path)
         || is_hf_snapshot_path(path)
+}
+
+/// Stage sibling backup hard links (or record symlink targets) for existing destinations
+/// before performing multi-shard `--force` renames, restoring every overwritten entry and
+/// any moved same-FS source on partial failure (`QA-037`).
+priv fn commit_multi_shard_force_with_backups(
+    rename_from: [str],
+    dests: [str],
+    restore_sources: bool,
+    src_parent: str,
+    dst_parent: str,
+    bak_nonce: str,
+) -> Result<(), modelvault.model.ModelVaultError> needs { std.sys.Fs } {
+    let n = rename_from.len()
+    let bak_paths: Vec<str> = []
+    let sym_targets: Vec<Option<str>> = []
+    let created_baks: Vec<str> = []
+
+    for i in 0..n {
+        let dp = dests[i].clone()
+        let lst_res = try std.sys.Fs.stat_os(std.path.OsPath.from_str(dp))
+        match lst_res {
+            .Err(e) => {
+                if e.kind is .NotFound {
+                    bak_paths.push("")
+                    sym_targets.push(.None)
+                } else {
+                    remove_quiet_list(created_baks.view_of())
+                    return .Err(modelvault.model.ModelVaultError.from_io(e, dp))
+                }
+            }
+            .Ok(dst_st) => {
+                if dst_st.kind is .Symlink {
+                    let tgt = std.sys.Fs.read_link(dp) catch {
+                        std.sys.IoError { kind, path: ep } => {
+                            remove_quiet_list(created_baks.view_of())
+                            return .Err(modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dp))
+                        }
+                    }
+                    bak_paths.push("")
+                    sym_targets.push(.Some(tgt))
+                } else if dst_st.kind is .File {
+                    let bp = "${dp}.mv-dstbak-${bak_nonce}-${i}"
+                    let lr = try std.sys.Fs.link_os(
+                        std.path.OsPath.from_str(dp),
+                        std.path.OsPath.from_str(bp),
+                    )
+                    if lr is .Err(le) {
+                        remove_quiet_list(created_baks.view_of())
+                        return .Err(modelvault.model.ModelVaultError.from_io(le, bp))
+                    }
+                    created_baks.push(bp.clone())
+                    bak_paths.push(bp)
+                    sym_targets.push(.None)
+                } else {
+                    remove_quiet_list(created_baks.view_of())
+                    return .Err(modelvault.model.ModelVaultError.SafetyRefused {
+                        path: dp,
+                        reason: "destination shard path exists and is not a regular file or symlink",
+                    })
+                }
+            }
+        }
+    }
+
+    if !created_baks.is_empty() {
+        if (try sync_dir_best_effort(dst_parent)) is .Err(se) {
+            remove_quiet_list(created_baks.view_of())
+            return .Err(se)
+        }
+    }
+
+    let renamed_count: u64 = 0
+    let fail_err: Option<modelvault.model.ModelVaultError> = .None
+    for i in 0..n {
+        let rr = try std.sys.Fs.rename_os(
+            std.path.OsPath.from_str(rename_from[i]),
+            std.path.OsPath.from_str(dests[i]),
+        )
+        match rr {
+            .Ok(()) => { renamed_count += 1 }
+            .Err(e) => {
+                if is_exdev(e) && renamed_count == 0 {
+                    fail_err = .Some(modelvault.model.ModelVaultError.CrossDevice {
+                        from: rename_from[i].clone(),
+                        to: dests[i].clone(),
+                    })
+                } else {
+                    fail_err = .Some(modelvault.model.ModelVaultError.from_io(e, dests[i]))
+                }
+                break
+            }
+        }
+    }
+
+    if fail_err is .Some(err) {
+        let j = renamed_count
+        while j > 0 {
+            j -= 1
+            if restore_sources {
+                let restore_src = try std.sys.Fs.link_os(
+                    std.path.OsPath.from_str(dests[j]),
+                    std.path.OsPath.from_str(rename_from[j]),
+                )
+                match restore_src {
+                    .Ok(()) => {}
+                    .Err(std.sys.IoError { .. }) => {}
+                }
+            }
+            if !bak_paths[j].is_empty() {
+                let restore_dst = try std.sys.Fs.rename_os(
+                    std.path.OsPath.from_str(bak_paths[j]),
+                    std.path.OsPath.from_str(dests[j]),
+                )
+                match restore_dst {
+                    .Ok(()) => {}
+                    .Err(std.sys.IoError { .. }) => {}
+                }
+            } else if sym_targets[j] is .Some(orig_tgt) {
+                let tmp_sym = "${dests[j]}.mv-symrb-${bak_nonce}-${j}"
+                if (try std.sys.Fs.symlink(orig_tgt, tmp_sym)).is_ok() {
+                    let sr = try std.sys.Fs.rename_os(
+                        std.path.OsPath.from_str(tmp_sym),
+                        std.path.OsPath.from_str(dests[j]),
+                    )
+                    if sr.is_err() {
+                        remove_quiet_one(tmp_sym)
+                    }
+                }
+            } else {
+                remove_quiet_one(dests[j])
+            }
+        }
+        for bi in renamed_count..n {
+            if !bak_paths[bi].is_empty() {
+                remove_quiet_one(bak_paths[bi])
+            }
+        }
+        match try sync_dir_best_effort(dst_parent) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        }
+        if restore_sources {
+            match try sync_dir_best_effort(src_parent) {
+                .Ok(()) => {}
+                .Err(_) => {}
+            }
+        }
+        return .Err(err)
+    }
+
+    if (try sync_dir_best_effort(dst_parent)) is .Err(se) {
+        return .Err(se)
+    }
+    if restore_sources {
+        if (try sync_dir_best_effort(src_parent)) is .Err(se) {
+            return .Err(se)
+        }
+    }
+    if !created_baks.is_empty() {
+        remove_quiet_list(created_baks.view_of())
+        if (try sync_dir_best_effort(dst_parent)) is .Err(se) {
+            return .Err(se)
+        }
+    }
+    .Ok(())
 }
 
 priv fn collect_move_sources(
@@ -1701,6 +2074,7 @@ priv fn attempt_same_fs_move(
     dst_parent: str,
     sizes: [u64],
     is_shard_group: bool,
+    bak_nonce: str,
 ) -> Option<Vec<modelvault.model.MoveFileOutcome>> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
     if force && sources.len() == 1 {
         let ren_res = try std.sys.Fs.rename_os(
@@ -1729,8 +2103,8 @@ priv fn attempt_same_fs_move(
     }
 
     if force && sources.len() > 1 {
-        // Multi-shard --force uses cross-FS 2-phase protocol when EXDEV is possible so
-        // partial shard renames never strand half a model; same-FS checks dev first.
+        // Multi-shard --force uses cross-FS 2-phase protocol when devices differ,
+        // and stages destination backups before renaming on the same device (QA-037).
         let s_st = std.sys.Fs.stat_os(std.path.OsPath.from_str(sources[0])) catch {
             std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[0])
         }
@@ -1740,35 +2114,35 @@ priv fn attempt_same_fs_move(
         if s_st.dev != d_st.dev {
             return .None
         }
-        let renamed_idx: u64 = 0
-        for i in 0..sources.len() {
-            let rr = try std.sys.Fs.rename_os(
-                std.path.OsPath.from_str(sources[i]),
-                std.path.OsPath.from_str(dests[i]),
-            )
-            match rr {
-                .Ok(()) => { renamed_idx += 1 }
-                .Err(e) => {
-                    if is_exdev(e) && renamed_idx == 0 {
-                        return .None
-                    }
-                    fail modelvault.model.ModelVaultError.from_io(e, dests[i])
+        let commit_res = commit_multi_shard_force_with_backups(
+            sources,
+            dests,
+            true,
+            src_parent,
+            dst_parent,
+            bak_nonce,
+        )
+        match commit_res {
+            .Ok(()) => {
+                let outs: Vec<modelvault.model.MoveFileOutcome> = []
+                for i in 0..sources.len() {
+                    outs.push(modelvault.model.MoveFileOutcome {
+                        source_path: sources[i].clone(),
+                        dest_path: dests[i].clone(),
+                        size_bytes: sizes[i],
+                        method: "same_fs_rename_force",
+                        shard_group: is_shard_group,
+                    })
                 }
+                return .Some(outs)
+            }
+            .Err(e) => {
+                if e is .CrossDevice { .. } {
+                    return .None
+                }
+                fail e
             }
         }
-        sync_dir_best_effort(dst_parent)?
-        sync_dir_best_effort(src_parent)?
-        let outs: Vec<modelvault.model.MoveFileOutcome> = []
-        for i in 0..sources.len() {
-            outs.push(modelvault.model.MoveFileOutcome {
-                source_path: sources[i].clone(),
-                dest_path: dests[i].clone(),
-                size_bytes: sizes[i],
-                method: "same_fs_rename_force",
-                shard_group: is_shard_group,
-            })
-        }
-        return .Some(outs)
     }
 
     // Default non-clobbering same-FS move: link_os (no exists->rename TOCTOU) + remove_os.
@@ -1830,6 +2204,8 @@ pub fn run_move(
             message: "source and destination paths must be non-empty",
         }
     }
+    // QA-040: Preserve trailing slash intent before normalization strips it.
+    let dst_has_trailing_slash = options.destination.trim().ends_with("/")
     let norm_src = std.path.normalize(options.source)
     let norm_dst = std.path.normalize(options.destination)
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
@@ -1838,6 +2214,13 @@ pub fn run_move(
         fail modelvault.model.ModelVaultError.SafetyRefused {
             path: norm_src,
             reason: "refusing to move individual Ollama/Hugging Face managed file; move the entire root/repo directory or update engine config",
+        }
+    }
+    // QA-035: Refuse destinations inside Ollama/Hugging Face managed stores even with --force.
+    if is_move_protected_engine_path(norm_dst) {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: norm_dst,
+            reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
         }
     }
 
@@ -1867,6 +2250,15 @@ pub fn run_move(
     let dst_is_dir = match dst_lstat_opt {
         .Some(ds) => ds.kind is .Dir
         .None => false
+    }
+    if dst_has_trailing_slash && !dst_is_dir {
+        if dst_lstat_opt.is_some() {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: norm_dst,
+                reason: "destination ends with '/' but exists as a non-directory",
+            }
+        }
+        dst_is_dir = true
     }
     if sources.len() > 1 && !dst_is_dir {
         if dst_lstat_opt.is_some() {
@@ -1917,10 +2309,30 @@ pub fn run_move(
         } else {
             norm_dst.clone()
         }
-        if dp == sp {
+        // QA-035: Validate every resolved destination path against engine guardrails.
+        if is_move_protected_engine_path(dp) {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: dp,
+                reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
+            }
+        }
+        let sp_canon = resolve_parent_plus_leaf(sp)
+        let dp_canon = resolve_parent_plus_leaf(dp)
+        if dp == sp || dp_canon == sp_canon {
             fail modelvault.model.ModelVaultError.SafetyRefused {
                 path: sp,
-                reason: "source and destination are identical",
+                reason: "source and destination refer to the same directory entry",
+            }
+        }
+        // QA-038: Refuse moving onto an existing hard link sharing the same inode (POSIX rename no-op).
+        if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(dp))).ok() is .Some(dp_st) {
+            let src_fid = modelvault.model.FileIdKey.from_stat(st)
+            let dst_fid = modelvault.model.FileIdKey.from_stat(dp_st)
+            if dp_st.kind is .File && src_fid.is_some() && src_fid == dst_fid {
+                fail modelvault.model.ModelVaultError.SafetyRefused {
+                    path: sp,
+                    reason: "source and destination refer to the same physical inode (rename would be a no-op)",
+                }
             }
         }
         dests.push(dp)
@@ -1990,6 +2402,7 @@ pub fn run_move(
     }
 
     let index_path = modelvault.index.resolve_index_path(global.index)
+    let move_bak_nonce = generate_nonce(9000)
     // Attempt same-FS move first (handles EXDEV even when dev matches on bind mounts/subvolumes).
     let same_res = attempt_same_fs_move(
         sources.view_of(),
@@ -1999,9 +2412,10 @@ pub fn run_move(
         dst_parent,
         sizes.view_of(),
         is_shard_group,
+        move_bak_nonce,
     )?
     if same_res is .Some(outs) {
-        let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of())
+        let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of(), mut warnings)
         return modelvault.model.MoveResult {
             schema_version: 1,
             dry_run: false,
@@ -2160,19 +2574,33 @@ pub fn run_move(
         fail se
     }
 
-    // Phase C: Commit all N staged temps -> final destinations (non-clobbering unless --force).
+    // Phase C: Commit all N staged temps -> final destinations (non-clobbering unless --force;
+    // multi-shard --force stages backups and restores on partial failure per QA-037).
     let committed_dsts: Vec<str> = []
     if options.force {
-        for i in 0..staged.len() {
+        if staged.len() > 1 {
+            let phase_c_res = commit_multi_shard_force_with_backups(
+                tmp_paths.view_of(),
+                dests.view_of(),
+                false,
+                src_parent,
+                dst_parent,
+                move_bak_nonce,
+            )
+            if phase_c_res is .Err(ce) {
+                remove_quiet_list(tmp_paths.view_of())
+                fail ce
+            }
+        } else {
             let rr = try std.sys.Fs.rename_os(
-                std.path.OsPath.from_str(staged[i].tmp_path),
-                std.path.OsPath.from_str(staged[i].dst_path),
+                std.path.OsPath.from_str(staged[0].tmp_path),
+                std.path.OsPath.from_str(staged[0].dst_path),
             )
             if rr is .Err(e) {
                 remove_quiet_list(tmp_paths.view_of())
-                fail modelvault.model.ModelVaultError.from_io(e, staged[i].dst_path)
+                fail modelvault.model.ModelVaultError.from_io(e, staged[0].dst_path)
             }
-            committed_dsts.push(staged[i].dst_path.clone())
+            sync_dir_best_effort(dst_parent)?
         }
     } else {
         for i in 0..staged.len() {
@@ -2194,8 +2622,8 @@ pub fn run_move(
             committed_dsts.push(staged[i].dst_path.clone())
         }
         remove_quiet_list(tmp_paths.view_of())
+        sync_dir_best_effort(dst_parent)?
     }
-    sync_dir_best_effort(dst_parent)?
 
     // Phase D: Remove sources, sync source parent dir, and update VaultIndex.
     for i in 0..staged.len() {
@@ -2222,7 +2650,7 @@ pub fn run_move(
             shard_group: item.shard_group,
         })
     }
-    let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of())
+    let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of(), mut warnings)
     modelvault.model.MoveResult {
         schema_version: 1,
         dry_run: false,

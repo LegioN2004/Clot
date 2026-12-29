@@ -966,3 +966,317 @@ test "v0.2.0 CLI E2E share, rollback, move JSON output and exit codes" {
     }
     }
 }
+
+test "v0.2.0 QA-035 and QA-036 move destination guardrails and relative engine paths" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_qa035_036_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let ollama_dir = std.path.join(root, "ollama")
+    let hf_dir = std.path.join(root, "hf")
+    let evil = std.path.join(root, "evil.gguf")
+    let idx_path = std.path.join(root, "state/index.json")
+    let payload_a = mig_valid_gguf(4096, 0x41)
+    let payload_b = mig_valid_gguf(4096, 0x42)
+    let ollama_blob = mig_build_ollama_blob_and_manifest(ollama_dir, "latest", payload_a)?
+    let ollama_manifest = std.path.join(ollama_dir, "manifests-v2/ollama.com/library/demo/latest")
+    let (hf_blob, hf_snap) = mig_build_hf_snapshot(hf_dir, "models--org--repo", "model.gguf", payload_a)?
+    let link_to_blob = std.path.join(root, "link_to_ollama_blob.gguf")
+    std.sys.Fs.symlink(ollama_blob, link_to_blob)?
+    mig_write_file(evil, payload_b)?
+    let g = mig_empty_global(idx_path)
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        // QA-035: refuse --apply --force overwrites targeting any Ollama/HF managed path or symlink to one.
+        let targets: Vec<str> = [ollama_blob.clone(), ollama_manifest.clone(), hf_blob.clone(), hf_snap.clone(), link_to_blob.clone()]
+        for tgt in targets {
+            let res = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: evil.clone(), destination: tgt.clone(), apply: true, force: true },
+                g,
+            )
+            assert res is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        }
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(evil))?
+        assert mig_bytes_eq(std.sys.Fs.read(ollama_blob)?.view_of(), payload_a.view_of())
+        assert mig_bytes_eq(std.sys.Fs.read(hf_blob)?.view_of(), payload_a.view_of())
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(hf_snap))?).kind is .Symlink
+    }
+    }
+
+    // QA-036: relative engine-managed paths must trigger guardrails in both move and share (MemFs, no CWD mutation).
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        std.sys.Random.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        let payload = mig_valid_gguf(4096, 0x43)
+        let sha_hex = mig_sha256_hex(payload.view_of())
+        let rel_ollama_blob = "blobs/sha256-$sha_hex"
+        let rel_hf_blob = "models--org--repo/blobs/$sha_hex"
+        let rel_hf_snap = "models--org--repo/snapshots/main/model.gguf"
+        let rel_dup = "cust/dup.gguf"
+        mig_write_file(rel_ollama_blob, payload)?
+        mig_write_file(rel_hf_blob, payload)?
+        std.sys.Fs.make_dir_all("models--org--repo/snapshots/main")?
+        std.sys.Fs.symlink("../../blobs/$sha_hex", rel_hf_snap)?
+        mig_write_file(rel_dup, payload)?
+
+        let g = mig_empty_global("state/index.json")
+        let r_ol = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: rel_ollama_blob.clone(), destination: "escaped_ol.gguf", apply: true },
+            g,
+        )
+        assert r_ol is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        let r_hf = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: rel_hf_blob.clone(), destination: "escaped_hf.gguf", apply: true },
+            g,
+        )
+        assert r_hf is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(rel_ollama_blob))?
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(rel_hf_blob))?
+
+        mig_scan_paths(["models--org--repo/snapshots/main", "cust"], "state/index.json")?
+        let sh = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, allow_symlink_replace: true },
+            g,
+        )?
+        assert sh.applied_count == 0
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(rel_hf_snap))?).kind is .Symlink
+    }
+}
+
+test "v0.2.0 QA-037 multi-shard --force backup rollback under FaultFs (same-FS and EXDEV Phase C)" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_qa037_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let src_dir = std.path.join(root, "src")
+    let dst_dir = std.path.join(root, "dst")
+    let idx_path = std.path.join(root, "state/index.json")
+    let s1 = std.path.join(src_dir, "sh-00001-of-00002.gguf")
+    let s2 = std.path.join(src_dir, "sh-00002-of-00002.gguf")
+    let d1 = std.path.join(dst_dir, "sh-00001-of-00002.gguf")
+    let d2 = std.path.join(dst_dir, "sh-00002-of-00002.gguf")
+    let p1 = mig_valid_gguf(2048, 0x11)
+    let p2 = mig_valid_gguf(2048, 0x22)
+    let old1 = mig_valid_gguf(2048, 0xA1)
+    let old2 = mig_valid_gguf(2048, 0xA2)
+    mig_write_file(s1, p1)?
+    mig_write_file(s2, p2)?
+    mig_write_file(d1, old1)?
+    mig_write_file(d2, old2)?
+    let g = mig_empty_global(idx_path)
+
+    // 1. Same-FS multi-shard --force: fail rename on shard 2 -> both sources & both old dests intact.
+    let same_fs_fault = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: d2.clone(),
+            op: modelvault.fs.FaultOp.Rename,
+            kind: modelvault.fs.FaultKind.Io,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let sf_err = provide {
+        modelvault.fs.FaultFs(same_fs_fault.share()),
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: s1.clone(), destination: dst_dir.clone(), apply: true, force: true },
+            g,
+        )
+    }
+    std.sync.Shared.release_mutex(move same_fs_fault)
+    assert sf_err is .Err(modelvault.model.ModelVaultError.Io { .. })
+    assert mig_bytes_eq(std.sys.Fs.read(s1)?.view_of(), p1.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(s2)?.view_of(), p2.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(d1)?.view_of(), old1.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(d2)?.view_of(), old2.view_of())
+    assert (std.sys.Fs.list(dst_dir)?).len() == 2
+
+    // 2. EXDEV Phase C multi-shard --force: fail rename on shard 2 -> both sources & both old dests intact.
+    let exdev_fault = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [
+            modelvault.fs.FaultRule {
+                match_prefix: d1.clone(),
+                op: modelvault.fs.FaultOp.Rename,
+                kind: modelvault.fs.FaultKind.Exdev,
+                after_calls: 0,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: d2.clone(),
+                op: modelvault.fs.FaultOp.Rename,
+                kind: modelvault.fs.FaultKind.Io,
+                after_calls: 0,
+                remaining: 1,
+            },
+        ],
+    })
+    let ef_err = provide {
+        modelvault.fs.FaultFs(exdev_fault.share()),
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: s1.clone(), destination: dst_dir.clone(), apply: true, force: true },
+            g,
+        )
+    }
+    std.sync.Shared.release_mutex(move exdev_fault)
+    assert ef_err is .Err(modelvault.model.ModelVaultError.Io { .. })
+    assert mig_bytes_eq(std.sys.Fs.read(s1)?.view_of(), p1.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(s2)?.view_of(), p2.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(d1)?.view_of(), old1.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(d2)?.view_of(), old2.view_of())
+    assert (std.sys.Fs.list(dst_dir)?).len() == 2
+    }
+}
+
+test "v0.2.0 QA-038 same-inode hardlink and symlinked-parent alias refused by move --force" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_qa038_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let real_dir = std.path.join(root, "real")
+    let sym_dir = std.path.join(root, "sym")
+    let ha = std.path.join(real_dir, "ha.gguf")
+    let hb = std.path.join(real_dir, "hb.gguf")
+    let idx_path = std.path.join(root, "state/index.json")
+    let payload = mig_valid_gguf(2048, 0x55)
+    mig_write_file(ha, payload)?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(ha), std.path.OsPath.from_str(hb))?
+    std.sys.Fs.symlink(real_dir, sym_dir)?
+    let g = mig_empty_global(idx_path)
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        let r_hl = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: ha.clone(), destination: hb.clone(), apply: true, force: true },
+            g,
+        )
+        assert r_hl is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(ha))?
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(hb))?
+
+        let sym_ha = std.path.join(sym_dir, "ha.gguf")
+        let r_alias = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: sym_ha, destination: ha.clone(), apply: true, force: true },
+            g,
+        )
+        assert r_alias is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(ha))?
+    }
+    }
+}
+
+test "v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash, and rollback symlink rejection" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_qa039_041_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let real_r = std.path.join(root, "real_r")
+    let sym_r = std.path.join(root, "sym_r")
+    let dst_r = std.path.join(root, "dst_r")
+    let idx_path = std.path.join(root, "state/index.json")
+    let m_real = std.path.join(real_r, "m.gguf")
+    let m_sym = std.path.join(sym_r, "m.gguf")
+    let m_dst = std.path.join(dst_r, "m.gguf")
+    let payload = mig_valid_gguf(4096, 0x66)
+    mig_write_file(m_real, payload)?
+    std.sys.Fs.symlink(real_r, sym_r)?
+    let g = mig_empty_global(idx_path)
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        // QA-039: moving via symlinked root refreshes indexed real_r path, and corrupt index emits warning.
+        mig_scan_paths([real_r], idx_path)?
+        let mv = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: m_sym, destination: m_dst.clone(), apply: true },
+            g,
+        )?
+        assert mv.index_updated
+        assert (modelvault.index.load_index(idx_path)?).entries[0].path == m_dst
+
+        // Corrupt index must surface warning instead of silently returning false.
+        mig_write_text(idx_path, "{not-valid-json")?
+        let mv_warn = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: m_dst, destination: m_real.clone(), apply: true },
+            g,
+        )?
+        assert !mv_warn.index_updated
+        assert !mv_warn.warnings.is_empty()
+
+        // QA-040: trailing slash creates a directory rather than a regular file.
+        let ts_dir = std.path.join(root, "new_dir_trailing")
+        let mv_ts = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: m_real, destination: "${ts_dir}/", apply: true },
+            g,
+        )?
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(ts_dir))?).kind is .Dir
+        let placed = std.path.join(ts_dir, "m.gguf")
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(placed))?).kind is .File
+        assert mv_ts.moved[0].dest_path == placed
+
+        // Existing regular file with trailing slash must be refused.
+        let bad_ts = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: placed, destination: "${placed}/", apply: true },
+            g,
+        )
+        assert bad_ts is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+
+        // QA-041: run_rollback refuses symlinked backup_path AND regular-file inode swap with identical bytes.
+        let r41 = std.path.join(root, "r41")
+        let a41 = std.path.join(r41, "a.gguf")
+        let b41 = std.path.join(r41, "b.gguf")
+        let ext41 = std.path.join(root, "ext_copy.gguf")
+        let idx41 = std.path.join(root, "state41/index.json")
+        mig_write_file(a41, payload)?
+        mig_write_file(b41, payload)?
+        mig_write_file(ext41, payload)?
+        let g41 = mig_empty_global(idx41)
+        mig_scan_paths([r41], idx41)?
+        let sh41 = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, keep_backup: true },
+            g41,
+        )?
+        assert sh41.applied_count == 1
+        let bak41 = sh41.actions[0].backup_path.clone()
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(bak41))?
+        std.sys.Fs.symlink(ext41, bak41)?
+
+        let rb_sym = try modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: sh41.tx_ids[0].clone() },
+            g41,
+        )
+        assert rb_sym is .Err(modelvault.model.ModelVaultError.RollbackFailed { .. })
+        assert !((std.sys.Fs.stat_os(std.path.OsPath.from_str(b41))?).kind is .Symlink)
+
+        // Regular-file swap with matching bytes but wrong inode must also be refused.
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(bak41))?
+        mig_write_file(bak41, payload)?
+        let rb_ino = try modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: sh41.tx_ids[0].clone() },
+            g41,
+        )
+        assert rb_ino is .Err(modelvault.model.ModelVaultError.RollbackFailed { .. })
+    }
+    }
+}

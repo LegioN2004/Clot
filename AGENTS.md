@@ -70,7 +70,7 @@ blood bench
 2. **Synthetic fixtures only:** Tests and benchmarks MUST operate exclusively on `std.r#test.TempDir`, `std.sys.MemFs`, `std.sys.SimFs`, `std.sys.Env.Test` / `std.sys.Env.Empty`, and `mktemp -d` temporary directories.
 3. **Never touch real host state in tests/benchmarks:** Never read or mutate `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, production credentials, Docker sockets, or unrelated repositories during automated tests or benchmarks. Always isolate `HOME`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` via `std.sys.Env.Test` or `--config`/`--index` flags.
 4. **Never download real/large AI models:** Generate minimal valid synthetic GGUF headers, sparse multi-GiB files (`write_at`), and synthetic payloads in memory or temp directories.
-5. **Read-only v0.1.0 boundary:** ModelVault v0.1.0 never modifies or deletes discovered model files. Mutating `share` and `move` commands remain deferred to post-QA v0.2.0 (`docs/ROADMAP.md`, `docs/ARCHITECTURE.md`).
+5. **Read-only v0.1.x boundary:** ModelVault v0.1.x never modifies or deletes discovered model files. Mutating `share` and `move` commands remain deferred to post-QA v0.2.0 (`docs/ROADMAP.md`, `docs/ARCHITECTURE.md`).
 
 ---
 
@@ -111,8 +111,8 @@ blood bench
 | `tests/gguf_tests.blood` | `modelvault.tests`: M2 GGUF v1/v2/v3, adversarial bounds, sparse 2 GiB, memory estimator, `Tape` tests | `8` tests (`M2 ...`, QA) |
 | `tests/discover_tests.blood` | `modelvault.tests`: M2 Ollama, LM Studio, HF cache, llama.cpp, custom, overlap consolidation tests | `14` tests (M2 + QA + `v0.1.x` `QA-031`/`QA-033`/`PERF-1` tests) |
 | `tests/index_crash_tests.blood` | `modelvault.tests`: M3 index paths, corruption, stale temps, `FaultFs`, `SimFsFaults`, `sim_fs_cut_sweep`, `Tape` tests | `8` tests (`M3 ...`, `VaultIndexCutTarget`, QA) |
-| `tests/cli_e2e_tests.blood` | `modelvault.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | `11` tests (M3 + QA + `v0.1.x` `QA-030`/`QA-032`/`OBS-1` tests) |
-| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`54` root tests total) |
+| `tests/cli_e2e_tests.blood` | `modelvault.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | `15` tests (M3 + QA + `v0.1.x` `QA-030`/`QA-032`/`OBS-1`/`QA-034` tests) |
+| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`58` root tests total) |
 | `scripts/bench.sh` | End-to-end I/O, RSS, large-file, concurrency, binary-size, and startup benchmarks | Release CLI harness |
 | `phase0/` | `phase0`: Self-contained 19-topic feasibility probe package | `phase0/src/{main,fs_ops,parse_hash,effects_faults}.blood`, `phase0/tests/phase0_tests.blood` |
 | `docs/BLOOD-RESEARCH.md` | Phase 0 empirical findings across all 19 topics + cross-arch targets | — |

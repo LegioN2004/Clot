@@ -2,7 +2,7 @@
 
 **Branch:** `agent/dev`  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) + `v0.1.x` QA Follow-Up Remediation (`e928b0d` -> `5115065`)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) + `v0.1.x` QA Follow-Up Remediation (`e928b0d` -> `b910a03`, `origin/agent/qa` @ `dcadb35` `QA-034` follow-up)
 
 ---
 
@@ -204,6 +204,24 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 #### Honest `PERF-1` Before (`5c3a6e5` / `63a14b2`) vs. After (`6e468d8`) Comparison
 - **Verified syscall reduction (`ResolveCountFs`):** Direct instrumentation in `tests/discover_tests.blood` confirms `Fs.resolve` calls on regular-file discovery dropped from `O(files)` to `O(dirs)` (`<= 4` calls across `40` files in `2` directories).
 - **Measured end-to-end `scripts/bench.sh` wall-clock comparison:** Compared with the earlier `v0.1.0` baseline (`2026-12-28T09:37:45Z`: 1,000-file cold `22.44 ms` / warm `16.39 ms`, 5,000-file cold `72.41 ms` / warm `77.99 ms`, RSS `13.66 MiB`), the `2026-12-29T07:10:37Z` run measured 1,000-file cold `25.06 ms` / warm `21.12 ms` and 5,000-file cold `87.88 ms` / warm `106.17 ms` (`14.79 MiB` RSS). On WSL2 `tmpfs` (where `realpath` is purely in-memory and cold vs. warm runs have no `drop_caches`), wall-clock time is dominated by `walk_tree`, `stat_follow_os`, JSON/string/SecureMap work added between `5c9976a`–`63a14b2`, and host scheduling variance — so `PERF-1` eliminates `O(files)` `realpath` syscalls without claiming a fixed wall-clock speedup factor on `tmpfs`.
+
+### `QA-034` Follow-Up Remediation (`origin/agent/qa` @ `dcadb35`, atop `b910a03`)
+
+**Reviewed QA Commit:** `origin/agent/qa` @ `dcadb35` (`dcadb35a05e4cb771fd59f6491046fb182fb9bab`, reviewing `agent/dev` at `b910a03`)
+
+1. **`QA-034` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Resolved symlink-aware incremental `scan --path` eviction and `VaultIndex.roots` deduplication. Added `RootMatchSet`, scan-local `dir_cache` (`O(dirs)` resolutions), `resolve_path_with_ancestor_fallback` (bounded 256-step `NotFound`/`NotDir` ancestor walk, explicit `Denied`/`Io`/`ENOSYS`/`ENOTSUP` lexical fallback), `resolve_parent_for_coverage`, `build_root_match_sets` (including 1-hop dangling symlink root targets), `path_matches_root_set`, and updated `entry_covered_by_roots`, `diag_covered_by_roots`, and `root_in_list` while keeping `RootRecord.path` lexically normalized. Added 4 regression tests in `tests/cli_e2e_tests.blood` (`54 -> 58` root tests total; `cli_e2e_tests.blood` `11 -> 15` tests) covering symlinked roots (`sym_dir -> real_dir`), `sym_parent/sub` vs `real_parent/sub`, retargeted and 1-hop dangling symlinks, prefix-collision safety (`/dir_a` vs `/dir_a_other`, `/sym_a` vs `/sym_a_other`), and `FaultFs`/`MemFs` lexical fallback.
+2. **Policy & Design Notes (`AGENTS.md`, `src/ops.blood`):** Updated `AGENTS.md` §3.5 wording (`"Read-only v0.1.x boundary"`) and §5 test map (`15` CLI E2E tests / `58` root tests total). Explicitly preserved `verify` per-entry counters (`missing`, `modified`, `hash_mismatch`, `gguf_invalid`) alongside per-check `VerifyResult.failures` records.
+
+#### `QA-034` Verification Gate Results (`Gate 1` + `Gate 2`)
+- `blood load .` -> PASS (`ok: load`, exit `0`)
+- `blood check` -> PASS (`ok: check`, exit `0`)
+- `blood lint` -> PASS (exit `0`; `0` errors, `0` warnings; `0` findings in `src/ops.blood` and `tests/cli_e2e_tests.blood`; `7` pre-existing non-blocking `advice` items in `src/dedup.blood`, `src/gguf.blood`, `src/hash.blood`, `src/model.blood`)
+- `blood test` -> PASS (`ok listed=0 picked=58 executed=50 passed=58 failed=0 skipped=0 refused=0 cached=8`; `54` `native` + `4` `vm`)
+- `blood test --engine vm -k "(VM)"` -> PASS (`ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`, `cases=8` each)
+- `blood bench` -> PASS (`6/6` benchmarks, `-O3`)
+- `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`ok: built modelvault.main.main -> target/modelvault`, `--version` -> `0.1.0`)
+- `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `19/19`: `picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3`)
+- **Gate 2 Independent Cross-Checks:** Isolated scratch `QA-v01x` suite (`7/7` pass) and live adversarial CLI probes (symlinked root, `sym_parent/sub` vs `real_parent/sub`, retargeted & dangling symlinks, prefix-collision isolation) passed against the updated `agent/dev` build.
 
 ### Known Limitations & Pending External Verification
 

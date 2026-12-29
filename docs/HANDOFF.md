@@ -11,15 +11,19 @@
 
 - **Repository:** `/workspace/modelvault`
 - **Active Branch:** `agent/dev` (never `main`)
-- **Reviewed QA Commit:** `origin/agent/qa` @ `e928b0d` (`e928b0d74528e236c73646aece8da5fec02677da`, reviewing `agent/dev` at `63a14b2`)
+- **Reviewed QA Commits:**
+  - `origin/agent/qa` @ `dcadb35` (`dcadb35a05e4cb771fd59f6491046fb182fb9bab`, reviewing `agent/dev` at `b910a03`)
+  - Prior review: `origin/agent/qa` @ `e928b0d` (`e928b0d74528e236c73646aece8da5fec02677da`, reviewing `agent/dev` at `63a14b2`)
 - **`v0.1.x` Code, Test & Documentation Commits on `agent/dev`:**
   - `6e468d8`: `fix(discover): preserve structured names, hardlink extra_engines, and cache parent dir resolve` (`src/discover.blood`, `tests/discover_tests.blood` — `QA-031`, `QA-033`, `PERF-1`)
   - `21927a8`: `fix(ops): unify scan --hash inode counts, preserve legacy diagnostics, and dedup doctor disk_space` (`src/ops.blood`, `tests/cli_e2e_tests.blood` — `QA-030`, `QA-032`, `OBS-1`)
   - `70761ec`: `docs(roadmap): audit full spec gaps and record v0.1.x through v0.3.0+ milestones` (`docs/ROADMAP.md`)
   - `5115065`: `docs(decisions,requirements,readme,agents): add ADR-007 and sync v0.1.x traceability and test map` (`docs/DECISIONS.md`, `docs/REQUIREMENTS.md`, `README.md`, `AGENTS.md`)
-- **Handoff Commit:** `docs/PROGRESS.md` and `docs/HANDOFF.md` follow directly atop `5115065` as `HEAD` on `agent/dev`. QA can verify via `git log -n 6 --oneline` and `git show HEAD --stat`.
+  - `a4803b3`: `docs(progress): record v0.1.x QA remediation, verification gates, and benchmarks` (`docs/PROGRESS.md`)
+  - `b910a03`: `docs(handoff): mark v0.1.x ready_for_QA and preserve pending macOS Ollama QA-023 check` (`docs/HANDOFF.md`)
+- **`QA-034` Follow-Up & Handoff Commit:** The `QA-034` fix (`src/ops.blood`, `AGENTS.md`), `4` new E2E regression tests (`tests/cli_e2e_tests.blood`), and post-verification doc/handoff sync (`docs/PROGRESS.md`, `docs/HANDOFF.md`) follow directly atop `b910a03` as `HEAD` on `agent/dev`. QA can verify via `git log -n 8 --oneline` and `git show HEAD --stat`.
 - **Prior Baselines:** `63a14b2` (symlinked-root parity & malformed GGUF regression tests), `c8d96c0` (`QA-029` + minor nits), `52566df` (`QA-001`–`QA-028` + `docs/ARCHITECTURE.md` §7), `bd89c66` (initial `v0.1.0`).
-- **Remote Push Status:** Pushed to `origin/agent/dev` (`https://github.com/legion2004/modelvault.git`).
+- **Remote Push Status:** `b910a03` and prior baselines are pushed to `origin/agent/dev` (`https://github.com/legion2004/modelvault.git`); `QA-034` remediation, tests, and doc sync follow atop `b910a03` on `agent/dev`.
 - **Scope Boundary:** Mutating `v0.2.0+` features (`modelvault share`, `modelvault rollback`, `modelvault move`, downloads, inference benchmarks) remain paused and strictly gated until `v0.1.x` QA re-verification and external `QA-023` sign-off.
 
 ---
@@ -37,7 +41,7 @@
 
 | Target Architecture / OS | Status | Notes |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` (`Linux 5.15.167.4-microsoft-standard-WSL2`) | **Built & Tested** | All `54` root workspace tests (`50` native + `4` vm), `19` Phase 0 tests (`18` native + `1` vm), `blood check`, `blood lint`, `blood bench`, `--release --opt 3`, and `./scripts/bench.sh` passed (`2026-12-29T07:11:45Z`). |
+| `x86_64-unknown-linux-gnu` (`Linux 5.15.167.4-microsoft-standard-WSL2`) | **Built & Tested** | All `58` root workspace tests (`54` native + `4` vm), `19` Phase 0 tests (`18` native + `1` vm), `blood check`, `blood lint`, `blood bench`, `--release --opt 3`, isolated `QA-v01x` (`7/7`), and live adversarial CLI probes passed for `QA-034` (plus `./scripts/bench.sh` baseline recorded `2026-12-29T07:10:37Z`). |
 | `aarch64-unknown-linux-gnu` | **Not Built / Not Tested in This Environment** | Cross-compilation requires target sysroot/`lld` not provisioned in this container (`docs/BLOOD-RESEARCH.md` Topic 19). |
 | `aarch64-apple-darwin` (macOS Sequoia) | **Not Built / Not Tested in This Environment** | Cross-linking requires Apple SDK (`ld64.lld` + SDK). **Required external `QA-023` smoke target** (also verify `BLOOD_CPU=generic` for Armv8.2 notes if applicable). |
 | `x86_64-apple-darwin` | **Not Built / Not Tested in This Environment** | Cross-linking requires Apple SDK. |
@@ -60,16 +64,16 @@
 - `src/gguf.blood` — Bounded `64 KiB` streaming GGUF v1/v2/v3 parser (`inspect_gguf_file`, `parse_gguf_bytes`) & explicit-assumption memory estimator (`estimate_memory`, `estimate_memory_with_file_size`)
 - `src/discover.blood` — Engine adapters (`Ollama`, `LmStudio`, `HuggingFace`, `LlamaCpp`, `Custom`), strict `(by_path, by_canon)` consolidation (`QA-033`), structured `model_name` preservation (`QA-031`), and scan-scoped `dir_resolve_cache` (`PERF-1`)
 - `src/index.blood` — XDG/env path resolution, config/index load (`IndexCorrupt` detection), advisory sibling lock (`Fs.with_lock`), `Fs.write_durable(..., SyncMode.Ordered)`, stale temp cleanup
-- `src/ops.blood` — Implementations, structured `--json` schemas (`schema_version: 1`), human formatters, and exit codes for `scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor` (including `QA-030` `record_hashed_entry`, `QA-032` incremental diagnostics merge + `run_duplicates` dead-loop removal, and `OBS-1` `st.dev` volume dedup)
+- `src/ops.blood` — Implementations, structured `--json` schemas (`schema_version: 1`), human formatters, and exit codes for `scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor` (including `QA-030` `record_hashed_entry`, `QA-032` incremental diagnostics merge + `run_duplicates` dead-loop removal, `OBS-1` `st.dev` volume dedup, and `QA-034` `RootMatchSet` / `resolve_path_with_ancestor_fallback` / `resolve_parent_for_coverage` symlink-safe incremental root & diagnostic eviction)
 - `src/cli.blood` — `@derive(cli.Command)` parser (`RootCli`, `SubCmd`, `run_args`)
 - `src/main.blood` — Native entrypoint providing `std.sys.Host`, `std.tasks.PoolTasks`, `modelvault.fs.StorageInfo.Host`
 
-### Automated Test & Benchmark Suites (`tests/*.blood`, `54` Root Tests + `6` `bench_*` Kernels)
+### Automated Test & Benchmark Suites (`tests/*.blood`, `58` Root Tests + `6` `bench_*` Kernels)
 - `tests/hash_dedup_tests.blood` — `12` tests (M1 traversal, `SystemFs`/`MemFs` parity, hard links, XXH64 negative control, broken symlinks, loops, DAG dedup, non-UTF-8, `FaultFs`, live rewrite, `PoolTasks`, `StorageInfo`, `logical_entry_indices`, `Tape` VM property test)
 - `tests/gguf_tests.blood` — `8` tests (M2 v1/v2/v3, iterative array skip, `FUGG`/version/truncation rejection, adversarial bounds, sparse 2 GiB header-only `FaultFs` check, memory estimator, QA bounds/Qwen3, `Tape` VM property test)
 - `tests/discover_tests.blood` — `14` tests (M2 adapters & consolidation, QA `manifests-v2`/overlap/hardlink+symlink/glob/HF confinement, `v0.1.x` `QA-031` structured name preservation [2 tests], `QA-033` double/chained symlink-to-hardlinks [2 tests], `PERF-1` `ResolveCountFs` & edge cases [2 tests])
 - `tests/index_crash_tests.blood` — `8` tests (M3 XDG/env precedence, atomic save/load parity, `IndexCorrupt` cases, stale temp cleanup, `FaultFs` `ENOSPC`/`EIO`, `SimFsFaults` + `sim_fs_cut_sweep`, QA config schema/locked cleanup, `Tape` VM property test)
-- `tests/cli_e2e_tests.blood` — `11` tests (M3 usage/exit-code `2`/help/version/before-after global flags (`vm`), full 7-command E2E, QA CLI/malformed/symlinked-root tests, `v0.1.x` `QA-030` warm/partial `scan --hash` [2 tests], `QA-032` raw-JSON v1 index & incremental merge [2 tests], `OBS-1` `doctor` `st.dev` dedup [2 tests])
+- `tests/cli_e2e_tests.blood` — `15` tests (M3 usage/exit-code `2`/help/version/before-after global flags (`vm`), full 7-command E2E, QA CLI/malformed/symlinked-root tests, `v0.1.x` `QA-030` warm/partial `scan --hash` [2 tests], `QA-032` raw-JSON v1 index & incremental merge [2 tests], `OBS-1` `doctor` `st.dev` dedup [2 tests], `QA-034` symlinked roots, `sym_parent/sub` vs `real_parent/sub`, retargeted & 1-hop dangling symlinks, prefix collision, and `FaultFs`/`MemFs` lexical fallback [4 tests])
 - `tests/bench_tests.blood` — `1` smoke test + `6` `needs`-free CPU/in-memory microbenchmark kernels (`blood bench`)
 - `scripts/bench.sh` — Isolated 8-metric end-to-end release CLI benchmark harness (`mktemp -d`, cleans up on exit)
 
@@ -88,7 +92,7 @@ Run all commands from `/workspace/modelvault` with `export PATH="$HOME/.blood/bi
 ```sh
 # 1. Phase 0 19-topic feasibility suite
 (cd phase0 && blood check && blood lint && blood test)
-# Verified (2026-12-29T07:11:45Z): ok: check | ok: 0 lint findings | picked=19 executed=16 passed=19 failed=0 cached=3
+# Verified: ok: check | ok: 0 lint findings | picked=19 executed=16 passed=19 failed=0 cached=3
 
 # 2. Root type & effect check
 blood check
@@ -96,12 +100,12 @@ blood check
 
 # 3. Root static & lexicon lint check
 blood lint
-# Verified: exit 0; 0 findings in tests/*.blood; 7 pre-existing non-blocking advice items in src/*.blood (0 errors/warnings)
+# Verified: exit 0; 0 findings in src/ops.blood and tests/*.blood; 7 pre-existing non-blocking advice items in src/*.blood (0 errors/warnings)
 
 # 4. Full test suite (auto-routes Tape property tests to VM and host/SimFs tests to native)
 blood test
-# Verified: ok picked=54 executed=46 passed=54 failed=0 skipped=0 refused=0 cached=8 (15s)
-# `blood test --list` -> 54 tests (50 native + 4 vm)
+# Verified: ok listed=0 picked=58 executed=50 passed=58 failed=0 skipped=0 refused=0 cached=8
+# `blood test --list` -> 58 tests (54 native + 4 vm)
 
 # 5. Explicit Blood VM property-test execution
 blood test --engine vm -k "(VM)"
@@ -109,12 +113,14 @@ blood test --engine vm -k "(VM)"
 
 # 6. Optimized release binary build
 blood build modelvault.main --release --opt 3 -o target/modelvault
-# Verified: ok: built modelvault.main.main -> target/modelvault (2,115,976 bytes / 2.02 MiB, --version -> 0.1.0)
+# Verified: ok: built modelvault.main.main -> target/modelvault (--version -> 0.1.0)
 
 # 7. Microbenchmarks (needs-free CPU/in-memory) and 8-metric isolated E2E benchmarks
 blood bench
+# Verified: 6/6 benchmarks (-O3) pass
 ./scripts/bench.sh
 ```
+*(Also verified in Gate 2: isolated scratch `QA-v01x` suite `7/7` pass and live adversarial CLI symlink probes pass.)*
 
 **`v0.1.x` Benchmark Highlights (`2026-12-29T07:10:37Z`, `tmpfs` `/tmp/modelvault-bench.oz8ORA`):**
 - `blood bench` (`-O3`): `bench_blake3_1mb` `1882.7 MB/s` (`556,948 ns`), `bench_sha256_1mb` `1706.7 MB/s` (`614,405 ns`), `bench_xxh64_1mb` `12414.8 MB/s` (`84,462 ns`), `bench_gguf_parse_header` `546.8 MB/s` (`18,026 ns`), `bench_index_json_100` `210.3 MB/s`, `bench_index_json_1000` `202.2 MB/s`.
@@ -122,7 +128,7 @@ blood bench
 
 ---
 
-## 6. QA Follow-Up Closure Checklist (`origin/agent/qa` @ `e928b0d`)
+## 6. QA Follow-Up Closure Checklist (`origin/agent/qa` @ `e928b0d` & `dcadb35`)
 
 - [ ] **`QA-030` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Verify `scan --hash` reports consistent `hashed_count` and `unique_inodes_hashed` across cold, warm/cached, and both partial-hit scenarios (`record_hashed_entry` + `counted_inodes`), plus `--hash` reset and `FaultFs MutateOnRead` exclusion.
 - [ ] **`QA-031` (`src/discover.blood`, `tests/discover_tests.blood`):** Verify `promote_regular_over_symlink` (`has_structured_model_name`) preserves structured `HuggingFace` (`org/repo`), `LmStudio` (`publisher/repo`), and `Ollama` (`ns/model`) `model_name` when promoted over by `Custom` or `LlamaCpp`, while preserving `LlamaCpp` -> `Custom` filename-stem promotion.
@@ -130,6 +136,7 @@ blood bench
 - [ ] **`QA-033` (`src/discover.blood`, `tests/discover_tests.blood`):** Verify removal of `by_symlink_inode` preserves `extra_engines` on both `hl1` and `hl2` for double-symlink-to-hardlinks (`s1 -> hl1`, `s2 -> hl2`) and chained symlinks while `dedup.find_duplicates` collapses shared inodes into 1 `HardLinkedGroup` with `0` recoverable bytes.
 - [ ] **`PERF-1` (`src/discover.blood`, `tests/discover_tests.blood`, `docs/PROGRESS.md`):** Verify scan-scoped `EntryRegistry.dir_resolve_cache` (`resolve_dir_cached`, `resolve_regular_path_cached`, HF `blobs` reuse) passes `ResolveCountFs` (`<= 4` `Fs.resolve` calls across `40` regular files in `2` dirs), preserves symlinked parent and `".."` semantics, avoids double `Fs.resolve` on `ENOTSUP`/`ENOSYS`, and honestly documents `scripts/bench.sh` numbers in `docs/PROGRESS.md`.
 - [ ] **`OBS-1` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Verify `doctor` `disk_space` deduplicates volumes by `st.dev` (`push_unique_disk_target` + `stat_dev_with_notfound_fallback`, bounded 256-step ancestor walk on `NotFound` only, `MemFs` `st.dev == 0` fallback) and produces exactly `1` `"disk_space"` check for multiple roots on the same `TempDir` filesystem.
+- [ ] **`QA-034` (`origin/agent/qa` @ `dcadb35`; `src/ops.blood`, `tests/cli_e2e_tests.blood`, `AGENTS.md`):** Verify symlink-aware incremental `scan --path` eviction (`RootMatchSet`, `resolve_path_with_ancestor_fallback`, `resolve_parent_for_coverage`, `build_root_match_sets`, `root_in_list`) evicts deleted entries and stale diagnostics for symlinked roots (`sym_dir -> real_dir`), `sym_parent/sub` vs `real_parent/sub`, retargeted & 1-hop dangling symlinks, deduplicates `VaultIndex.roots` without accumulating `(sym, real)` aliases, preserves prefix-collision safety and `FaultFs`/`MemFs` lexical fallback, aligns `AGENTS.md` §3.5 `"Read-only v0.1.x boundary"` wording, and retains `verify` per-entry counters vs per-check `VerifyResult.failures` records.
 
 ---
 

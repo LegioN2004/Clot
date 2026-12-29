@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`, `c37ce81..563efee`; prior `c37ce81`, `116079e`, `b3584d6`, `3951b94`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§18)  
+**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`; docs-only sync @ `da3b399`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§19)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Latest Verdict: `v0.3.0` (`agent/dev` @ `563efee`) — **`PASS` on Linux `x86_64`** *(macOS APFS Re-Run Pending)*
+## 0. Final `v0.2.0` + `v0.3.0` Release Sign-Off (`agent/dev` @ `563efee` / `da3b399`) — **`PASS`**
+
+- **Milestone Decision:** **`PASS` — Approved to Tag/Finalize `v0.3.0`** on **`x86_64-unknown-linux-gnu`** (independently verified in §18) and **`aarch64-apple-darwin` (macOS Sequoia `15.8.3`, case-insensitive APFS)** (user-supplied gate results in §19; not independently run on macOS hardware by this Linux WSL2 container).
+- **All Blocking Findings Closed (`QA-001`–`QA-047`):**
+  - **`QA-042` (High):** **Closed on real case-insensitive APFS** (`9/9` uppercase/mixed-case `move` targets refused; uppercase `Blobs/` `share` skipped).
+  - **`QA-043` (Medium):** **Closed on Linux & macOS** (`8/8` Ollama `/blobs/` & configured/env root probes refused).
+  - **`QA-044` (Low), `QA-046` (Low), `QA-047` (Info/Low), APFS clone `saved_bytes_mode`:** **Closed on Linux & macOS**.
+  - **`QA-045` (Low):** **Closed on APFS** (`cd phase0 && blood test` passed **`19/19`** on APFS).
+  - **macOS `563efee` Gates:** `blood load`/`check`/`lint` (`0` err/warn, `7` advice), `blood test` **`75/75`**, VM **`3/3`**, `phase0` **`19/19`**, `blood bench` **`6/6`**, release Mach-O `arm64` `2,343,495` B (`0.3.0`), `v0.2.0` + `v0.3.0` smoke batteries passed, real user dirs untouched (`diff -u` exit `0`).
+- **Non-Blocking Follow-Ups (`docs/QA-REPORT.md` §19.3):**
+  - **`QA-048` (Low/Info — `src/formats.blood:707, 785-792`):** Binary-payload trailing bytes past tensor `data_offsets` end are accepted (`trailing.safetensors`: `rc=0`; JSON header trailing garbage is already rejected). Optional strictness check (`buffer_end == payload_len`).
+  - **§18.4 Info (`src/migrate.blood:142-170`):** Optionally push `Fs.resolve(od)` in `collect_ollama_root_prefixes` for symlinked non-`ollama`-named `OLLAMA_MODELS` / `cfg.ollama_dir` roots.
+- **Untested Scope (`NOT TESTED`):** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and real cross-volume macOS `EXDEV` `move`.
+- **Builder Next Action:** Safe to tag/finalize `v0.3.0` (`563efee` / `da3b399`) and begin the next milestone whenever ready.
+
+---
+
+### 0.0 Prior Verdict: `v0.3.0` (`agent/dev` @ `563efee`) — **`PASS` on Linux `x86_64`** *(macOS APFS Re-Run Pending)*
 
 - **Milestone Decision:** **`PASS` on `x86_64-unknown-linux-gnu`** for **`v0.2.0` + `v0.3.0`** at `563efee68a77c07aad2d5281b79ca07849a47ed5` (`75c331d` + `563efee`). **Final cross-platform release sign-off remains pending macOS Sequoia APFS re-verification** of `563efee` (`QA-042`, `QA-043`, `QA-045`, `v0.2.0` mutating commands, `v0.3.0` inspectors/`config`/`--watch`).
 - **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-563efee`).

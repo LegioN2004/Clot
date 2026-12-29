@@ -2580,7 +2580,7 @@ pub fn run_doctor(
         mut checks,
         "runtime_capabilities",
         "ok",
-        "experimental pre-alpha modelvault 0.3.0 (Blood 0.0.25), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
+        "experimental pre-alpha modelvault ${modelvault.model.MODELVAULT_VERSION} (Blood 0.0.25), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
         .None,
     )
 
@@ -2684,6 +2684,8 @@ pub fn run_config_init(
 ) -> ConfigInitResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
     validate_non_empty_global(global)?
     let config_path = modelvault.index.resolve_config_path(global.config)
+    let lock_opt = modelvault.index.acquire_index_lock(config_path)?
+    defer modelvault.index.release_index_lock(move lock_opt)
     let existed = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(config_path))).ok() ?? false
     if existed && !options.force {
         fail modelvault.model.ModelVaultError.SafetyRefused {
@@ -2692,7 +2694,7 @@ pub fn run_config_init(
         }
     }
     let cfg = modelvault.model.VaultConfig { schema_version: modelvault.index.SCHEMA_VERSION }
-    modelvault.index.save_config(config_path, cfg, true)?
+    modelvault.index.save_config(config_path, cfg, false)?
     ConfigInitResult {
         schema_version: modelvault.index.SCHEMA_VERSION,
         path: config_path,
@@ -2857,17 +2859,29 @@ priv fn wait_watch_interval(
     false
 }
 
+pub const MAX_WATCH_INTERVAL_MS: u64 = 86_400_000
+
+priv fn validate_watch_interval_ms(interval_ms: u64) -> u64 fails { modelvault.model.ModelVaultError } {
+    if interval_ms == 0 {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--interval-ms must be > 0",
+        }
+    }
+    if interval_ms > MAX_WATCH_INTERVAL_MS {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--interval-ms must be <= $MAX_WATCH_INTERVAL_MS (24 hours)",
+        }
+    }
+    interval_ms * 1_000_000
+}
+
 /// Run `scan` in bounded polling watch mode using `std.sys.Signals` (`SIGINT`/`SIGTERM`).
 /// Skips re-scanning/rewriting the index when the lightweight metadata snapshot is unchanged.
 pub fn run_scan_watch(
     options: ScanOptions,
     global: GlobalOptions,
 ) -> ScanResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Random, std.sys.Signals } fails { modelvault.model.ModelVaultError } {
-    if options.interval_ms == 0 {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
-            message: "--interval-ms must be > 0",
-        }
-    }
+    let timeout_ns = validate_watch_interval_ms(options.interval_ms)?
     let config_path = modelvault.index.resolve_config_path(global.config)
     let cfg = modelvault.index.load_config_or_default(config_path)?
     let last_res = run_scan(options, global)?
@@ -2881,7 +2895,6 @@ pub fn run_scan_watch(
         false,
     )
     let prev_fp = snapshot_entries_fingerprint(modelvault.discover.discover_models(disc_opts).entries.view_of())
-    let timeout_ns = options.interval_ms.saturating_mul(1_000_000)
     let watcher_res = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])
 
     match watcher_res {
@@ -2936,14 +2949,9 @@ pub fn run_verify_watch(
     options: VerifyOptions,
     global: GlobalOptions,
 ) -> VerifyResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { modelvault.model.ModelVaultError } {
-    if options.interval_ms == 0 {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
-            message: "--interval-ms must be > 0",
-        }
-    }
+    let timeout_ns = validate_watch_interval_ms(options.interval_ms)?
     let last_res = run_verify(options, global)?
     emit_stderr(global, "modelvault: verify watch cycle 1: checked=${last_res.checked}, ok=${last_res.ok}, failures=${last_res.failures.len()}")
-    let timeout_ns = options.interval_ms.saturating_mul(1_000_000)
     let watcher_res = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])
 
     match watcher_res {

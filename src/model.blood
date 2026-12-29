@@ -1,5 +1,8 @@
 namespace modelvault.model
 
+/// Single source of truth for the ModelVault CLI and diagnostics version string.
+pub const MODELVAULT_VERSION: str = "0.3.0"
+
 /// Supported local AI model runtime / cache ecosystems.
 @derive(Copy, Eq, Ord, Hash, Show, std.Json)
 pub enum EngineKind {
@@ -519,6 +522,7 @@ pub struct ShareResult {
     pub skipped_count: u64
     pub failed_count: u64
     pub total_saved_bytes: u64
+    pub saved_bytes_mode: str = "logical_upper_bound"
     pub actions: Vec<ShareAction>
     pub tx_ids: Vec<str>
     pub warnings: Vec<str>

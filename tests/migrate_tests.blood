@@ -1337,3 +1337,80 @@ test "v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash,
     }
     }
 }
+
+test "v0.3.0 QA-042 and QA-043 case-insensitive engine guardrails, full blobs subtree, and configured ollama_dir" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        std.sys.Random.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        let payload = mig_valid_gguf(4096, 0x52)
+        let sha_hex = mig_sha256_hex(payload.view_of())
+        let src = "/cust/src.gguf"
+        let dup = "/cust/dup.gguf"
+        let cfg_p = "/cfg/modelvault.json"
+        let idx_p = "/state/index.json"
+        mig_write_file(src, payload)?
+        mig_write_file(dup, payload)?
+
+        // Configure a custom-named Ollama root so non-"ollama" directory names are also protected.
+        let cfg_json = "{\"schema_version\":1,\"ollama_dir\":\"/custom_store\"}\n"
+        mig_write_text(cfg_p, cfg_json)?
+        let g = modelvault.ops.GlobalOptions {
+            config: .Some(cfg_p),
+            index: .Some(idx_p.clone()),
+        }
+
+        // QA-042: Mixed/uppercase APFS variants must all be refused by move --apply --force.
+        let refused_targets: Vec<str> = [
+            "/ollama/Blobs/case_x.gguf",
+            "/ollama/Blobs/sha256-$sha_hex",
+            "/ollama/Manifests-v2/ollama.com/library/demo/latest",
+            "/ollama/Manifests/library/demo/latest",
+            "/ollama/Metadata/meta.gguf",
+            "/home/u/.ollama/models/Blobs/case_y.gguf",
+            "/hf/Models--org--repo/Blobs/case_x.gguf",
+            "/hf/Models--org--repo/Snapshots/abc/case_x.gguf",
+            // QA-043: Arbitrary non-sha256 filenames inside any blobs/ subtree and configured ollama_dir.
+            "/ollama/blobs/x.gguf",
+            "/ollama/blobs/sub/nested.gguf",
+            "blobs/rel_into_ollama.gguf",
+            "/custom_store/blobs/x.gguf",
+            "/custom_store/Blobs/X.gguf",
+            "/custom_store/manifests-v3/library/m/latest",
+            "/custom_store/metadata/state.gguf",
+        ]
+        for tgt in refused_targets {
+            let res = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: src.clone(), destination: tgt.clone(), apply: true, force: true },
+                g,
+            )
+            assert res is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        }
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+
+        // QA-042/QA-043 in run_share: uppercase Blobs/ and arbitrary blobs/x.gguf must be skipped,
+        // and ShareResult must explicitly report saved_bytes_mode = "logical_upper_bound".
+        let upper_blob = "/ollama/Blobs/arbitrary.gguf"
+        mig_write_file(upper_blob, payload)?
+        mig_scan_paths(["/cust", "/ollama/Blobs"], idx_p)?
+        let sh = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, allow_mutable_alias: true },
+            g,
+        )?
+        assert sh.saved_bytes_mode == "logical_upper_bound"
+        assert modelvault.migrate.format_share_human(sh).contains("logical upper bound")
+        let upper_skipped = for a in sh.actions {
+            if a.duplicate_path == upper_blob {
+                break a.status == "skipped"
+            }
+        } else {
+            false
+        }
+        assert upper_skipped
+        assert sh.applied_count == 1
+    }
+}

@@ -147,20 +147,19 @@ priv fn resolve_parent_plus_leaf(path: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// Return both lexical-parent-resolved and fully symlink-resolved candidate paths
-/// so guardrail predicates catch relative paths, symlinked parents, snapshot symlinks,
-/// and symlinks targeting engine-managed blobs.
+/// Return lexical, parent-resolved+leaf, and fully symlink-resolved candidate paths,
+/// ASCII-lowercased so case-insensitive filesystems (APFS, NTFS) cannot bypass guardrails (`QA-042`).
 priv fn guardrail_candidates(path: str) -> Vec<str> needs { std.sys.Fs } {
     let cands: Vec<str> = []
     let norm = std.path.normalize(path)
     let p_leaf = resolve_parent_plus_leaf(norm)
-    cands.push(with_leading_slash(norm))
-    let pl_s = with_leading_slash(p_leaf)
+    cands.push(modelvault.model.to_lower_ascii(with_leading_slash(norm)))
+    let pl_s = modelvault.model.to_lower_ascii(with_leading_slash(p_leaf))
     if !cands.contains(pl_s) {
         cands.push(pl_s)
     }
     if (try std.sys.Fs.resolve(norm)).ok() is .Some(full_res) {
-        let fr_s = with_leading_slash(full_res)
+        let fr_s = modelvault.model.to_lower_ascii(with_leading_slash(full_res))
         if !cands.contains(fr_s) {
             cands.push(fr_s)
         }
@@ -168,9 +167,75 @@ priv fn guardrail_candidates(path: str) -> Vec<str> needs { std.sys.Fs } {
     cands
 }
 
+priv fn ensure_trailing_slash(s: str) -> str {
+    if s.ends_with("/") { s.clone() } else { "$s/" }
+}
+
+/// Collect normalized, lowercase Ollama root prefixes from config, `$OLLAMA_MODELS`,
+/// and `$HOME/.ollama/models` without touching those directories on disk (`QA-043`).
+priv fn collect_ollama_root_prefixes(
+    global_config: Option<str>,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let roots: Vec<str> = []
+    let cfg_path = modelvault.index.resolve_config_path(global_config)
+    if (try modelvault.index.load_config_or_default(cfg_path)).ok() is .Some(cfg) {
+        if cfg.ollama_dir is .Some(od) {
+            if !od.trim().is_empty() {
+                let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(od)))
+                if !roots.contains(p) {
+                    roots.push(p)
+                }
+            }
+        }
+    }
+    if std.sys.Env.var_non_empty("OLLAMA_MODELS") is .Some(om) {
+        let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(om)))
+        if !roots.contains(p) {
+            roots.push(p)
+        }
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(std.path.join(home, ".ollama/models"))))
+        if !roots.contains(p) {
+            roots.push(p)
+        }
+    }
+    roots
+}
+
+priv fn is_ollama_root_internal_str(p: str, ollama_roots: [str]) -> bool {
+    for i in 0..ollama_roots.len() {
+        let root = ollama_roots[i]
+        if p.starts_with(root) && p.len() > root.len() {
+            let tail: view str = p[root.len()..p.len()]
+            if tail.starts_with("blobs/")
+                || tail.starts_with("manifests/")
+                || tail.starts_with("manifests-")
+                || tail.starts_with("metadata/")
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn is_ollama_root_internal(path: str, ollama_roots: [str]) -> bool needs { std.sys.Fs } {
+    if ollama_roots.is_empty() {
+        return false
+    }
+    for p in guardrail_candidates(path) {
+        if is_ollama_root_internal_str(p, ollama_roots) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn is_ollama_manifest_or_internal_str(p: str) -> bool {
     p.contains("/manifests/")
         || p.contains("/manifests-v2/")
+        || ((p.contains("/.ollama/") || p.contains("/ollama/")) && p.contains("/metadata/"))
         || p.ends_with("/id_ed25519")
         || p.ends_with("/id_ed25519.pub")
         || p.ends_with(".db")
@@ -189,7 +254,7 @@ priv fn is_ollama_manifest_or_internal(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn is_ollama_blob_path(path: str) -> bool needs { std.sys.Fs } {
     for p in guardrail_candidates(path) {
-        if p.contains("/blobs/sha256-") {
+        if p.contains("/blobs/") {
             return true
         }
     }
@@ -669,6 +734,7 @@ pub fn run_share(
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
     let index_path = modelvault.index.resolve_index_path(global.index)
     let rollback_dir = resolve_rollback_dir(index_path)
+    let ollama_roots = collect_ollama_root_prefixes(global.config)
 
     let entries: Vec<modelvault.model.ModelEntry> = if !options.paths.is_empty() || options.live {
         let cfg_path = modelvault.index.resolve_config_path(global.config)
@@ -773,8 +839,11 @@ pub fn run_share(
                 continue
             }
 
-            // Engine safety guardrails (docs/ARCHITECTURE.md §7.1–§7.2)
-            if is_ollama_manifest_or_internal(dup.path) || is_hf_lock_path(dup.path) {
+            // Engine safety guardrails (docs/ARCHITECTURE.md §7.1–§7.2, QA-042, QA-043)
+            if is_ollama_manifest_or_internal(dup.path)
+                || is_ollama_root_internal(dup.path, ollama_roots.view_of())
+                || is_hf_lock_path(dup.path)
+            {
                 skipped_count += 1
                 actions.push(modelvault.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
@@ -1494,6 +1563,7 @@ pub fn run_share(
         skipped_count,
         failed_count,
         total_saved_bytes,
+        saved_bytes_mode: "logical_upper_bound",
         actions,
         tx_ids,
         warnings,
@@ -1845,8 +1915,9 @@ pub fn run_rollback(
 // modelvault move (same-FS non-clobbering & 2-phase EXDEV cross-FS protocol)
 // ============================================================================
 
-priv fn is_move_protected_engine_path(path: str) -> bool needs { std.sys.Fs } {
+priv fn is_move_protected_engine_path(path: str, ollama_roots: [str]) -> bool needs { std.sys.Fs } {
     is_ollama_manifest_or_internal(path)
+        || is_ollama_root_internal(path, ollama_roots)
         || is_ollama_blob_path(path)
         || is_hf_lock_path(path)
         || is_hf_blob_path(path)
@@ -2236,15 +2307,16 @@ pub fn run_move(
     let norm_src = std.path.normalize(options.source)
     let norm_dst = std.path.normalize(options.destination)
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
+    let ollama_roots = collect_ollama_root_prefixes(global.config)
 
-    if is_move_protected_engine_path(norm_src) {
+    if is_move_protected_engine_path(norm_src, ollama_roots.view_of()) {
         fail modelvault.model.ModelVaultError.SafetyRefused {
             path: norm_src,
             reason: "refusing to move individual Ollama/Hugging Face managed file; move the entire root/repo directory or update engine config",
         }
     }
     // QA-035: Refuse destinations inside Ollama/Hugging Face managed stores even with --force.
-    if is_move_protected_engine_path(norm_dst) {
+    if is_move_protected_engine_path(norm_dst, ollama_roots.view_of()) {
         fail modelvault.model.ModelVaultError.SafetyRefused {
             path: norm_dst,
             reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
@@ -2304,7 +2376,7 @@ pub fn run_move(
     let has_hardlink = false
     for i in 0..sources.len() {
         let sp = sources[i].clone()
-        if is_move_protected_engine_path(sp) {
+        if is_move_protected_engine_path(sp, ollama_roots.view_of()) {
             fail modelvault.model.ModelVaultError.SafetyRefused {
                 path: sp,
                 reason: "refusing to move engine-managed shard path",
@@ -2337,7 +2409,7 @@ pub fn run_move(
             norm_dst.clone()
         }
         // QA-035: Validate every resolved destination path against engine guardrails.
-        if is_move_protected_engine_path(dp) {
+        if is_move_protected_engine_path(dp, ollama_roots.view_of()) {
             fail modelvault.model.ModelVaultError.SafetyRefused {
                 path: dp,
                 reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
@@ -2699,7 +2771,7 @@ pub fn run_move(
 pub fn format_share_human(res: modelvault.model.ShareResult) -> str {
     let out = ""
     let hdr = if res.dry_run { "Share plan (dry-run)" } else { "Share results" }
-    out.push("$hdr: planned=${res.planned_count}, applied=${res.applied_count}, skipped=${res.skipped_count}, failed=${res.failed_count}, saved=${modelvault.model.format_bytes_human(res.total_saved_bytes)}\n")
+    out.push("$hdr: planned=${res.planned_count}, applied=${res.applied_count}, skipped=${res.skipped_count}, failed=${res.failed_count}, saved=${modelvault.model.format_bytes_human(res.total_saved_bytes)} (logical upper bound)\n")
     for w in res.warnings {
         out.push("  [warn] $w\n")
     }

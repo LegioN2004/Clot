@@ -420,6 +420,11 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         let idx_p = "/state/watch_idx.json"
         let (rc_bad_iv, _, _) = fmt_run_cli(["--index", idx_p.clone(), "scan", "--path", "/shards", "--watch", "--interval-ms", "0"])?
         assert rc_bad_iv == 1
+        // QA-046: Huge --interval-ms values exceeding MAX_WATCH_INTERVAL_MS must fail cleanly (no i64 wrap).
+        let (rc_huge_s, _, _) = fmt_run_cli(["--index", idx_p.clone(), "scan", "--path", "/shards", "--watch", "--interval-ms", "10000000000000"])?
+        assert rc_huge_s == 1
+        let (rc_huge_v, _, _) = fmt_run_cli(["--index", idx_p.clone(), "verify", "--all", "--watch", "--interval-ms", "86400001"])?
+        assert rc_huge_v == 1
 
         let (rc_sw, out_sw, _) = fmt_run_cli(["--index", idx_p.clone(), "--json", "scan", "--path", "/shards", "--watch", "--interval-ms", "10", "--max-cycles", "2"])?
         assert rc_sw == 0

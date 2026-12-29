@@ -247,7 +247,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     std.sys.Random,
     std.sys.Signals,
 } {
-    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.3.0", args)
+    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", modelvault.model.MODELVAULT_VERSION, args)
     let parsed = match parsed_res {
         .Ok(v) => v
         .Err(u) => return cli.report(move u)

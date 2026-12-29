@@ -1,65 +1,58 @@
 # ModelVault External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Release Scope:** ModelVault `v0.2.0` — Safe Interoperability & Migration (`share`, `rollback`, `move`)  
-**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` (NOT release-approved for `v0.2.0` until QA review & macOS/APFS testing complete)**  
+**Release Scope:** ModelVault `v0.2.0` — QA Remediation (`QA-035`–`QA-041`)  
+**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` (prior `v0.1.x` @ `3951b94` sign-off remains intact; `v0.2.0` awaits QA re-verification & macOS/APFS testing)**  
 **Date:** 2026-12-29
 
 ---
 
-## 1. Git Identity, Baseline & Scope
+## 1. Git Identity & Reviewed Baselines
 
-- **Repository:** `/workspace/modelvault`
-- **Active Branch:** `agent/dev` (never `main` or `agent/qa`)
-- **Approved `v0.1.x` Baseline:** `agent/dev` @ `3951b94` (`origin/agent/qa` @ `2f318e5` — final `PASS` sign-off including external macOS Sequoia `15.8.3` + real Ollama `0.40.17` `QA-023` check).
-- **`v0.2.0` Commits:** Follow directly atop `3951b94` on `agent/dev` (`git log --oneline 3951b94..HEAD`).
-- **Pre-alpha & Non-Cryptographic Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` and `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification (not production cryptographic security).
-
----
-
-## 2. Summary of `v0.2.0` Changes
-
-| File | Summary |
-|---|---|
-| `package.blood` | Bumped package version `0.1.0` -> `0.2.0` (`toolchain: "0.0.25"`, zero external `pkg/*`, zero FFI). |
-| `src/model.blood` | Added `ShareAction`, `ShareResult`, `RollbackTx`, `RollbackResult`, `MoveFileOutcome`, `MoveResult`, and `ModelVaultError.{CrossDevice, SafetyRefused, InsufficientSpace, HashMismatch, RollbackFailed}`. |
-| `src/fs.blood` | Added `EMLINK_ERRNO = 31`, `FaultKind.{Emlink, Exists}`, and `FaultOp.Link` (matched by `FaultOp.Write` for backward compatibility). |
-| `src/discover.blood` | Exported `ShardInfo` and `parse_shard_info`, reused by both `parse_llamacpp_name_tag` and `src/migrate.blood`. |
-| `src/index.blood` | Updated exhaustive `ModelVaultError` match in `cleanup_stale_temp_files`. |
-| `src/migrate.blood` | New pure-`std.sys.Fs` module implementing `run_share`, `run_rollback`, `run_move`, human formatters, rollback WAL persistence (`rollback/<tx_id>.json` adjacent to `--index`), engine guardrails, 2-phase cross-FS (`EXDEV`) copy+sync+re-read-BLAKE3+stability-gate+commit, split-shard atomicity, and `canon`/`dup` index refresh (`ADR-008`). |
-| `src/cli.blood` | Bumped CLI version to `0.2.0` and wired `share`, `rollback`, and `move` subcommands (`--json`, `--dry-run` default, `--apply`/`--yes`). |
-| `tests/migrate_tests.blood` | New `7`-test suite covering `share`/`rollback`/`move` semantics, engine guardrails, `FaultFs` (`EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`), `StorageInfo.Fixed`, split-shard atomicity, `SimFs` `sim_fs_cut_sweep` (`ShareCutTarget`, `MoveCutTarget`), and CLI E2E. |
-| `tests/cli_e2e_tests.blood` | Updated `--version` check (`0.2.0`) and asserted `share`/`rollback`/`move` in `--help`. |
-| `docs/{DECISIONS,ROADMAP,PROGRESS,HANDOFF}.md`, `AGENTS.md` | Added `ADR-008`, marked `v0.1.x` complete and `v0.2.0` `ready_for_QA`, recorded real test/bench outputs and platform coverage. |
+- **Repository:** `/workspace/modelvault` (`agent/dev`; `agent/qa` and `main` untouched)
+- **Reviewed QA Verdict:** `origin/agent/qa` @ `48ea80b` (`79a606e` + `48ea80b`, reviewing `b3584d6` — `FAIL`, Changes Requested)
+- **Intact `v0.1.x` Release Sign-Off:** `agent/dev` @ `3951b94` (`origin/agent/qa` @ `2f318e5`)
+- **Remediation Commits:** Follow directly atop `b3584d6` on `agent/dev` (`git log --oneline b3584d6..HEAD`)
+- **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees.
 
 ---
 
-## 3. Verification Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`)
+## 2. `QA-035`–`QA-041` Fix Summary (`src/migrate.blood`, `tests/migrate_tests.blood`)
+
+| ID | Severity | Fix | Regression Test |
+|---|---|---|---|
+| **`QA-035`** | High | `run_move` validates `is_move_protected_engine_path` on `norm_dst` and every `dests[i]` (including symlinks resolving into Ollama/HF stores), even with `--force`. | `v0.2.0 QA-035 and QA-036 ...` |
+| **`QA-036`** | High | Added `with_leading_slash`, `resolve_parent_plus_leaf`, and `guardrail_candidates` across all `is_ollama_*`/`is_hf_*` predicates in both `run_move` and `run_share` (relative paths, symlinked parents, snapshot symlinks, and symlinks into managed blobs). | `v0.2.0 QA-035 and QA-036 ...` (`MemFs` relative paths) |
+| **`QA-037`** | Medium | Added `commit_multi_shard_force_with_backups` staging `.mv-dstbak-*` hard links (and recording symlink targets) before multi-shard `--force` renames in both `attempt_same_fs_move` and cross-FS Phase C, restoring overwritten destinations (and same-FS sources) on partial failure; returns `CrossDevice` on index-0 `EXDEV`. | `v0.2.0 QA-037 multi-shard --force backup rollback under FaultFs (same-FS and EXDEV Phase C)` |
+| **`QA-038`** | Medium | `run_move` refuses canonical-path aliases (`resolve_parent_plus_leaf`) and same-inode hard links (`FileIdKey`) on `--force` rename instead of reporting false `same_fs_rename_force` success. | `v0.2.0 QA-038 same-inode hardlink and symlinked-parent alias refused by move --force` |
+| **`QA-039`** | Low | `refresh_index_paths` matches normalized and canonical `resolve_parent_plus_leaf` paths (handles symlinked roots even after unlink/move) and emits warnings on index lock/load/save errors. | `v0.2.0 QA-039, QA-040, and QA-041 ...` |
+| **`QA-040`** | Low | `run_move` captures `options.destination.trim().ends_with("/")` before `std.path.normalize`, creating directories for trailing slashes and refusing trailing slashes on existing non-directories. | `v0.2.0 QA-039, QA-040, and QA-041 ...` |
+| **`QA-041`** | Medium | `run_rollback` (`backup_inode_swap`) checks no-follow `Fs.stat_os`, opens via `OpenHow.ReadNonBlockNoFollow`, validates `stat_fd` kind + `FileIdKey` vs `bak_lstat` and `tx.duplicate_id`, stream-hashes the open `bak_fd` (`hash_open_fd_blake3`), and re-verifies no-follow `stat_os` before `link_os`. | `v0.2.0 QA-039, QA-040, and QA-041 ...` (symlink + wrong-inode regular swap) |
+
+---
+
+## 3. Verification Gates (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`)
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
 blood check          # PASS: ok: check
-blood lint           # PASS: exit 0 (0 errors, 0 warnings, 0 findings in new/modified files; 7 pre-existing advice items)
-blood test           # PASS: 65/65 (58 baseline + 7 new v0.2.0 tests; cached=8)
+blood lint           # PASS: exit 0 (0 errors, 0 warnings, 0 findings in src/migrate.blood & tests/migrate_tests.blood; 7 pre-existing advice)
+blood test           # PASS: 69/69 (65 prior + 4 new QA-035..QA-041 tests)
 blood test --engine vm -k "(VM)"   # PASS: 3/3 (cases=8 each)
 blood bench          # PASS: 6/6 kernels (-O3)
-blood build modelvault.main --release --opt 3 -o target/modelvault   # PASS: 2,361,736 B (2.25 MiB), --version -> 0.2.0
-(cd phase0 && blood check && blood lint && blood test)               # PASS: ok: check, 0 lint findings, 19/19
+blood build modelvault.main --release --opt 3 -o target/modelvault   # PASS (0.2.0)
+(cd phase0 && blood check && blood lint && blood test)               # PASS: 19/19, 0 lint findings
 ```
 
 **Platform Coverage:**
-- **`x86_64-unknown-linux-gnu` (WSL2):** Built & tested (`v0.2.0`).
-- **`aarch64-apple-darwin` (macOS Sequoia / APFS):** Approved for `v0.1.x` (`3951b94`); **NOT yet tested for `v0.2.0` mutating commands (`share`, `rollback`, `move`).**
-- **`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not built / not tested.**
+- **`x86_64-unknown-linux-gnu` (WSL2):** Built & tested.
+- **`aarch64-apple-darwin` (macOS Sequoia / APFS), `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not tested for `v0.2.0` mutating commands.**
 
 ---
 
-## 4. QA Review Checklist for `v0.2.0`
+## 4. Re-Verification Checklist (`agent/qa`)
 
-- [ ] **Dry-run safety default:** Confirm both `modelvault share` and `modelvault move` perform zero mutations without `--apply` or `--yes`.
-- [ ] **Engine guardrails (`share` & `move`):** Verify HF `snapshots/<rev>/*` symlinks are never replaced (even with `--allow-symlink-replace`), Ollama `manifests*`/`blobs/sha256-*` and HF `.locks/`/`blobs/*` are never overwritten or moved individually, LM Studio `.part`/`.tmp` targets are skipped, and immutable-to-writable aliasing requires `--allow-mutable-alias`.
-- [ ] **Pre-link / pre-commit verification:** Verify full BLAKE3 (+ expected SHA-256) re-check on `share`, on-disk re-read BLAKE3 check + `stat_fd`/`stat_follow_os` stability gate on cross-FS `move`, and zero partial-shard stranding across `*-NNNNN-of-MMMMM.gguf`.
-- [ ] **Rollback WAL isolation & recovery:** Confirm `rollback/<tx_id>.json` stays isolated beside `--index`, rejects path traversal (`../`), supports `backup_inode_swap` (`--keep-backup`), `canonical_copy` fallback (`backup_removed: true`), `symlink_restore`, and fails cleanly when backup is corrupt and canonical is unavailable.
-- [ ] **Fault injection & crash cuts:** Re-verify `EXDEV` (including same-`dev` bind-mount simulation), `EMLINK` (`31`), `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`, and `SimFs` `sim_fs_cut_sweep` (`ShareCutTarget`, `MoveCutTarget`), plus retry after transient `share` failure (`canon`/`dup` `ctime` index refresh).
-- [ ] **Known limitations disclosure (`ADR-008`):** Confirm `QA-024` remains honestly labeled `logical_upper_bound` and `std.sys.Fs` lack of `fchmod` (warning on writable mode bits) is documented accurately.
-- [ ] **Independent QA suite rebase:** Rebase `agent/qa`'s `tests/qa_*.blood` onto `agent/dev` (`std.sys.Random.Fixed`, APFS non-UTF-8 portability, `QA-v01x`, `QA-034`, plus independent `v0.2.0` adversarial tests).
+- [ ] Re-run live CLI repros for `QA-035` (all 4 `--apply --force` targets + symlink to Ollama blob -> `rc=1` `SafetyRefused`), `QA-036` (`cwd` relative Ollama/HF `move` and relative HF snapshot `share --allow-symlink-replace` -> refused / snapshot remains symlink), `QA-038` (same-inode hard-link and symlinked-parent alias `move --apply --force` -> `rc=1`), `QA-039` (move via symlinked root -> `index_updated: true`, corrupt index -> warning emitted), `QA-040` (`move src new_dir/` -> creates directory containing `src`, `move src file/` -> `rc=1`), and `QA-041` (symlinked backup and wrong-inode regular backup -> `rc=1` `RollbackFailed`, duplicate untouched).
+- [ ] Review `commit_multi_shard_force_with_backups` (`src/migrate.blood`) and `QA-037` `FaultFs` test (`tests/migrate_tests.blood`).
+- [ ] Confirm `QA-024` (`logical_upper_bound`) and `fchmod` disclosure (`ADR-008`) remain accurate and `v0.1.x` (`3951b94`) remains intact.
+- [ ] Subsequent gate: macOS Sequoia APFS `v0.2.0` smoke verification once Linux re-QA passes.

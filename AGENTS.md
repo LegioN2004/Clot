@@ -113,8 +113,8 @@ blood bench
 | `tests/discover_tests.blood` | `modelvault.tests`: M2 Ollama, LM Studio, HF cache, llama.cpp, custom, overlap consolidation tests | `14` tests (M2 + QA + `v0.1.x` `QA-031`/`QA-033`/`PERF-1` tests) |
 | `tests/index_crash_tests.blood` | `modelvault.tests`: M3 index paths, corruption, stale temps, `FaultFs`, `SimFsFaults`, `sim_fs_cut_sweep`, `Tape` tests | `8` tests (`M3 ...`, `VaultIndexCutTarget`, QA) |
 | `tests/cli_e2e_tests.blood` | `modelvault.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | `15` tests (M3 + QA + `v0.1.x` `QA-030`/`QA-032`/`OBS-1`/`QA-034` tests) |
-| `tests/migrate_tests.blood` | `modelvault.tests`: `v0.2.0` `share`, `rollback`, `move`, guardrails, `FaultFs`, `SimFs` cut sweeps, CLI E2E | `7` tests (`ShareCutTarget`, `MoveCutTarget`) |
-| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`65` root tests total) |
+| `tests/migrate_tests.blood` | `modelvault.tests`: `v0.2.0` `share`, `rollback`, `move`, guardrails, `FaultFs`, `SimFs` cut sweeps, CLI E2E | `11` tests (`ShareCutTarget`, `MoveCutTarget`, `QA-035`–`QA-041`) |
+| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`69` root tests total) |
 | `scripts/bench.sh` | End-to-end I/O, RSS, large-file, concurrency, binary-size, and startup benchmarks | Release CLI harness |
 | `phase0/` | `phase0`: Self-contained 19-topic feasibility probe package | `phase0/src/{main,fs_ops,parse_hash,effects_faults}.blood`, `phase0/tests/phase0_tests.blood` |
 | `docs/BLOOD-RESEARCH.md` | Phase 0 empirical findings across all 19 topics + cross-arch targets | — |

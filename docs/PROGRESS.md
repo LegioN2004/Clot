@@ -261,3 +261,24 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `QA-024`: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP extent data; `recoverable_bytes_mode` remains `"logical_upper_bound"`.
   - `std.sys.Fs` lacks `fchmod`/`chmod` without `std.os.Libc`; `--allow-mutable-alias` warns on writable mode bits instead of altering permissions.
   - Blood `0.0.25` pre-alpha and unaudited `std.hash.Blake3` / `std.crypto.Sha256` disclaimers remain in effect.
+
+### `v0.2.0` QA Remediation (`QA-035`–`QA-041`, `origin/agent/qa` @ `48ea80b`, 2026-12-29)
+
+- **Reviewed QA Baseline:** `origin/agent/qa` @ `48ea80b` (`79a606e` + `48ea80b`, reviewing `b3584d6` — `FAIL`, Changes Requested). Prior `v0.1.x` sign-off (`3951b94`) remains intact.
+- **Fixes Applied (`src/migrate.blood` + `4` new regression tests in `tests/migrate_tests.blood`, `65 -> 69` root tests total):**
+  1. **`QA-035` (High):** `run_move` now enforces `is_move_protected_engine_path` on `norm_dst` and every `dests[i]` (including symlinks resolving into managed Ollama/HF dirs) even with `--force`.
+  2. **`QA-036` (High):** Added `with_leading_slash`, `resolve_parent_plus_leaf`, and `guardrail_candidates` so all `is_ollama_*`/`is_hf_*` predicates catch relative paths, symlinked parents, snapshot symlinks, and symlinks targeting managed blobs in both `run_move` and `run_share`.
+  3. **`QA-037` (Medium):** Added `commit_multi_shard_force_with_backups` staging sibling `.mv-dstbak-*` hard links (and recording symlink targets) before multi-shard `--force` renames in both `attempt_same_fs_move` and cross-FS Phase C, restoring overwritten destinations (and same-FS sources) on partial failure; returns `CrossDevice` on `EXDEV` at index `0` for cross-FS fallback. Covered by deterministic `FaultFs` tests for both same-FS and EXDEV Phase C.
+  4. **`QA-038` (Medium):** `run_move` checks canonical `resolve_parent_plus_leaf` equality and same-inode `FileIdKey` before `--force` rename, refusing POSIX rename no-ops with `SafetyRefused`.
+  5. **`QA-039` (Low):** `refresh_index_paths` now matches normalized and canonical `resolve_parent_plus_leaf` paths (handling symlinked roots even after move/unlink) and appends explicit warnings on lock/load/save failures instead of silently dropping them.
+  6. **`QA-040` (Low):** `run_move` captures `options.destination.trim().ends_with("/")` before `std.path.normalize`, creating a directory for trailing-slash targets and refusing trailing slashes on existing non-directories.
+  7. **`QA-041` (Medium):** `run_rollback` (`backup_inode_swap`) checks no-follow `Fs.stat_os`, opens via `OpenHow.ReadNonBlockNoFollow`, validates `stat_fd` kind + `FileIdKey` match against both `bak_lstat` and recorded `tx.duplicate_id`, stream-hashes the open `bak_fd` directly (`hash_open_fd_blake3`), and re-checks no-follow `stat_os` immediately before linking.
+- **Verification Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> exit `0` (`0` errors, `0` warnings, `0` findings in `src/migrate.blood` & `tests/migrate_tests.blood`; `7` pre-existing `advice` items)
+  - `blood test` -> **`69/69` passed** (`0` failed, `0` skipped, `0` refused)
+  - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
+  - `blood bench` -> **`6/6` passed** (`-O3`)
+  - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `0` lint findings, **`19/19` passed**
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `0.2.0` (`2,382,216` B / `2.27 MiB` prior to 1-line `norm.clone()` cleanup; refreshed on final verify)
+- **Status:** **`ready_for_QA`** on Linux `x86_64` (macOS Sequoia APFS `v0.2.0` and other architectures remain `NOT TESTED`).

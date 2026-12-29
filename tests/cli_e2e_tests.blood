@@ -1608,3 +1608,487 @@ test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps d
         assert ds_mem_cnt == 3
     }
 }
+
+priv fn qa034_test_space() -> modelvault.model.DiskSpace {
+    modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+}
+
+priv fn qa034_count_entries_ending(idx: modelvault.model.VaultIndex, suffix: str) -> u64 {
+    let cnt: u64 = 0
+    for i in 0..idx.entries.len() {
+        let e_v = idx.entries.get_view(i)
+        let .Some(e) = e_v else { continue }
+        if e.path.ends_with(suffix) {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+priv fn qa034_count_malformed_diags(idx: modelvault.model.VaultIndex) -> u64 {
+    let cnt: u64 = 0
+    for i in 0..idx.diagnostics.len() {
+        let d_v = idx.diagnostics.get_view(i)
+        let .Some(d) = d_v else { continue }
+        if d.code == "malformed_gguf" {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+priv fn qa034_has_malformed_diag_ending(idx: modelvault.model.VaultIndex, suffix: str) -> bool {
+    for i in 0..idx.diagnostics.len() {
+        let d_v = idx.diagnostics.get_view(i)
+        let .Some(d) = d_v else { continue }
+        if d.code == "malformed_gguf" && d.path.ends_with(suffix) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa034_count_roots_eq(idx: modelvault.model.VaultIndex, target: str) -> u64 {
+    let norm = std.path.normalize(target)
+    let cnt: u64 = 0
+    for i in 0..idx.roots.len() {
+        let r_v = idx.roots.get_view(i)
+        let .Some(r) = r_v else { continue }
+        if std.path.normalize(r.path) == norm {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+test "QA-034 CLI incremental scan --path symlinked root evicts deleted entries and stale malformed_gguf diagnostics" {
+    let sp = qa034_test_space()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa034_symroot_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let real_dir = std.path.join(root, "real_dir")
+            let sym_dir = std.path.join(root, "sym_dir")
+            let other_dir = std.path.join(root, "other_dir")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(real_dir)?
+            std.sys.Fs.make_dir_all(other_dir)?
+
+            let g_kept = make_test_gguf("llama", "kept", 2048)
+            let g_del = make_test_gguf("llama", "deleted-ok", 2048)
+            let g_other = make_test_gguf("qwen2", "keep-other", 4096)
+
+            let del_ok = std.path.join(real_dir, "deleted_ok.gguf")
+            let del_bad = std.path.join(real_dir, "deleted_bad.gguf")
+            std.sys.Fs.write_atomic(std.path.join(real_dir, "kept.gguf"), g_kept.view_of())?
+            std.sys.Fs.write_atomic(del_ok, g_del.view_of())?
+            std.sys.Fs.write_atomic(del_bad, b"BAD-GGUF-SYMROOT")?
+
+            std.sys.Fs.write_atomic(std.path.join(other_dir, "keep_other.gguf"), g_other.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(other_dir, "other_bad.gguf"), b"BAD-GGUF-OTHER")?
+
+            std.sys.Fs.symlink(real_dir, sym_dir)?
+
+            // Scan unrelated other_dir first, then symlinked sym_dir
+            let (c1, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", other_dir.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let (c2, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", sym_dir.clone()],
+                sp,
+            )?
+            assert c2 == 0
+
+            let idx_before = modelvault.index.load_index(idx_path)?
+            assert idx_before.entries.len() == 5
+            assert qa034_count_malformed_diags(idx_before) == 2
+
+            // Delete real_dir/deleted_ok.gguf and real_dir/deleted_bad.gguf, then incrementally scan --path sym_dir
+            std.sys.Fs.remove(del_ok)?
+            std.sys.Fs.remove(del_bad)?
+
+            let (c3, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", sym_dir.clone()],
+                sp,
+            )?
+            assert c3 == 0
+
+            let idx_after = modelvault.index.load_index(idx_path)?
+            assert idx_after.entries.len() == 3
+            assert qa034_count_entries_ending(idx_after, "/real_dir/kept.gguf") == 1
+            assert qa034_count_entries_ending(idx_after, "/deleted_ok.gguf") == 0
+            assert qa034_count_entries_ending(idx_after, "/deleted_bad.gguf") == 0
+            assert qa034_count_entries_ending(idx_after, "/other_dir/keep_other.gguf") == 1
+            assert qa034_count_entries_ending(idx_after, "/other_dir/other_bad.gguf") == 1
+            assert qa034_count_malformed_diags(idx_after) == 1
+            assert !qa034_has_malformed_diag_ending(idx_after, "/deleted_bad.gguf")
+            assert qa034_has_malformed_diag_ending(idx_after, "/other_dir/other_bad.gguf")
+            assert idx_after.roots.len() == 2
+            assert qa034_count_roots_eq(idx_after, sym_dir) == 1
+            assert qa034_count_roots_eq(idx_after, other_dir) == 1
+
+            let (c_list, out_list, _) = run_cli_captured(["--index", idx_path, "--json", "list"], sp)?
+            assert c_list == 0
+            let list_res = std.json.decode<modelvault.ops.ListResult>(out_list)?
+            assert list_res.count == 3
+        }
+    }
+}
+
+test "QA-034 CLI incremental scan --path symlinked parent vs real parent evicts deleted entries and deduplicates roots" {
+    let sp = qa034_test_space()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa034_sympar_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let real_parent = std.path.join(root, "real_parent")
+            let real_sub = std.path.join(real_parent, "sub")
+            let sym_parent = std.path.join(root, "sym_parent")
+            let sym_sub = std.path.join(sym_parent, "sub")
+            let idx_path = std.path.join(root, "index.json")
+            std.sys.Fs.make_dir_all(real_sub)?
+
+            let g_kept = make_test_gguf("llama", "kept", 2048)
+            let g_del = make_test_gguf("llama", "deleted", 2048)
+            let del_file = std.path.join(real_sub, "deleted.gguf")
+            let del_bad = std.path.join(real_sub, "deleted_bad.gguf")
+            std.sys.Fs.write_atomic(std.path.join(real_sub, "kept.gguf"), g_kept.view_of())?
+            std.sys.Fs.write_atomic(del_file, g_del.view_of())?
+            std.sys.Fs.write_atomic(del_bad, b"BAD-GGUF-SYMPARENT")?
+
+            std.sys.Fs.symlink(real_parent, sym_parent)?
+
+            // Initial scan via sym_parent/sub stores entries under sym_parent/sub/...
+            let (c1, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", sym_sub.clone()],
+                sp,
+            )?
+            assert c1 == 0
+            let idx_before = modelvault.index.load_index(idx_path)?
+            assert idx_before.entries.len() == 3
+            assert qa034_count_entries_ending(idx_before, "/sym_parent/sub/kept.gguf") == 1
+            assert qa034_count_malformed_diags(idx_before) == 1
+            assert idx_before.roots.len() == 1
+
+            // Delete files, then incrementally scan via real_parent/sub
+            std.sys.Fs.remove(del_file)?
+            std.sys.Fs.remove(del_bad)?
+
+            let (c2, _, _) = run_cli_captured(
+                ["--index", idx_path.clone(), "--json", "--quiet", "scan", "--path", real_sub.clone()],
+                sp,
+            )?
+            assert c2 == 0
+
+            let idx_after = modelvault.index.load_index(idx_path)?
+            assert idx_after.entries.len() == 1
+            assert qa034_count_entries_ending(idx_after, "/kept.gguf") == 1
+            assert qa034_count_entries_ending(idx_after, "/deleted.gguf") == 0
+            assert qa034_count_entries_ending(idx_after, "/deleted_bad.gguf") == 0
+            assert qa034_count_malformed_diags(idx_after) == 0
+            assert idx_after.roots.len() == 1
+            assert qa034_count_roots_eq(idx_after, real_sub) == 1
+            assert qa034_count_roots_eq(idx_after, sym_sub) == 0
+        }
+    }
+}
+
+test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symlink roots" {
+    let sp = qa034_test_space()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa034_retarget_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            // (i) Retargeted parent symlink: sym_parent -> real_parent_v1 -> real_parent_v2 (without sub)
+            let real_p_v1 = std.path.join(root, "real_parent_v1")
+            let real_p_v1_sub = std.path.join(real_p_v1, "sub")
+            let real_p_v2 = std.path.join(root, "real_parent_v2")
+            let sym_p = std.path.join(root, "sym_parent")
+            let sym_p_sub = std.path.join(sym_p, "sub")
+            let idx_i = std.path.join(root, "idx_parent_retarget.json")
+            std.sys.Fs.make_dir_all(real_p_v1_sub)?
+            std.sys.Fs.make_dir_all(real_p_v2)?
+
+            let g_v1 = make_test_gguf("llama", "v1-old", 2048)
+            std.sys.Fs.write_atomic(std.path.join(real_p_v1_sub, "v1_old.gguf"), g_v1.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(real_p_v1_sub, "v1_bad.gguf"), b"BAD-V1-SUB")?
+            std.sys.Fs.symlink(real_p_v1, sym_p)?
+
+            let (ci1, _, _) = run_cli_captured(
+                ["--index", idx_i.clone(), "--json", "--quiet", "scan", "--path", sym_p_sub.clone()],
+                sp,
+            )?
+            assert ci1 == 0
+            let idx_i_before = modelvault.index.load_index(idx_i)?
+            assert idx_i_before.entries.len() == 2
+            assert qa034_count_malformed_diags(idx_i_before) == 1
+
+            std.sys.Fs.remove(sym_p)?
+            std.sys.Fs.symlink(real_p_v2, sym_p)?
+            let (ci2, _, _) = run_cli_captured(
+                ["--index", idx_i.clone(), "--json", "--quiet", "scan", "--path", sym_p_sub.clone()],
+                sp,
+            )?
+            assert ci2 == 0
+            let idx_i_after = modelvault.index.load_index(idx_i)?
+            assert idx_i_after.entries.is_empty()
+            assert qa034_count_malformed_diags(idx_i_after) == 0
+            assert idx_i_after.roots.len() == 1
+            assert qa034_count_roots_eq(idx_i_after, sym_p_sub) == 1
+
+            // (ii) Retargeted root symlink: sym_dir -> real_dir_v1 -> real_dir_v2 preserves unscanned real_dir_v1/v1.gguf
+            let real_d_v1 = std.path.join(root, "real_dir_v1")
+            let real_d_v2 = std.path.join(root, "real_dir_v2")
+            let sym_d = std.path.join(root, "sym_dir")
+            let idx_ii = std.path.join(root, "idx_root_retarget.json")
+            std.sys.Fs.make_dir_all(real_d_v1)?
+            std.sys.Fs.make_dir_all(real_d_v2)?
+
+            let g_d1 = make_test_gguf("llama", "dir-v1", 2048)
+            let g_d2 = make_test_gguf("qwen2", "dir-v2", 4096)
+            std.sys.Fs.write_atomic(std.path.join(real_d_v1, "v1.gguf"), g_d1.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(real_d_v2, "v2.gguf"), g_d2.view_of())?
+            std.sys.Fs.symlink(real_d_v1, sym_d)?
+
+            let (cii1, _, _) = run_cli_captured(
+                ["--index", idx_ii.clone(), "--json", "--quiet", "scan", "--path", sym_d.clone()],
+                sp,
+            )?
+            assert cii1 == 0
+
+            std.sys.Fs.remove(sym_d)?
+            std.sys.Fs.symlink(real_d_v2, sym_d)?
+            let (cii2, _, _) = run_cli_captured(
+                ["--index", idx_ii.clone(), "--json", "--quiet", "scan", "--path", sym_d.clone()],
+                sp,
+            )?
+            assert cii2 == 0
+            let idx_ii_after = modelvault.index.load_index(idx_ii)?
+            assert idx_ii_after.entries.len() == 2
+            assert qa034_count_entries_ending(idx_ii_after, "/real_dir_v1/v1.gguf") == 1
+            assert qa034_count_entries_ending(idx_ii_after, "/real_dir_v2/v2.gguf") == 1
+            assert idx_ii_after.roots.len() == 1
+            assert qa034_count_roots_eq(idx_ii_after, sym_d) == 1
+
+            // (iii) Dangling symlink root: sym_dangling -> real_target; remove real_target -> rescan evicts via broken_target
+            let real_tgt = std.path.join(root, "real_target")
+            let sym_dang = std.path.join(root, "sym_dangling")
+            let idx_iii = std.path.join(root, "idx_dangling.json")
+            std.sys.Fs.make_dir_all(real_tgt)?
+            std.sys.Fs.write_atomic(std.path.join(real_tgt, "old.gguf"), g_v1.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(real_tgt, "old_bad.gguf"), b"BAD-DANGLING")?
+            std.sys.Fs.symlink(real_tgt, sym_dang)?
+
+            let (ciii1, _, _) = run_cli_captured(
+                ["--index", idx_iii.clone(), "--json", "--quiet", "scan", "--path", sym_dang.clone()],
+                sp,
+            )?
+            assert ciii1 == 0
+            let idx_iii_before = modelvault.index.load_index(idx_iii)?
+            assert idx_iii_before.entries.len() == 2
+            assert qa034_count_malformed_diags(idx_iii_before) == 1
+
+            std.sys.Fs.remove_tree(real_tgt)?
+            let (ciii2, _, _) = run_cli_captured(
+                ["--index", idx_iii.clone(), "--json", "--quiet", "scan", "--path", sym_dang.clone()],
+                sp,
+            )?
+            assert ciii2 == 0
+            let idx_iii_after = modelvault.index.load_index(idx_iii)?
+            assert idx_iii_after.entries.is_empty()
+            assert qa034_count_malformed_diags(idx_iii_after) == 0
+            assert idx_iii_after.roots.len() == 1
+            assert qa034_count_roots_eq(idx_iii_after, sym_dang) == 1
+        }
+    }
+}
+
+test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexical fallback" {
+    let sp = qa034_test_space()
+
+    // 1. Prefix-collision safety (sym_a -> real_a vs sym_a_other) + FaultFs (Denied & Io on FaultOp.Stat)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("mv_qa034_prefix_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+
+            let real_a = std.path.join(root, "real_a")
+            let sym_a = std.path.join(root, "sym_a")
+            let sym_a_other = std.path.join(root, "sym_a_other")
+            let idx_p = std.path.join(root, "idx_prefix.json")
+            std.sys.Fs.make_dir_all(real_a)?
+            std.sys.Fs.make_dir_all(sym_a_other)?
+
+            let g_a = make_test_gguf("llama", "a-keep", 2048)
+            let g_ao = make_test_gguf("qwen2", "other-keep", 4096)
+            let a_del = std.path.join(real_a, "a_del.gguf")
+            let a_bad = std.path.join(real_a, "a_bad.gguf")
+            std.sys.Fs.write_atomic(std.path.join(real_a, "a_keep.gguf"), g_a.view_of())?
+            std.sys.Fs.write_atomic(a_del, g_a.view_of())?
+            std.sys.Fs.write_atomic(a_bad, b"BAD-A")?
+            std.sys.Fs.write_atomic(std.path.join(sym_a_other, "other_keep.gguf"), g_ao.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(sym_a_other, "other_bad.gguf"), b"BAD-A-OTHER")?
+            std.sys.Fs.symlink(real_a, sym_a)?
+
+            let (cp1, _, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "--quiet", "scan", "--path", sym_a_other.clone()],
+                sp,
+            )?
+            assert cp1 == 0
+            let (cp2, _, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "--quiet", "scan", "--path", sym_a.clone()],
+                sp,
+            )?
+            assert cp2 == 0
+
+            std.sys.Fs.remove(a_del)?
+            std.sys.Fs.remove(a_bad)?
+            let (cp3, _, _) = run_cli_captured(
+                ["--index", idx_p.clone(), "--json", "--quiet", "scan", "--path", sym_a.clone()],
+                sp,
+            )?
+            assert cp3 == 0
+
+            let idx_p_after = modelvault.index.load_index(idx_p)?
+            assert idx_p_after.entries.len() == 3
+            assert qa034_count_entries_ending(idx_p_after, "/real_a/a_keep.gguf") == 1
+            assert qa034_count_entries_ending(idx_p_after, "/a_del.gguf") == 0
+            assert qa034_count_entries_ending(idx_p_after, "/a_bad.gguf") == 0
+            assert qa034_count_entries_ending(idx_p_after, "/sym_a_other/other_keep.gguf") == 1
+            assert qa034_count_entries_ending(idx_p_after, "/sym_a_other/other_bad.gguf") == 1
+            assert qa034_count_malformed_diags(idx_p_after) == 1
+            assert qa034_has_malformed_diag_ending(idx_p_after, "/sym_a_other/other_bad.gguf")
+            assert idx_p_after.roots.len() == 2
+
+            // FaultFs Denied (on curr_dir merge resolve/stat) & Io (on prev_dir merge resolve) lexical fallback
+            let prev_dir = std.path.join(root, "fault_prev")
+            let curr_dir = std.path.join(root, "fault_curr")
+            let idx_f = std.path.join(root, "idx_fault.json")
+            std.sys.Fs.make_dir_all(prev_dir)?
+            std.sys.Fs.make_dir_all(curr_dir)?
+
+            let f_del = std.path.join(curr_dir, "del.gguf")
+            let f_bad = std.path.join(curr_dir, "del_bad.gguf")
+            std.sys.Fs.write_atomic(std.path.join(prev_dir, "prev_keep.gguf"), g_ao.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(prev_dir, "prev_bad.gguf"), b"BAD-PREV")?
+            std.sys.Fs.write_atomic(std.path.join(curr_dir, "keep.safetensors"), b"SAFETENSORS-KEEP")?
+            std.sys.Fs.write_atomic(f_del, g_a.view_of())?
+            std.sys.Fs.write_atomic(f_bad, b"BAD-CURR")?
+
+            let (cf1, _, _) = run_cli_captured(
+                ["--index", idx_f.clone(), "--json", "--quiet", "scan", "--path", prev_dir.clone()],
+                sp,
+            )?
+            assert cf1 == 0
+            let (cf2, _, _) = run_cli_captured(
+                ["--index", idx_f.clone(), "--json", "--quiet", "scan", "--path", curr_dir.clone()],
+                sp,
+            )?
+            assert cf2 == 0
+
+            std.sys.Fs.remove(f_del)?
+            std.sys.Fs.remove(f_bad)?
+
+            // 4 Stat calls on curr_dir during discovery (check_root_exists, walk root, walk file, resolve_dir_cached),
+            // then merge-phase build_root_match_sets / coverage hits Denied; prev_dir hits Io during merge coverage/roots.
+            let rule_curr = modelvault.fs.FaultRule {
+                match_prefix: curr_dir.clone(),
+                op: modelvault.fs.FaultOp.Stat,
+                kind: modelvault.fs.FaultKind.Denied,
+                after_calls: 4,
+                remaining: 8,
+            }
+            let rule_prev = modelvault.fs.FaultRule {
+                match_prefix: prev_dir.clone(),
+                op: modelvault.fs.FaultOp.Stat,
+                kind: modelvault.fs.FaultKind.Io,
+                after_calls: 0,
+                remaining: 8,
+            }
+            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_curr, move rule_prev] })
+            let res_f = provide { modelvault.fs.FaultFs(fst.share()) } {
+                try run_cli_captured(
+                    ["--index", idx_f.clone(), "--json", "--quiet", "scan", "--path", curr_dir.clone()],
+                    sp,
+                )
+            }
+            let (rem_curr, rem_prev) = fst.with_mutex { s => (s.rules[0].remaining, s.rules[1].remaining) }
+            std.sync.Shared.release_mutex(move fst)
+            let (cf3, _, _) = res_f?
+            assert cf3 == 0
+            assert rem_curr < 8
+            assert rem_prev < 8
+
+            let idx_f_after = modelvault.index.load_index(idx_f)?
+            assert idx_f_after.entries.len() == 3
+            assert qa034_count_entries_ending(idx_f_after, "/fault_curr/keep.safetensors") == 1
+            assert qa034_count_entries_ending(idx_f_after, "/del.gguf") == 0
+            assert qa034_count_entries_ending(idx_f_after, "/del_bad.gguf") == 0
+            assert qa034_count_entries_ending(idx_f_after, "/fault_prev/prev_keep.gguf") == 1
+            assert qa034_count_entries_ending(idx_f_after, "/fault_prev/prev_bad.gguf") == 1
+            assert qa034_count_malformed_diags(idx_f_after) == 1
+            assert qa034_has_malformed_diag_ending(idx_f_after, "/fault_prev/prev_bad.gguf")
+            assert idx_f_after.roots.len() == 2
+        }
+    }
+
+    // 2. MemFs (ENOSYS/ENOTSUP on resolve) lexical fallback & prefix-collision safety
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/mem_qa034/models")?
+        std.sys.Fs.make_dir_all("/mem_qa034/models_other")?
+        std.sys.Fs.make_dir_all("/mem_qa034/state")?
+
+        let g_mem = make_test_gguf("llama", "mem-keep", 2048)
+        let g_mem_other = make_test_gguf("qwen2", "mem-other", 4096)
+        std.sys.Fs.write_atomic("/mem_qa034/models/keep.gguf", g_mem.view_of())?
+        std.sys.Fs.write_atomic("/mem_qa034/models/del.gguf", g_mem.view_of())?
+        std.sys.Fs.write_atomic("/mem_qa034/models/del_bad.gguf", b"BAD-MEM")?
+        std.sys.Fs.write_atomic("/mem_qa034/models_other/other.gguf", g_mem_other.view_of())?
+        std.sys.Fs.write_atomic("/mem_qa034/models_other/other_bad.gguf", b"BAD-MEM-OTHER")?
+
+        let idx_m = "/mem_qa034/state/index.json"
+        let (cm1, _, _) = run_cli_captured(
+            ["--index", idx_m.clone(), "--json", "--quiet", "scan", "--path", "/mem_qa034/models_other"],
+            sp,
+        )?
+        assert cm1 == 0
+        let (cm2, _, _) = run_cli_captured(
+            ["--index", idx_m.clone(), "--json", "--quiet", "scan", "--path", "/mem_qa034/models"],
+            sp,
+        )?
+        assert cm2 == 0
+
+        std.sys.Fs.remove("/mem_qa034/models/del.gguf")?
+        std.sys.Fs.remove("/mem_qa034/models/del_bad.gguf")?
+        let (cm3, _, _) = run_cli_captured(
+            ["--index", idx_m.clone(), "--json", "--quiet", "scan", "--path", "/mem_qa034/models"],
+            sp,
+        )?
+        assert cm3 == 0
+
+        let idx_m_after = modelvault.index.load_index(idx_m)?
+        assert idx_m_after.entries.len() == 3
+        assert qa034_count_entries_ending(idx_m_after, "/models/keep.gguf") == 1
+        assert qa034_count_entries_ending(idx_m_after, "/models/del.gguf") == 0
+        assert qa034_count_entries_ending(idx_m_after, "/models/del_bad.gguf") == 0
+        assert qa034_count_entries_ending(idx_m_after, "/models_other/other.gguf") == 1
+        assert qa034_count_entries_ending(idx_m_after, "/models_other/other_bad.gguf") == 1
+        assert qa034_count_malformed_diags(idx_m_after) == 1
+        assert qa034_has_malformed_diag_ending(idx_m_after, "/models_other/other_bad.gguf")
+        assert idx_m_after.roots.len() == 2
+    }
+}

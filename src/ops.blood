@@ -404,31 +404,273 @@ priv fn resolve_entry_from_index(
     .Some(all[0].clone())
 }
 
+priv struct RootMatchSet {
+    engine: modelvault.model.EngineKind
+    lexical: str
+    canonical: str
+    broken_target: Option<str>
+}
+
+priv fn resolve_path_with_ancestor_fallback(
+    path: str,
+    mut dir_cache: std.SecureMap<str, str>,
+) -> str needs { std.sys.Fs } {
+    if path.is_empty() {
+        return ""
+    }
+    let flavor = std.path.host_flavor()
+    let norm = std.path.normalize_in(flavor, path)
+    if norm.is_empty() {
+        return ""
+    }
+    if dir_cache.get_view(norm) is .Some(cached_v) {
+        return cached_v.to_owned()
+    }
+    match try std.sys.Fs.resolve(norm) {
+        .Ok(resolved) => {
+            let nr = std.path.normalize_in(flavor, resolved)
+            dir_cache.insert(norm, nr.clone())
+            return nr
+        }
+        .Err(e) => {
+            if !(e.kind is .NotFound || e.kind is .NotDir) {
+                return norm
+            }
+        }
+    }
+
+    let cur = norm.clone()
+    let suffix_parts: Vec<str> = []
+    let resolved_anc: Option<str> = .None
+    let walked_to_empty = false
+
+    for _step in 0..256 {
+        let leaf = match try std.path.file_name_in(flavor, cur) {
+            .Ok(name) => name
+            .Err(std.NotFound { .. }) => break
+        }
+        if leaf.is_empty() {
+            break
+        }
+        let parent = match try std.path.parent_in(flavor, cur) {
+            .Ok(p) => p
+            .Err(std.NotFound { .. }) => {
+                suffix_parts.push(leaf)
+                walked_to_empty = true
+                break
+            }
+        }
+        suffix_parts.push(leaf)
+        if parent.is_empty() || parent == cur {
+            if parent.is_empty() {
+                walked_to_empty = true
+            }
+            break
+        }
+        cur = parent
+        if dir_cache.get_view(cur) is .Some(cached_anc) {
+            resolved_anc = .Some(cached_anc.to_owned())
+            break
+        }
+        match try std.sys.Fs.resolve(cur) {
+            .Ok(ra) => {
+                let nra = std.path.normalize_in(flavor, ra)
+                dir_cache.insert(cur.clone(), nra.clone())
+                resolved_anc = .Some(nra)
+                break
+            }
+            .Err(ae) => {
+                if !(ae.kind is .NotFound || ae.kind is .NotDir) {
+                    return norm
+                }
+            }
+        }
+    }
+
+    if resolved_anc is .Some(base) {
+        let acc = base
+        let idx = suffix_parts.len()
+        while idx > 0 {
+            idx -= 1
+            acc = std.path.join_in(flavor, acc, suffix_parts[idx])
+        }
+        return std.path.normalize_in(flavor, acc)
+    }
+
+    if !std.path.is_abs_in(flavor, norm) && norm != "." {
+        let dot_resolved_opt: Option<str> = if dir_cache.get_view(".") is .Some(cached_dot) {
+            .Some(cached_dot.to_owned())
+        } else {
+            match try std.sys.Fs.resolve(".") {
+                .Ok(cwd) => {
+                    let ncwd = std.path.normalize_in(flavor, cwd)
+                    dir_cache.insert(".", ncwd.clone())
+                    .Some(ncwd)
+                }
+                .Err(std.sys.IoError { .. }) => .None
+            }
+        }
+        if dot_resolved_opt is .Some(cwd_base) {
+            if walked_to_empty {
+                let acc = cwd_base
+                let idx = suffix_parts.len()
+                while idx > 0 {
+                    idx -= 1
+                    acc = std.path.join_in(flavor, acc, suffix_parts[idx])
+                }
+                return std.path.normalize_in(flavor, acc)
+            } else {
+                return std.path.normalize_in(flavor, std.path.join_in(flavor, cwd_base, norm))
+            }
+        }
+    }
+
+    norm
+}
+
+priv fn resolve_parent_for_coverage(
+    path: str,
+    mut dir_cache: std.SecureMap<str, str>,
+) -> str needs { std.sys.Fs } {
+    if path.is_empty() {
+        return ""
+    }
+    let flavor = std.path.host_flavor()
+    let norm = std.path.normalize_in(flavor, path)
+    if norm.is_empty() || norm == "/" {
+        return norm
+    }
+    let parent = match try std.path.parent_in(flavor, norm) {
+        .Ok(p) => p
+        .Err(std.NotFound { .. }) => ""
+    }
+    let leaf = match try std.path.file_name_in(flavor, norm) {
+        .Ok(l) => l
+        .Err(std.NotFound { .. }) => ""
+    }
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return resolve_path_with_ancestor_fallback(norm, mut dir_cache)
+    }
+    let p = if parent.is_empty() { "." } else { parent }
+    let rp = resolve_path_with_ancestor_fallback(p, mut dir_cache)
+    std.path.normalize_in(flavor, std.path.join_in(flavor, rp, leaf))
+}
+
+priv fn build_root_match_sets(
+    roots: [modelvault.model.RootRecord],
+    mut dir_cache: std.SecureMap<str, str>,
+) -> Vec<RootMatchSet> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let out: Vec<RootMatchSet> = []
+    for i in 0..roots.len() {
+        let lexical = std.path.normalize_in(flavor, roots[i].path)
+        let canonical = resolve_path_with_ancestor_fallback(lexical, mut dir_cache)
+        let broken_target: Option<str> = .None
+        if !lexical.is_empty() && dir_cache.get_view(lexical).is_none() {
+            match try std.sys.Fs.stat(lexical) {
+                .Ok(st) => {
+                    if st.kind is .Symlink {
+                        match try std.sys.Fs.resolve(lexical) {
+                            .Ok(_) => {}
+                            .Err(re) => {
+                                if re.kind is .NotFound || re.kind is .NotDir {
+                                    match try std.sys.Fs.read_link(lexical) {
+                                        .Ok(tgt) => {
+                                            if !tgt.is_empty() {
+                                                let abs_tgt = if std.path.is_abs_in(flavor, tgt) {
+                                                    std.path.normalize_in(flavor, tgt)
+                                                } else {
+                                                    std.path.normalize_in(flavor, std.path.join_in(flavor, parent_dir_or_dot(lexical), tgt))
+                                                }
+                                                broken_target = .Some(resolve_path_with_ancestor_fallback(abs_tgt, mut dir_cache))
+                                            }
+                                        }
+                                        .Err(std.sys.IoError { .. }) => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .Err(std.sys.IoError { .. }) => {}
+            }
+        }
+        out.push(RootMatchSet {
+            engine: roots[i].engine,
+            lexical,
+            canonical,
+            broken_target,
+        })
+    }
+    out
+}
+
 priv fn path_is_under_root(path: str, root: str) -> bool {
+    if path.is_empty() || root.is_empty() { return false }
     let np = std.path.normalize(path)
     let nr = std.path.normalize(root)
+    if nr.is_empty() || np.is_empty() { return false }
     if np == nr { return true }
     let prefix = if nr.ends_with("/") { nr.clone() } else { "${nr}/" }
     np.starts_with(prefix)
 }
 
-priv fn root_in_list(roots: [modelvault.model.RootRecord], eng: modelvault.model.EngineKind, path: str) -> bool {
-    let norm = std.path.normalize(path)
-    for i in 0..roots.len() {
-        if roots[i].engine == eng && std.path.normalize(roots[i].path) == norm {
+priv fn path_matches_root_set(lex_path: str, canon_path: str, rms: RootMatchSet) -> bool {
+    if path_is_under_root(lex_path, rms.lexical) { return true }
+    if path_is_under_root(lex_path, rms.canonical) { return true }
+    if path_is_under_root(canon_path, rms.lexical) { return true }
+    if path_is_under_root(canon_path, rms.canonical) { return true }
+    if rms.broken_target is .Some(bt) {
+        if path_is_under_root(lex_path, bt) { return true }
+        if path_is_under_root(canon_path, bt) { return true }
+    }
+    false
+}
+
+priv fn root_in_list(
+    root_sets: [RootMatchSet],
+    eng: modelvault.model.EngineKind,
+    path: str,
+    mut dir_cache: std.SecureMap<str, str>,
+) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let cand_lex = std.path.normalize(path)
+    let cand_canon = resolve_path_with_ancestor_fallback(cand_lex, mut dir_cache)
+    for i in 0..root_sets.len() {
+        if root_sets[i].engine != eng { continue }
+        if cand_lex == root_sets[i].lexical
+            || cand_canon == root_sets[i].canonical
+            || cand_lex == root_sets[i].canonical
+            || cand_canon == root_sets[i].lexical
+        {
             return true
+        }
+        if root_sets[i].broken_target is .Some(bt) {
+            if cand_lex == bt || cand_canon == bt {
+                return true
+            }
         }
     }
     false
 }
 
-priv fn entry_covered_by_roots(entry: modelvault.model.ModelEntry, roots: [modelvault.model.RootRecord]) -> bool {
-    for i in 0..roots.len() {
-        if path_is_under_root(entry.path, roots[i].path) {
+priv fn entry_covered_by_roots(
+    entry: modelvault.model.ModelEntry,
+    root_sets: [RootMatchSet],
+    mut dir_cache: std.SecureMap<str, str>,
+) -> bool needs { std.sys.Fs } {
+    let lex_p = std.path.normalize(entry.path)
+    let canon_p = resolve_parent_for_coverage(lex_p, mut dir_cache)
+    for i in 0..root_sets.len() {
+        if path_matches_root_set(lex_p, canon_p, root_sets[i]) {
             return true
         }
-        if entry.resolved_path is .Some(rp) {
-            if path_is_under_root(rp, roots[i].path) {
+    }
+    if entry.resolved_path is .Some(rp) {
+        let lex_rp = std.path.normalize(rp)
+        let canon_rp = resolve_parent_for_coverage(lex_rp, mut dir_cache)
+        for i in 0..root_sets.len() {
+            if path_matches_root_set(lex_rp, canon_rp, root_sets[i]) {
                 return true
             }
         }
@@ -438,11 +680,14 @@ priv fn entry_covered_by_roots(entry: modelvault.model.ModelEntry, roots: [model
 
 priv fn diag_covered_by_roots(
     diag: modelvault.model.ScanDiagnostic,
-    roots: [modelvault.model.RootRecord],
-) -> bool {
+    root_sets: [RootMatchSet],
+    mut dir_cache: std.SecureMap<str, str>,
+) -> bool needs { std.sys.Fs } {
     if diag.path.is_empty() { return false }
-    for i in 0..roots.len() {
-        if path_is_under_root(diag.path, roots[i].path) {
+    let lex_d = std.path.normalize(diag.path)
+    let canon_d = resolve_parent_for_coverage(lex_d, mut dir_cache)
+    for i in 0..root_sets.len() {
+        if path_matches_root_set(lex_d, canon_d, root_sets[i]) {
             return true
         }
     }
@@ -656,6 +901,8 @@ priv fn run_scan_body(
         let merged_diagnostics = diagnostics.clone()
         if !options.rebuild && !options.paths.is_empty() {
             if prev_idx_opt is .Some(prev_idx) {
+                let dir_cache: std.SecureMap<str, str> = modelvault.model.new_secure_map()
+                let root_sets = build_root_match_sets(disc.roots.view_of(), mut dir_cache)
                 let seen_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
                 for i in 0..merged_entries.len() {
                     seen_paths.insert(std.path.normalize(merged_entries[i].path), true)
@@ -670,7 +917,7 @@ priv fn run_scan_body(
                     if pd.code == "malformed_gguf" {
                         legacy_malformed_paths.insert(norm_pd.clone(), true)
                     }
-                    if !diag_covered_by_roots(pd, disc.roots.view_of()) {
+                    if !diag_covered_by_roots(pd, root_sets.view_of(), mut dir_cache) {
                         let dk = diag_dedup_key(pd.code, norm_pd)
                         if !seen_diag_keys.contains(dk) {
                             seen_diag_keys.insert(move dk, true)
@@ -679,13 +926,13 @@ priv fn run_scan_body(
                     }
                 }
                 for pr in move prev_idx.roots {
-                    if !root_in_list(disc.roots.view_of(), pr.engine, pr.path) {
+                    if !root_in_list(root_sets.view_of(), pr.engine, pr.path, mut dir_cache) {
                         merged_roots.push(move pr)
                     }
                 }
                 for pe in move prev_idx.entries {
                     let norm_pe = std.path.normalize(pe.path)
-                    if !seen_paths.contains(norm_pe) && !entry_covered_by_roots(pe, disc.roots.view_of()) {
+                    if !seen_paths.contains(norm_pe) && !entry_covered_by_roots(pe, root_sets.view_of(), mut dir_cache) {
                         if pe.gguf.is_none() && legacy_malformed_paths.contains(norm_pe) {
                             pe.gguf_invalid = true
                         }

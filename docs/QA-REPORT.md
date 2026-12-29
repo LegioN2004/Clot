@@ -1198,6 +1198,54 @@ All `44/44` live CLI and adversarial probes against `/tmp/mv-qa-b910a03-fs8V62/t
 #### Minor Informational Notes
 
 1. **`verify` per-check `failures` vs per-entry counters (Info):** When a single entry fails multiple checks in `verify` (e.g., both BLAKE3 and indexed/expected SHA-256 mismatch), `VerifyResult.hash_mismatch` counts `1` entry while `VerifyResult.failures` emits `2` `VerifyFailure` records (one per failing check). Counters sum cleanly by entry; `failures.len()` reflects per-check diagnostics.
+
+---
+
+## 12. `QA-034` Closure Verification (`agent/dev` @ `3951b94`, `b910a03..3951b94`)
+
+**Milestone:** ModelVault `v0.1.x` Read-Only Core (`ready_for_QA` — `QA-034` closure & doc sync)  
+**Reviewed Commit SHA:** `3951b9482b0126d8c19683f96e26de3099d55d70` (`3951b94`, atop `b910a03`: `1094ee7` fix + tests, `3951b94` docs)  
+**Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8`  
+**Isolation:** Detached worktree `/tmp/mv-qa-3951b94` and disposable `/tmp/mv-qa034-*` / `/tmp/mv-2hop-*` fixtures (cleaned up on exit). Zero edits to `src/`, `agent/dev`, `main`, user model directories, or external repositories.
+
+### 12.1 Milestone Verdict & Acceptance-Criteria Checklist
+
+- **Milestone Verdict:** **`PASS`** — `QA-034` is **Verified Fixed** on Linux `x86_64`, and all builder/QA regression gates pass (**NOT release-approved** pending external **`QA-023`** macOS Sequoia `aarch64-apple-darwin` + real Ollama `0.40.17+` smoke check).
+
+| Criterion / ID | Status | Evidence Summary |
+|---|---|---|
+| **`QA-034` (`src/ops.blood:407-695, 902-944`)** | **`PASS`** | Live CLI battery (11/11) + new independent `tests/qa_qa034_tests.blood` (2/2, combined `6/6` with builder tests) verify `real -> sym`, `sym -> real`, `sym_parent/sub -> real_parent/sub`, 2-hop symlink, relative `./rel_sym`, retargeted symlink (`tgt_a -> tgt_b`), 1-hop dangling symlink, 2-hop dangling symlink (both `real8`-first and `c2`-first), and prefix-collision safety (`/dir_a` vs `/dir_a_other`, `/sym_a` vs `/sym_a_other`). |
+| **Toolchain, Build & Existing Tests** | **`PASS`** | `blood check` ok; `blood lint` exit `0` (`0` errors/warnings, `7` pre-existing `src/` advice); `blood test` `58/58` passed; `blood test --engine vm -k "(VM)"` `3/3` (`cases=8`); `phase0` `19/19` (`ok: check`, `ok: 0 lint findings`); `QA-v01x` `7/7`; release binary `2,136,456` B (`2.04 MiB`, `--version` -> `0.1.0`). |
+| **Relevant Prior Regressions** | **`PASS`** | Live checks pass for `REG-1`/`REG-2`, `QA-023` (synthetic Linux `manifests-v2/`), `QA-024` (`logical_upper_bound`), `QA-025` (Qwen3 KV `4,697,620,480` B, `kv_cache_exact: true`), `OBS-1` (`doctor` `disk_space` `1`), and read-only pre/post file snapshot (`snap_ok=True`). |
+| **`QA-023` (macOS Sequoia + real Ollama `0.40.17+`)** | **`BLOCKED`** | Unavailable in Linux WSL2 environment; required before final `v0.1.x` release sign-off. |
+| **Cross-Arch (`aarch64-linux`, `aarch64-darwin`, `x86_64-darwin`, Windows)** | **`NOT TESTED`** | Executed solely on `x86_64-unknown-linux-gnu` (WSL2). |
+
+### 12.2 Exact Commands, Exit Codes & Evidence
+
+| Command | Exit | Key Output |
+|---|---|---|
+| `blood check` | `0` | `ok: check` |
+| `blood lint` | `0` | `0` errors, `0` warnings, `7` pre-existing `src/` advice items (`0` findings in `tests/qa_qa034_tests.blood` after removing 2 `needless_clone` hints) |
+| `blood test` | `0` | `ok listed=0 picked=58 executed=58 passed=58 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `M1`, `M2`, `M3` `pass cases=8`; `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `blood test -k "QA-v01x"` | `0` | `ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0` |
+| `blood test -k "QA-034"` | `0` | `ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0` (`4` builder + `2` independent `tests/qa_qa034_tests.blood`) |
+| `blood build modelvault.main --release --opt 3 -o /tmp/mv-qa-3951b94-bin` | `0` | `2,136,456` B (`2.04 MiB`); `--version` -> `0.1.0` |
+| `(cd phase0 && blood check && blood lint && blood test)` | `0` | `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| Live adversarial CLI battery (`/tmp/mv-qa034-*`, `/tmp/mv-2hop-*`) | `0` | `11/11` assertions passed + 2-hop dangling eviction verified (`created_at_ns` preserved, `entries=[]`, `roots=[d2]`) |
+
+### 12.3 New Independent Test File (`tests/qa_qa034_tests.blood`)
+
+- Added self-contained `tests/qa_qa034_tests.blood` (zero copied builder helpers/fixtures; zero edits to builder tests; verified inside `/tmp/mv-qa-3951b94` against `3951b94`; archived on `agent/qa` alongside `tests/qa_v01x_tests.blood` on `bd89c66` base per `R4` no-merge rule):
+  1. `QA-034 incremental scan via symlink root and symlinked parent evicts stale entries and diagnostics`
+  2. `QA-034 dangling symlink, retargeted symlink, and prefix collision isolation`
+
+### 12.4 Open Findings & Builder Next Actions
+
+- **No new defects found in `b910a03..3951b94`.** All Linux-testable findings through **`QA-034`** are **Verified Fixed** (`QA-024` remains **Mitigated** via `logical_upper_bound`).
+- **Required Next Actions:**
+  1. Execute external **`QA-023`** smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17+` (`manifests-v2/`) using `3951b94` before final `v0.1.x` release approval.
+  2. Proceed with `v0.2.0` (`share`/`rollback`/`move`) and `agent/qa` test rebase (`tests/qa_gguf_cli_tests.blood:443-455`) only after `QA-023` sign-off.
 2. **Cosmetic documentation wording (`AGENTS.md:73`, Info):** `AGENTS.md:73` reads `"Read-only v0.1.0 boundary"` while `README.md:10` and `docs/*` refer to `v0.1.x`; the read-only safety rule and `v0.2.0` deferral are still accurately conveyed.
 
 ### 11.6 Remaining Verification Gaps & Builder Next Actions

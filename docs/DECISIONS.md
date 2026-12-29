@@ -182,3 +182,28 @@ In `src/discover.blood`:
 ### Consequences
 - **Positive:** Reduces regular-file canonicalization from `O(files)` to `O(dirs)` `Fs.resolve` calls without sacrificing symlinked-parent correctness or cross-scan freshness; preserves structured engine names and `extra_engines` across double-symlink-to-hardlink topologies.
 - **Negative:** Within a single `discover_models` call, mid-scan external replacement of a directory symlink already resolved in `dir_resolve_cache` uses the scan-start directory resolution; `..` paths intentionally bypass the cache to preserve POSIX traversal semantics.
+
+---
+
+## ADR-008: Pure-`std.sys.Fs` Mutating Protocol (`v0.2.0`), Rollback WAL Isolation, and `QA-024` CoW Extent Findings
+
+**Status:** Accepted  
+**Date:** 2026-12-29
+
+### Context
+With `v0.1.x` approved for release (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5` including external macOS Sequoia `QA-023` sign-off), Phase 2 (`v0.2.0`) implements `modelvault share`, `modelvault rollback`, and `modelvault move` per `docs/ARCHITECTURE.md` §7. Checking Blood `0.0.25` `std` APIs surfaced four concrete design constraints:
+1. `std.sys.Fs` omits `fchmod`/`chmod` (`std.os.fchmod` requires `std.os.Libc`, which is not granted in `package.blood` `caps` and would bypass `FaultFs`/`SimFs`).
+2. `std.os` omits `EMLINK` (standard errno `31` on both Linux and Darwin).
+3. `std.sys.Stat` and `std.sys.Fs` expose no `st_blocks`, APFS `getattrlist`, or Linux `FIEMAP` extent-sharing metadata (`QA-024`).
+4. On POSIX, staging/unlinking a hard link (`<dup>.mv-bak-*` or `<dup>.mv-link-*`) bumps `ctime` (`changed_ns`) on **both** `dup` and `canon`, which would cause subsequent `dedup.find_duplicates` runs against the index to report `file_changed_mid_scan` if `index.json` were not refreshed.
+
+### Decision
+1. **100% `std.sys.Fs` mutation path:** All `share`, `rollback`, and `move` mutations run strictly through `std.sys.Fs` (`open_mode_os`, `write_all`, `sync`, `sync_dir_os`, `link_os`, `symlink`, `rename_os`, `remove_os`, `write_durable`), keeping `FaultFs` and `SimFs` `sim_fs_cut_sweep` airtight. When aliasing an immutable Ollama/HF blob into a writable engine (`--allow-mutable-alias`), ModelVault checks `Stat.mode` and warns explicitly if writable bits (`0o222`) are set instead of calling raw `std.os.fchmod`.
+2. **`FaultOp.Link` & `EMLINK_ERRNO = 31`:** Add `EMLINK_ERRNO = 31` and `FaultKind.{Emlink, Exists}` plus `FaultOp.Link` (still matched by `FaultOp.Write` for backward compatibility) in `src/fs.blood` so Phase C `link_os` faults can be injected without colliding with Phase A temp-file writes.
+3. **Preview-by-default & isolated rollback WAL:** Both `share` and `move` default to `--dry-run` and require explicit `--apply` or `--yes`. Rollback WAL records (`rollback/<tx_id>.json`, `schema_version = 1`) are stored adjacent to the active index path (`resolve_rollback_dir`), ensuring `--index`, `MODELVAULT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` never touch real host state. Transaction IDs are restricted to 1..128 ASCII `[A-Za-z0-9_-]` characters.
+4. **Refresh both `canon` and `dup` metadata after hard-link staging:** `run_share` and `run_rollback` pass both `canon.path` and `dup.path` to `refresh_index_paths` after commit, rollback, and any post-`link_os` cleanup failure so `index.json` stays consistent with kernel `ctime`/`nlink`.
+5. **Keep `QA-024` as `logical_upper_bound`:** Without C-struct FFI or upstream Blood `std` support for `st_blocks`/APFS/FIEMAP, exact CoW clone extent accounting remains unimplemented; `recoverable_bytes_mode: "logical_upper_bound"` remains honestly reported.
+
+### Consequences
+- **Positive:** Zero FFI or `Libc` escape hatches; deterministic `FaultFs` + `SimFs` cut-sweep coverage for every mutating path; safe retries after transient `EXDEV`/`EMLINK`/`EPERM`/`EIO` failures without rescanning.
+- **Negative:** ModelVault warns rather than `chmod`-locking writable Ollama/HF blobs on `--allow-mutable-alias`, and `logical_upper_bound` remains an upper bound on CoW filesystems (APFS/Btrfs/ZFS).

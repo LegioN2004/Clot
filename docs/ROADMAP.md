@@ -6,8 +6,8 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Core
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.1.x` — QA Follow-Up Remediation & Discovery Performance**  
-> This milestone addresses the `origin/agent/qa` (`e928b0d`) follow-up findings atop `agent/dev` (`63a14b2`). **Completing `v0.1.x` is a QA remediation checkpoint, NOT completion of the full ModelVault product specification.**
+> **Active Milestone:** **`v0.2.0` — Safe Interoperability & Migration (`ready_for_QA`)**  
+> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`, including external macOS Sequoia `15.8.3` + real Ollama `0.40.17` `QA-023` PASS). `v0.2.0` (`share`, `rollback`, `move`) is implemented and verified on Linux `x86_64`, and marked `ready_for_QA`.
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Passing all automated Linux `x86_64` checks moves `v0.1.x` to `ready_for_QA`.
@@ -27,11 +27,11 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 | Category | Capability / Item | Status at `agent/dev` (`63a14b2`) | Target Phase | Release Gate / Dependency |
 |---|---|---|---|---|
 | **Core read-only engine** | 5-engine discovery, GGUF v1–v3 parser + memory estimator, 5-stage read-only dedup (`duplicates`), atomic `write_durable` index, 7 CLI commands, `FaultFs`/`SimFs`/`Tape` | Implemented (`v0.1.0`, `QA-001`–`QA-029` + `5c9976a`–`63a14b2`) | **Phase 1: `v0.1.0`** | Complete |
-| **`v0.1.x` QA follow-up** | `QA-030` (`scan --hash` inode counts), `QA-031` (`promote_regular_over_symlink` name preservation), `QA-032` (v1 `malformed_gguf` merge + dead loop removal + raw-JSON test), `QA-033` (double-symlink-to-hardlinks), `PERF-1` (dir-level `Fs.resolve` cache), `OBS-1` (`doctor` `st.dev` dedup) | Open (active remediation target) | **Phase 1.5: `v0.1.x`** | All 6 fixes + regression tests + Blood gates |
-| **Real-host macOS check** | `QA-023` smoke check on macOS Sequoia (`aarch64-apple-darwin`) against a real Ollama `0.40.17` (`manifests-v2/`) installation | Pending external run (unrunnable in Linux WSL2 container) | **Phase 1.5: `v0.1.x`** | External QA Gate (`ready_for_QA` != release-approved) |
-| **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Mitigated via explicit `logical_upper_bound` mode reporting | **Phase 2: `v0.2.0`** | Post-`v0.1.x`; requires pure-Blood probe or approved ADR |
-| **Mutating deduplication** | `modelvault share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `modelvault rollback <tx_id>` | Architected in `docs/ARCHITECTURE.md` §7; unimplemented | **Phase 2: `v0.2.0`** | Gated on `v0.1.x` QA sign-off + `QA-023` |
-| **Model migration** | `modelvault move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Architected in `docs/ARCHITECTURE.md` §7; unimplemented | **Phase 2: `v0.2.0`** | Gated on `v0.1.x` QA sign-off + `QA-023` |
+| **`v0.1.x` QA follow-up** | `QA-030`–`QA-034`, `PERF-1`, `OBS-1` | Complete (`agent/dev` `3951b94`, `origin/agent/qa` `7a9f49f` PASS) | **Phase 1.5: `v0.1.x`** | Complete |
+| **Real-host macOS check** | `QA-023` smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17` (`manifests-v2/`) | **PASS** (user-supplied gate recorded in `origin/agent/qa` `2f318e5` §13) | **Phase 1.5: `v0.1.x`** | Complete |
+| **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Investigated: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP (`ADR-008`); retains `logical_upper_bound` | **Phase 2: `v0.2.0`** | Deferred until upstream `std` or approved FFI ADR |
+| **Mutating deduplication** | `modelvault share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `modelvault rollback <tx_id>` | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + macOS/APFS re-test |
+| **Model migration** | `modelvault move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + cross-FS / macOS re-test |
 | **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Extension-only inventory in `discover`/`list`; `inspect` supports single-file GGUF only | **Phase 3: `v0.3.0+`** | Post-`v0.2.0` (pure-Blood bounded parsers) |
 | **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Manual JSON editing only; no watch mode | **Phase 3: `v0.3.0+`** | `watch` depends on Blood `std` FS-watch or bounded polling |
 | **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (dev perf benchmarks in `tests/bench_tests.blood` and `scripts/bench.sh` remain active) | **Phase 3: `v0.3.0+`** | Downloads depend on Blood `std` HTTP/TLS + crypto status; inference depends on runner interface |
@@ -63,7 +63,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 ---
 
-## Phase 1.5: `v0.1.x` — QA Follow-Up Remediation & Discovery Performance (`Active / Ready for QA upon gate pass`)
+## Phase 1.5: `v0.1.x` — QA Follow-Up Remediation & Discovery Performance (`Complete — Approved @ 3951b94`)
 
 **Dependencies:** Phase 1 (`v0.1.0` at `agent/dev` `63a14b2`) and reviewed `origin/agent/qa` follow-up report (`e928b0d`).  
 **Goal:** Close every open `v0.1.x` functional, observability, and discovery-performance finding without breaking completed `v0.1.0` read-only guarantees or touching real host model stores.
@@ -143,7 +143,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 ---
 
-## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`Gated on v0.1.x QA Sign-Off + QA-023`)
+## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`ready_for_QA` on Linux `x86_64`)
 
 **Entry Criteria / Dependencies:**
 - `v0.1.x` passes external QA re-verification **and** external `QA-023` macOS Sequoia + real Ollama `0.40.17` sign-off.
@@ -152,35 +152,16 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 **Goal:** Enable opt-in mutating storage reclamation (`modelvault share`, `modelvault rollback`) and safe model relocation (`modelvault move`) without violating external engine invariants or losing user data on crash/interrupt.
 
-1. **`modelvault share` (Cross-Engine Weight Deduplication):**
-   - **Dependencies:** `v0.1.x` `dedup.find_duplicates`, `FileIdentity`, `write_durable`, `docs/ARCHITECTURE.md` §7.1–§7.2.
-   - **Acceptance Criteria:**
-     - Defaults to `--dry-run` (zero filesystem mutations); requires explicit `--apply` or `--yes` to link/replace files.
-     - Enforces same-filesystem `FileIdentity.dev` checks for hard links and handles `EXDEV`, `EMLINK`, and `fs.protected_hardlinks` (`EPERM`/`EACCES`) cleanly without altering source or target.
-     - Enforces engine guardrails: never mutates Ollama manifests/DBs or Hugging Face `.locks/`/`blobs/*` in-place, refuses replacing HF `snapshots/<rev>/*` symlinks with hard links unless explicitly opted in, and enforces read-only permissions (or requires `--allow-mutable-alias`) when aliasing immutable Ollama/HF blobs into writable engines.
-     - Re-stats both files (`stat_follow_os`) and stream-verifies full **BLAKE3** equality (plus **SHA-256** when `expected_sha256` is present) immediately before staging; aborts per-group on `FileChangedMidScan`.
-     - Stages sibling backup hard link `<dup>.mv-bak-<nonce>`, persists pre-mutation rollback WAL (`$XDG_STATE_HOME/modelvault/rollback/<tx_id>.json`, `status: "prepared"`) via `write_durable`, atomically swaps `<dup>.mv-link-<nonce>` -> `<dup>` (`Fs.rename_os` + `Fs.sync_dir_os`), verifies matching `FileIdKey`, and marks WAL `status: "committed"`. Supports `--keep-backup` / `--prune-backup` (recording `backup_removed: true`).
-2. **`modelvault rollback <tx_id>` (Transaction Recovery):**
-   - **Dependencies:** `modelvault share` rollback WAL (`rollback/<tx_id>.json`), `write_durable`.
-   - **Acceptance Criteria:**
-     - Restores `<dup>` atomically via inode swap when `<dup>.mv-bak-<nonce>` exists (`backup_removed: false`).
-     - Falls back to verified chunked copy + `write_durable`-style `SyncMode.Ordered` flush + BLAKE3 match from `canonical` when `backup_removed: true`.
-     - Updates transaction WAL state cleanly and exits `1` with actionable diagnostics if neither backup nor matching canonical source exists.
-3. **`modelvault move` (Same-FS & Cross-FS Migration):**
-   - **Dependencies:** `StorageInfo.disk_space`, streaming `BLAKE3` (`1 MiB` reusable buffer), `SyncMode.Ordered`, `docs/ARCHITECTURE.md` §7.3.
-   - **Acceptance Criteria:**
-     - Same-FS moves default to non-clobbering `Fs.link_os(src, final_dst)` + `Fs.remove_os(src)` (never `exists`->`rename_os` TOCTOU races); `--force` explicitly enables `Fs.rename_os` overwrite. Handles `EXDEV` even when `source.dev == dest_parent.dev` (bind mounts/subvolumes).
-     - Explicitly checks and handles symlinks and `nlink > 1` hard-linked sources (`--break-hardlink` required for cross-FS unlinking of one link).
-     - Cross-FS (`EXDEV`) 2-phase protocol passes: (A) `StorageInfo.disk_space` pre-flight check (`available_bytes >= total_group_bytes + reserve_bytes`) -> `O_EXCL` sibling temp copy + `SyncMode.Ordered` -> **on-disk re-read BLAKE3 verification**; (B) source stability re-check (`pre_stat == post_stat` and `stat_follow_os`) across **all** files in the group before any destination commit (`FileChangedMidScan` aborts and cleans temps); (C) atomic destination commit + `sync_dir_os`; (D) source unlink + `sync_dir_os` + atomic `VaultIndex` update.
-     - Groups llama.cpp split shards (`*-NNNNN-of-MMMMM.gguf`) as an atomic multi-file transaction unless `--allow-partial-shard` is specified.
-4. **`FaultFs` & `SimFs` Cut-Sweep Verification (`v0.2.0`):**
-   - **Dependencies:** `src/fs.blood` (`FaultFs`), `std.sim.sim_fs_cut_sweep`.
-   - **Acceptance Criteria:**
-     - Automated `FaultFs` (`ENOSPC`, `EIO`, `EXDEV`, `EMLINK`, `EPERM`, `MutateOnRead`) and `SimFs` `sim_fs_cut_sweep` suites cover every mutating/sync step of `share`, `rollback`, and `move` (single-file and multi-shard), proving zero silent data loss, zero partial-shard stranding, and deterministic recovery.
-5. **CoW Extent Accounting Investigation (`QA-024`):**
-   - **Dependencies:** `StorageInfo`, `DedupReport` / `StorageResult` schemas (`recoverable_bytes_mode`).
-   - **Acceptance Criteria:**
-     - Evaluate whether pure-Blood `std` primitives (or an explicit, user-approved ADR for platform queries) can measure APFS/Btrfs/XFS clone extent sharing accurately without C-struct ABI fragility (`ADR-001`), upgrading beyond `"logical_upper_bound"` only if cross-platform safety and accuracy are proven.
+1. [x] **`modelvault share` (Cross-Engine Weight Deduplication — `src/migrate.blood`):**
+   - Defaults to `--dry-run`; requires `--apply` or `--yes`; handles `EXDEV`, `EMLINK` (`31`), `EPERM`/`EACCES`, HF/Ollama/LM Studio `.part` guardrails, `--allow-mutable-alias`, `--allow-symlink-replace`, pre-link BLAKE3/SHA-256 re-verification, sibling `.mv-bak-*` link, isolated `rollback/<tx_id>.json` WAL via `write_durable`, atomic swap, `--keep-backup`/`--prune-backup`, and refreshes both `canon` and `dup` index metadata (`ADR-008`).
+2. [x] **`modelvault rollback <tx_id>` (Transaction Recovery — `src/migrate.blood`):**
+   - Strict `tx_id` traversal validation, `backup_inode_swap` restore, transparent verified `canonical_copy` fallback when `backup_removed == true`, `symlink_restore` mode, double-rollback rejection, and clear `RollbackFailed` diagnostics.
+3. [x] **`modelvault move` (Same-FS & Cross-FS Migration — `src/migrate.blood`):**
+   - Defaults to `--dry-run`; non-clobbering same-FS `link_os` + `remove_os` (`--force` enables `rename_os`); handles `EXDEV` even when `dev` matches; symlink refusal; `nlink > 1` `--break-hardlink` guard; `StorageInfo` capacity gate; Phase A/B/C/D 2-phase copy + `SyncMode.Ordered` + on-disk re-read BLAKE3 check + `FileChangedMidScan` abort; atomic llama.cpp split-shard group moves (`parse_shard_info` reused from `src/discover.blood`).
+4. [x] **`FaultFs` & `SimFs` Cut-Sweep Verification (`tests/migrate_tests.blood`):**
+   - `7/7` `v0.2.0` tests passing (`65/65` total workspace tests), covering `EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`, `StorageInfo.Fixed`, `ShareCutTarget`, `MoveCutTarget` (`sim_fs_cut_sweep`), and CLI `--json` E2E.
+5. [x] **CoW Extent Accounting Investigation (`QA-024`, `ADR-008`):**
+   - Verified Blood `0.0.25` `std.sys.Stat` and `std.sys.Fs` expose no `st_blocks`, APFS `getattrlist`, or Linux `FIEMAP` primitives; kept `recoverable_bytes_mode: "logical_upper_bound"` pending upstream `std` or approved FFI ADR.
 
 ---
 

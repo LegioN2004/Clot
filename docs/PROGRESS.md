@@ -225,6 +225,39 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 
 ### Known Limitations & Pending External Verification
 
-1. **Pending External Gate (`QA-023`):** Smoke verification of `agent/dev` on **macOS Sequoia (`aarch64-apple-darwin`)** against real **Ollama `0.40.17+` (`manifests-v2/`)** remains pending (`ready_for_QA` != release-approved).
-2. **Platform Coverage:** Built and tested exclusively on `x86_64-unknown-linux-gnu` (WSL2); `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `x86_64-apple-darwin` were neither built nor tested in this environment.
-3. **Scope & Runtime Disclaimers:** Blood `0.0.25` pre-alpha and unaudited `std.hash.Blake3` / `std.crypto.Sha256` disclaimers remain in effect; mutating `v0.2.0+` commands (`share`, `rollback`, `move`, downloads, inference benchmarks) remain gated behind `v0.1.x` QA sign-off and `QA-023`.
+1. **`v0.1.x` Sign-Off Complete (`origin/agent/qa` @ `2f318e5`):** `QA-023` macOS Sequoia (`15.8.3`, `aarch64-apple-darwin`, APFS, real Ollama `0.40.17`) and Linux `x86_64` `QA-034` checks both passed for `agent/dev` @ `3951b94`.
+
+---
+
+## `v0.2.0` — Safe Interoperability & Migration (`ready_for_QA`, 2026-12-29)
+
+- **Scope Delivered:**
+  - `src/model.blood`: Added `ShareAction`, `ShareResult`, `RollbackTx`, `RollbackResult`, `MoveFileOutcome`, `MoveResult`, and `ModelVaultError.{CrossDevice, SafetyRefused, InsufficientSpace, HashMismatch, RollbackFailed}`.
+  - `src/fs.blood`: Added `EMLINK_ERRNO = 31`, `FaultKind.{Emlink, Exists}`, and `FaultOp.Link` (matched by `FaultOp.Write` for backward compatibility).
+  - `src/discover.blood`: Exported canonical `ShardInfo` and `parse_shard_info` reused by `parse_llamacpp_name_tag` and `src/migrate.blood`.
+  - `src/index.blood`: Updated exhaustive `ModelVaultError` match in `cleanup_stale_temp_files`.
+  - `src/migrate.blood`: Implemented `run_share`, `run_rollback`, and `run_move` strictly via `std.sys.Fs` (`ADR-008`), defaulting `share`/`move` to `--dry-run`, isolating rollback WALs adjacent to `--index`, enforcing Ollama/HF/LM Studio `.part` guardrails, handling `EXDEV`/`EMLINK`/`EPERM`/`NoSpace`/`Io`/`Exists`/`MutateOnRead`, running 2-phase cross-FS copy+sync+re-read-BLAKE3+stability-gate+commit for single files and llama.cpp split-shard groups, and refreshing both `canon.path` and `dup.path` in `VaultIndex` after hard-link staging/cleanup.
+  - `src/cli.blood` & `package.blood`: Bumped version to `0.2.0` and wired `share`, `rollback`, and `move` subcommands (preserving global `--json` / `--config` / `--index` / `-q` / `-v`).
+  - `tests/migrate_tests.blood` & `tests/cli_e2e_tests.blood`: Added `7` `v0.2.0` tests (`58 -> 65` root tests total) covering dry-run defaults, `backup_inode_swap` & `canonical_copy` rollback, engine guardrails, `FaultFs` (`EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`), `StorageInfo.Fixed` capacity gates, split-shard atomicity, `SimFs` `sim_fs_cut_sweep` (`ShareCutTarget`, `MoveCutTarget`), and CLI `--json` E2E.
+- **Bugs Caught & Fixed During `v0.2.0` Test Development:**
+  1. Refreshing only `dup.path` after `share`/`rollback` left `canon.path` (`ctime`/`nlink`) stale in `index.json`, causing subsequent `dedup.find_duplicates` runs to exclude `canon` as `file_changed_mid_scan`. Fixed by refreshing both `canon.path` and `dup.path` on commit, rollback, and post-`link_os` failure cleanup (`ADR-008`).
+  2. `FaultOp.Write` collided with `<dst>.mv-tmp-*` during Phase A when targeting Phase C `link_os(tmp, dst)`. Resolved cleanly by adding `FaultOp.Link`.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `blood check` -> `ok: check` (exit `0`)
+  - `blood lint` -> exit `0` (`0` errors, `0` warnings, `0` findings in `src/migrate.blood` & `tests/migrate_tests.blood`; `7` pre-existing `advice` items)
+  - `blood test` -> `65/65` passed (`ok listed=0 picked=65 executed=57 passed=65 failed=0 skipped=0 refused=0 cached=8`)
+  - `blood test --engine vm -k "(VM)"` -> `3/3` passed (`cases=8` each)
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `2,361,736` B (`2.25 MiB`, `--version` -> `0.2.0`)
+  - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, `19/19` passed
+- **`blood bench` (`-O3`, `v0.2.0`):**
+  - `bench_blake3_1mb`: `566,732 ns` (`p95 699,104 ns`, `1,850.2 MB/s`, `2.9 MiB`)
+  - `bench_gguf_parse_header`: `18,849 ns` (`p95 20,915 ns`, `522.9 MB/s`, `2.2 MiB`)
+  - `bench_index_json_100`: `1,123,239 ns` (`p95 2,132,609 ns`, `201.7 MB/s`, `2.8 MiB`)
+  - `bench_index_json_1000`: `11,152,307 ns` (`p95 15,184,362 ns`, `203.2 MB/s`, `10.9 MiB`)
+  - `bench_sha256_1mb`: `617,590 ns` (`p95 863,232 ns`, `1,697.9 MB/s`, `2.9 MiB`)
+  - `bench_xxh64_1mb`: `83,605 ns` (`p95 125,005 ns`, `12,542.0 MB/s`, `2.9 MiB`)
+- **Known Limitations & Remaining Gates:**
+  - `v0.2.0` is `ready_for_QA` on Linux `x86_64` only; macOS Sequoia (`aarch64-apple-darwin`, APFS), `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, and Windows remain **not tested** for `v0.2.0` mutating commands.
+  - `QA-024`: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP extent data; `recoverable_bytes_mode` remains `"logical_upper_bound"`.
+  - `std.sys.Fs` lacks `fchmod`/`chmod` without `std.os.Libc`; `--allow-mutable-alias` warns on writable mode bits instead of altering permissions.
+  - Blood `0.0.25` pre-alpha and unaudited `std.hash.Blake3` / `std.crypto.Sha256` disclaimers remain in effect.

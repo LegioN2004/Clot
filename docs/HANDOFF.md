@@ -1,8 +1,8 @@
 # ModelVault External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Release Scope:** ModelVault `v0.2.0` — QA Remediation (`QA-035`–`QA-041`)  
-**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` (prior `v0.1.x` @ `3951b94` sign-off remains intact; `v0.2.0` awaits QA re-verification & macOS/APFS testing)**  
+**Release Scope:** ModelVault `v0.2.0` — Linux `PASS` Recorded + Non-Blocking Hardening (`QA-REPORT.md` §15.4)  
+**Handoff Status:** **`PASS` on `x86_64-unknown-linux-gnu` (`116079e`, `origin/agent/qa` @ `b4970fa`); macOS Sequoia APFS `v0.2.0` smoke check pending before tagging `v0.2.0` release**  
 **Date:** 2026-12-29
 
 ---
@@ -10,9 +10,9 @@
 ## 1. Git Identity & Reviewed Baselines
 
 - **Repository:** `/workspace/modelvault` (`agent/dev`; `agent/qa` and `main` untouched)
-- **Reviewed QA Verdict:** `origin/agent/qa` @ `48ea80b` (`79a606e` + `48ea80b`, reviewing `b3584d6` — `FAIL`, Changes Requested)
+- **Latest QA Verdict:** `origin/agent/qa` @ `b4970fa` (`d0f6efd` + `b4970fa`, reviewing `116079e` — **`PASS` on `x86_64-unknown-linux-gnu`**, closing `QA-035`–`QA-041`; macOS APFS `v0.2.0` pending)
 - **Intact `v0.1.x` Release Sign-Off:** `agent/dev` @ `3951b94` (`origin/agent/qa` @ `2f318e5`)
-- **Remediation Commits:** Follow directly atop `b3584d6` on `agent/dev` (`git log --oneline b3584d6..HEAD`)
+- **Post-PASS Hardening:** `commit_multi_shard_force_with_backups` gates `restore_dst` on `restore_src` succeeding when `restore_sources` is `true` (surfacing `RollbackIncomplete` warnings instead of overwriting moved source data) and cleans up `created_baks` on post-rename `sync_dir_best_effort` errors; `tests/migrate_tests.blood` adds non-same-path `bad_ts` (regular file + symlink-to-file) and asymmetric `restore_src` `FaultFs` regression coverage.
 - **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees.
 
 ---

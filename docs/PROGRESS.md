@@ -280,5 +280,5 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
   - `blood bench` -> **`6/6` passed** (`-O3`)
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `0` lint findings, **`19/19` passed**
-  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `0.2.0` (`2,382,216` B / `2.27 MiB` prior to 1-line `norm.clone()` cleanup; refreshed on final verify)
-- **Status:** **`ready_for_QA`** on Linux `x86_64` (macOS Sequoia APFS `v0.2.0` and other architectures remain `NOT TESTED`).
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `0.2.0` (`2,382,216` B / `2.27 MiB`)
+- **QA Verdict (`origin/agent/qa` @ `b4970fa`, `docs/QA-REPORT.md` §15):** **`PASS` on `x86_64-unknown-linux-gnu`** for `v0.2.0` (`116079ebfcb88f473a2cdfed095f2fd46d61f477`): `69/69` tests, `3/3` VM, `19/19` `phase0`, `0` lint err/warn, all 7 findings (`QA-035`–`QA-041`) verified fixed via live adversarial CLI battery. macOS Sequoia APFS `v0.2.0` and other architectures remain `NOT TESTED` (required before tagging a `v0.2.0` release).

@@ -1140,6 +1140,46 @@ test "v0.2.0 QA-037 multi-shard --force backup rollback under FaultFs (same-FS a
     assert mig_bytes_eq(std.sys.Fs.read(d1)?.view_of(), old1.view_of())
     assert mig_bytes_eq(std.sys.Fs.read(d2)?.view_of(), old2.view_of())
     assert (std.sys.Fs.list(dst_dir)?).len() == 2
+
+    // 3. Asymmetric restore_src failure: if restoring s1 fails Emlink during partial-failure rollback,
+    //    do NOT clobber moved shard 1 at d1 with bak_paths[0] and surface RollbackIncomplete.
+    let asym_fault = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [
+            modelvault.fs.FaultRule {
+                match_prefix: d2.clone(),
+                op: modelvault.fs.FaultOp.Rename,
+                kind: modelvault.fs.FaultKind.Io,
+                after_calls: 0,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: s1.clone(),
+                op: modelvault.fs.FaultOp.Link,
+                kind: modelvault.fs.FaultKind.Emlink,
+                after_calls: 0,
+                remaining: 1,
+            },
+        ],
+    })
+    let af_err = provide {
+        modelvault.fs.FaultFs(asym_fault.share()),
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: s1.clone(), destination: dst_dir.clone(), apply: true, force: true },
+            g,
+        )
+    }
+    std.sync.Shared.release_mutex(move asym_fault)
+    match af_err {
+        .Err(modelvault.model.ModelVaultError.Io { kind, .. }) => assert kind == "RollbackIncomplete"
+        _ => assert false
+    }
+    assert mig_bytes_eq(std.sys.Fs.read(d1)?.view_of(), p1.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(s2)?.view_of(), p2.view_of())
+    assert mig_bytes_eq(std.sys.Fs.read(d2)?.view_of(), old2.view_of())
     }
 }
 
@@ -1235,12 +1275,28 @@ test "v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash,
         assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(placed))?).kind is .File
         assert mv_ts.moved[0].dest_path == placed
 
-        // Existing regular file with trailing slash must be refused.
+        // Existing regular file with trailing slash must be refused (same-path, non-same-path, and symlink-to-file).
         let bad_ts = try modelvault.migrate.run_move(
-            modelvault.migrate.MoveOptions { source: placed, destination: "${placed}/", apply: true },
+            modelvault.migrate.MoveOptions { source: placed.clone(), destination: "${placed}/", apply: true },
             g,
         )
         assert bad_ts is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        let existing_f = std.path.join(root, "existing_f.gguf")
+        let sym_to_f = std.path.join(root, "sym_to_f.gguf")
+        mig_write_file(existing_f, payload)?
+        std.sys.Fs.symlink(existing_f, sym_to_f)?
+        let bad_ts_other = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: placed.clone(), destination: "${existing_f}/", apply: true },
+            g,
+        )
+        assert bad_ts_other is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        let bad_ts_sym = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: placed.clone(), destination: "${sym_to_f}/", apply: true },
+            g,
+        )
+        assert bad_ts_sym is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(placed))?
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(existing_f))?
 
         // QA-041: run_rollback refuses symlinked backup_path AND regular-file inode swap with identical bytes.
         let r41 = std.path.join(root, "r41")

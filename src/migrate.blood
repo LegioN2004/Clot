@@ -1948,8 +1948,10 @@ priv fn commit_multi_shard_force_with_backups(
 
     if fail_err is .Some(err) {
         let j = renamed_count
+        let rb_notes: Vec<str> = []
         while j > 0 {
             j -= 1
+            let src_ok = true
             if restore_sources {
                 let restore_src = try std.sys.Fs.link_os(
                     std.path.OsPath.from_str(dests[j]),
@@ -1957,8 +1959,14 @@ priv fn commit_multi_shard_force_with_backups(
                 )
                 match restore_src {
                     .Ok(()) => {}
-                    .Err(std.sys.IoError { .. }) => {}
+                    .Err(re) => {
+                        src_ok = false
+                        rb_notes.push("failed restoring source '${rename_from[j]}' (${re.kind.message()}); left moved file intact at '${dests[j]}'")
+                    }
                 }
+            }
+            if !src_ok {
+                continue
             }
             if !bak_paths[j].is_empty() {
                 let restore_dst = try std.sys.Fs.rename_os(
@@ -1967,7 +1975,9 @@ priv fn commit_multi_shard_force_with_backups(
                 )
                 match restore_dst {
                     .Ok(()) => {}
-                    .Err(std.sys.IoError { .. }) => {}
+                    .Err(de) => {
+                        rb_notes.push("failed restoring destination '${dests[j]}' from '${bak_paths[j]}' (${de.kind.message()})")
+                    }
                 }
             } else if sym_targets[j] is .Some(orig_tgt) {
                 let tmp_sym = "${dests[j]}.mv-symrb-${bak_nonce}-${j}"
@@ -1978,7 +1988,10 @@ priv fn commit_multi_shard_force_with_backups(
                     )
                     if sr.is_err() {
                         remove_quiet_one(tmp_sym)
+                        rb_notes.push("failed restoring symlink '${dests[j]}'")
                     }
+                } else {
+                    rb_notes.push("failed staging symlink restore for '${dests[j]}'")
                 }
             } else {
                 remove_quiet_one(dests[j])
@@ -1999,14 +2012,28 @@ priv fn commit_multi_shard_force_with_backups(
                 .Err(_) => {}
             }
         }
+        if !rb_notes.is_empty() {
+            let detail = std.text.join(rb_notes, "; ")
+            return .Err(modelvault.model.ModelVaultError.Io {
+                kind: "RollbackIncomplete",
+                path: dst_parent.clone(),
+                message: "${err.message()}; rollback warnings: $detail",
+            })
+        }
         return .Err(err)
     }
 
     if (try sync_dir_best_effort(dst_parent)) is .Err(se) {
+        if !created_baks.is_empty() {
+            remove_quiet_list(created_baks.view_of())
+        }
         return .Err(se)
     }
     if restore_sources {
         if (try sync_dir_best_effort(src_parent)) is .Err(se) {
+            if !created_baks.is_empty() {
+                remove_quiet_list(created_baks.view_of())
+            }
             return .Err(se)
         }
     }

@@ -2,13 +2,43 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `63a14b229b7a958eb2a4eab0318b0b188dca0ba9` (`63a14b2`, `1b37248..63a14b2`; prior `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8, §9 & §10)  
-**Date:** 2026-12-28  
+**Reviewed Target:** `agent/dev` @ `b910a033b7399028e1130514f8392035c01b794f` (`b910a03`, `63a14b2..b910a03`; prior `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8, §9, §10 & §11)  
+**Date:** 2026-12-29  
 
 ---
 
-## 0. Updated Verification Verdict (`agent/dev` @ `63a14b2`, `1b37248..63a14b2`)
+## 0. Updated Verification Verdict (`agent/dev` @ `b910a03`, `63a14b2..b910a03`)
+
+- **Reviewed Target & Environment:** `agent/dev` @ `b910a033b7399028e1130514f8392035c01b794f` (`b910a03`), verified in isolated detached checkout `/tmp/mv-qa-b910a03-fs8V62` on `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64` (`AMD Ryzen 5 3500U`, `6.73 GiB RAM`, `tmpfs`) with pinned `blood 0.0.25 (store vintage #e480e909)` and `clang version 21.1.8`.
+- **Milestone Decision:** **`PASS`** — Linux `v0.1.x` remediation, `PERF-1` caching, and all canonical/adversarial gates are **verified** (**NOT release-approved** pending external **`QA-023`** macOS Sequoia `aarch64-apple-darwin` + real Ollama `0.40.17` smoke check; non-blocking **`QA-034` Medium** logged).
+- **Finding & Deliverable Status (`63a14b2..b910a03`):**
+  - **Verified Fixed (`6/6`):**
+    - **`QA-030` (`src/ops.blood:456-471, 536-641`):** Unified `record_hashed_entry` + `counted_inodes` across cold (`3/2`), warm (`3/2`), partial-hit hardlink (`4/2`), partial-hit distinct (`5/3`), plain `scan` (`0/0` preserving digests), `--sha256` upgrade (`5/3`), symlink+hardlink (`2/1`), and `MutateOnRead` exclusion.
+    - **`QA-031` (`src/discover.blood:303-305, 358-398`):** `has_structured_model_name` preserves `Ollama` (`manifests/` & `manifests-v2/`), `LmStudio`, and `HuggingFace` names/tags/hashes during regular-file promotion while `LlamaCpp -> Custom` updates stem.
+    - **`QA-032` (`src/ops.blood:439-454, 653-709, 943-956`):** Incremental `scan --path` retains non-covered legacy diagnostics, backfills `gguf_invalid = true`, avoids `/dir_a` vs `/dir_a_other` prefix collisions, scopes `ScanResult.diagnostics` to current roots, and removes the dead `run_duplicates` loop.
+    - **`QA-033` (`src/discover.blood:287-301, 401-460`):** `by_symlink_inode` removed; `s1 -> hl1` + `s2 -> hl2` both promote (`is_symlink: false`, `extra_engines: ["LlamaCpp"]`) and collapse cleanly into `1` `HardLinkedGroup` (`0` recoverable bytes).
+    - **`PERF-1` (`src/discover.blood:291, 307-356, 877-907`, `ADR-007`, `docs/PROGRESS.md:204-206`):** Scan-scoped `dir_resolve_cache` reduces `Fs.resolve` to `O(dirs)` (`<= 4` calls across `40+` files in `2` dirs via `QaResolveProbe`) while preserving `..`/transient-fault/`ENOTSUP`/`QA-020` semantics; `./scripts/bench.sh` `5,000`-file scan latency improved `130.22/134.72 ms -> 90.24/91.61 ms`.
+    - **`OBS-1` (`src/ops.blood:1158-1221, 1861-1909`):** `doctor` `disk_space` deduplicates by `st.dev` with `NotFound`-only ancestor walks (halting on `FaultFs Denied`) and `MemFs` (`dev == 0`) path retention.
+  - **External / Cross-Platform Gates (`BLOCKED` / `NOT TESTED` on Linux):** **`QA-023`** (macOS Sequoia `aarch64-apple-darwin` build + real Ollama `0.40.17+` `manifests-v2/` smoke test) is **`BLOCKED` / `NOT TESTED`**; `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `x86_64-apple-darwin` cross-builds are **`NOT TESTED`**.
+  - **New Finding (`QA-034` — Medium, Open, Non-Blocking for `v0.1.x` full scans):** Incremental `scan --path <symlinked_dir>` (`src/ops.blood:407-450, 673-695`, interacting with `src/fs.blood:148-158` and `src/discover.blood:472-480, 1201`) compares canonicalized entry/diagnostic paths (`real_dir/...`) lexically against unresolved `roots[i].path` (`sym_dir`), failing to evict deleted entries and stale diagnostics (including macOS `/tmp -> /private/tmp` and `sym_parent/sub` vs `real_parent/sub`).
+  - **QA Test Archival & Deferral Notes:**
+    - `tests/qa_v01x_tests.blood` (`1,149` lines, SHA-256 `f7d6078db1c2364d2e95281594921c90f2aa1981bf3231832d1783f9c5a8881d`) was compiled, linted, and passed strictly inside `/tmp/mv-qa-b910a03-fs8V62` (`b910a03`) and archived byte-for-byte on `agent/qa` (`bd89c66` base per `R4` no-merge rule; do **not** run `blood check`/`blood test` against `bd89c66`).
+    - Pre-existing `tests/qa_gguf_cli_tests.blood:443-455` (APFS non-UTF-8 portability) and `std.sys.Random.Fixed` sync remain explicitly deferred to the `v0.2.0` `agent/qa` rebase per `R2`.
+- **Evidence Summary (`b910a03`):**
+  - `(cd phase0 && blood check && blood lint && blood test)` -> exit `0` (`ok: check`, `ok: 0 lint findings`, `19/19` passed: `18` native + `1` VM `T4/18` `cases=8`).
+  - `blood load .` (`exit 0`), `blood check` (`exit 0`), `blood lint` (`exit 0`: `0` err, `0` warn, `7` pre-existing `src/` advice, `0` in `tests/qa_v01x_tests.blood`).
+  - `blood test` (builder `54/54`: `50` native + `4` vm), `blood test --engine vm -k "(VM)"` (`3/3`, `cases=8`), `blood test -k "QA-v01x"` (`7/7` native), combined workspace `blood test` (`61/61`).
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` (`exit 0`, `2,115,976` B / `2.02 MiB`, `--version` -> `0.1.0`), `blood bench` (`exit 0`, `6/6` kernels), `./scripts/bench.sh` (`exit 0`, 8/8 metrics, `512 MiB` hash Max RSS `4,552 KiB` / `4.45 MiB`).
+  - Live adversarial CLI suite: **`44/44`** probes passed (`QA-030`–`QA-033`, `PERF-1`, `OBS-1`, R2 matrix, `posix_spawn` `2 GiB` sparse `inspect` `13.49 MiB` / `512 MiB` `scan --hash` `13.28 MiB` RSS vs `13.44 MiB` `--version` baseline), and 12-item pre/post read-only snapshot parity (`snapshot_identical=True`).
+  - R1 Git/GitHub audit: `origin/agent/dev` == `b910a03`, `origin/agent/qa` == `e928b0d`; `2` unprotected branches; Issue `#1` and unmerged PR `#2` closed (`0` open issues/PRs).
+- **Builder Next Actions (Prioritized):**
+  1. **Close External `QA-023` Gate (Required for Release Approval):** Run `blood test` + real **Ollama `0.40.17+` (`manifests-v2/`)** smoke verification on **macOS Sequoia (`aarch64-apple-darwin`)** before approving `v0.1.x` release.
+  2. **Fix `QA-034` (Medium — `src/ops.blood:407-450, 673-695`):** Canonicalize root paths via `Fs.resolve` (with `std.path.normalize` fallback) in `entry_covered_by_roots`, `diag_covered_by_roots`, and `root_in_list` so incremental `scan --path <symlink>` (including macOS `/tmp -> /private/tmp`) evicts deleted entries and stale diagnostics cleanly.
+  3. **Gate `v0.2.0` Mutating Features:** Keep `share`, `rollback`, and `move` implementation gated until `QA-023` passes (and address `QA-034` before mutating workflows depend on incremental index pruning).
+  4. **Cross-Architecture Verification:** Build and test `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `x86_64-apple-darwin` targets when hardware is available.
+
+### 0.1 Prior Conditional Verdict (`agent/dev` @ `63a14b2`, `1b37248..63a14b2`)
 
 - **Release Decision:** **PASS — Approve `v0.1.0` Read-Only Release** *(conditional only on external macOS `15.8.3` confirmation of `63a14b2` + real Ollama `0.40.17` smoke check)*.
 - **What Closed (`1b37248..63a14b2`):**
@@ -24,7 +54,7 @@
   6. **`OBS-1` (Low — `src/ops.blood:1789-1793` vs `1127-1148`):** `doctor` `disk_space` still emits `6` checks (path-only dedup) vs `storage.disks[]` (`1` disk via `st.dev` dedup).
   7. **`agent/qa` QA Test Suite Sync (`v0.2.0` rebase):** Add `std.sys.Random.Fixed` / `std.sys.Random` to `tests/qa_fs_concurrency_tests.blood` and `tests/qa_gguf_cli_tests.blood`, update the oversized-`MutateOnRead` assertion (`tests/qa_fs_concurrency_tests.blood:398`) for `QA-003` `max_len=65536` clamping, and make `tests/qa_gguf_cli_tests.blood:443-455` APFS-portable (match `e38bc3d` `EINVAL`/`EILSEQ`/`.MacOs` + `MemFs`).
 
-### 0.1 Prior Hold Verdict (`agent/dev` @ `1b37248` + macOS `15.8.3` Re-Test)
+### 0.2 Prior Hold Verdict (`agent/dev` @ `1b37248` + macOS `15.8.3` Re-Test)
 
 - **Release Decision:** **HOLD `v0.1.0` Sign-Off — Changes Requested (`REG-1` HIGH, `REG-2` MEDIUM)** on `agent/dev` @ `1b37248`.
 - **What Closed (`52566df..1b37248`):**
@@ -43,7 +73,7 @@
   2. `list.count` and `storage.logical_bytes == storage.by_format[0].logical_bytes` match resolved-root results (`list.count == 26` and `2,144,198,788` on the macOS fixture spec).
   3. `linked_q8_from_custom.gguf` consolidates with `custom/quants/SmolLM2-135M-Instruct-Q8_0.gguf` (`extra_engines: ["LlamaCpp"]`).
 
-### 0.2 Prior Conditional Verdict (`agent/dev` @ `52566df`)
+### 0.3 Prior Conditional Verdict (`agent/dev` @ `52566df`)
 
 - **Release Decision: PASS — Approve `v0.1.0` Read-Only Release** *(conditional on one real-Ollama `0.40.17` macOS Sequoia smoke check for `QA-023`)*.
 - **Remediation Coverage:** **27/28** findings (`QA-001`–`QA-028`) **Verified Fixed**; **`QA-024`** **Mitigated** via explicit `recoverable_bytes_mode: "logical_upper_bound"` labeling (native APFS/FIEMAP clone detection deferred to `v0.2.0` / platform FFI); all **6** `docs/ARCHITECTURE.md` §7 pre-`v0.2.0` protocol flaws **Verified Resolved**.

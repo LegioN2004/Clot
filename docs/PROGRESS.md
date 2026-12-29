@@ -307,3 +307,23 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `v0.2.0` mutating commands and `v0.3.0` features remain `NOT TESTED` on macOS Sequoia (`aarch64-apple-darwin`, APFS), `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, and Windows.
   - Resumable verified HTTP/TLS downloads (raw `std.sys.Net` + unaudited `std.crypto`) and user-facing inference benchmarking remain deferred pending dedicated ADRs (`ADR-009`).
   - `QA-024` (`logical_upper_bound`) and Blood `0.0.25` pre-alpha / unaudited hash disclaimers remain in effect.
+
+### `v0.3.0` QA Remediation (`QA-042`–`QA-047`, `origin/agent/qa` @ `d4f5354`, 2026-12-29)
+
+- **Reviewed QA Baseline:** `origin/agent/qa` @ `d4f5354` (`4f3afd2` + `d4f5354`, `docs/QA-REPORT.md` §16–§17). New `v0.3.0` features (`2e219a3`, `d29699b`) passed Linux `x86_64` review (`38/38` live CLI probes), while macOS Sequoia APFS (`116079e`) and Linux (`c37ce81`) held release on `QA-042` (High), `QA-043` (Medium), and `QA-045` (Low, APFS).
+- **Fixes Applied (`74 -> 75` root tests total):**
+  1. **`QA-042` (High — `src/migrate.blood`):** ASCII-lowercased all candidate paths in `guardrail_candidates` via `modelvault.model.to_lower_ascii` so case-insensitive filesystems (APFS/NTFS) cannot bypass any `is_ollama_*` / `is_hf_*` guardrail.
+  2. **`QA-043` (Medium — `src/migrate.blood`):** Broadened `is_ollama_blob_path` to protect the entire `/blobs/` subtree (not just `/blobs/sha256-`), protected `/ollama/metadata/` and `/.ollama/metadata/`, and added `collect_ollama_root_prefixes` + `is_ollama_root_internal` protecting `blobs/`, `manifests/`, `manifests-*/`, and `metadata/` under configured `ollama_dir`, `$OLLAMA_MODELS`, and `$HOME/.ollama/models` in both `run_move` and `run_share` without touching `~/.ollama` on disk.
+  3. **`QA-045` (Low — `phase0/tests/phase0_tests.blood`):** Mirrored `e38bc3d` portability pattern in `phase0.tests.T2` (`MockNonUtf8ListFs` on `MemFs` plus graceful `Host` skip when APFS rejects `0xFF` filenames).
+  4. **`QA-044` (Low — `src/model.blood`, `src/cli.blood`, `src/ops.blood`):** Added `MODELVAULT_VERSION = "0.3.0"` as a shared runtime version constant used by `cli.parse_versioned` and `doctor`.
+  5. **`QA-046` (Low — `src/ops.blood`):** Added `MAX_WATCH_INTERVAL_MS = 86_400_000` (24 hours) and `validate_watch_interval_ms`, rejecting `0` and values above `MAX_WATCH_INTERVAL_MS` in both `run_scan_watch` and `run_verify_watch` so `timeout_ns.to_i64()` cannot wrap negative.
+  6. **`QA-047` (Info/Low — `src/ops.blood`):** Acquired the sibling advisory lock in `run_config_init` across both the `exists_os` check and `save_config(..., false)` (preventing self-deadlock while matching `run_config_add_dir`).
+  7. **APFS Clone `saved_bytes` Note (`src/model.blood`, `src/migrate.blood`):** Added `saved_bytes_mode: str = "logical_upper_bound"` to `ShareResult` and qualified `format_share_human` output as `(logical upper bound)`.
+  8. **Regression Tests (`tests/migrate_tests.blood`, `tests/formats_tests.blood`):** Added `v0.3.0 QA-042 and QA-043` test covering mixed/uppercase APFS variants, non-`sha256-` `blobs/` paths, relative `blobs/` paths, configured custom-named `ollama_dir`, `run_share` skipping, and `saved_bytes_mode`; added `QA-046` huge `--interval-ms` assertions for both `scan --watch` and `verify --watch`.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> exit `0` (**`0` errors, `0` warnings, `0` new advice**; only the `7` pre-existing `src/` advice items)
+  - `blood test` -> **`75/75` passed** (`executed=66 cached=9 failed=0 skipped=0 refused=0`)
+  - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> **`2,718,088` B (`2.59 MiB`)**, `--version` -> **`0.3.0`**
+  - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)

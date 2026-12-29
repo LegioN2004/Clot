@@ -1,8 +1,8 @@
 # ModelVault External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Release Scope:** ModelVault `v0.3.0` — Extended Format Inspectors, `config` Subcommand, & `--watch` Mode (atop hardened `v0.2.0` @ `2e219a3`)  
-**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` (`v0.1.x` @ `3951b94` approved; `v0.2.0` @ `116079e` Linux `PASS` @ `origin/agent/qa` `b4970fa`; macOS Sequoia APFS `v0.2.0`/`v0.3.0` pending)**  
+**Release Scope:** ModelVault `v0.3.0` — Extended Format Inspectors, `config` Subcommand, `--watch` Mode, & `QA-042`–`QA-047` Remediation (atop `c37ce81`)  
+**Handoff Status:** **`ready_for_QA` on `x86_64-unknown-linux-gnu` + macOS Sequoia APFS re-verification (`origin/agent/qa` @ `d4f5354` findings addressed)**  
 **Date:** 2026-12-29
 
 ---
@@ -12,24 +12,26 @@
 - **Repository:** `/workspace/modelvault` (`agent/dev`; `agent/qa` and `main` untouched)
 - **Prior QA Verdicts:**
   - `v0.1.x` read-only core: `agent/dev` @ `3951b94` — Final sign-off (`origin/agent/qa` @ `2f318e5`, Linux + macOS Sequoia `QA-023` `PASS`).
-  - `v0.2.0` mutating core (`share`, `rollback`, `move`): `agent/dev` @ `116079e` — **`PASS` on `x86_64-unknown-linux-gnu`** (`origin/agent/qa` @ `b4970fa`, closing `QA-035`–`QA-041`; macOS APFS pending).
-- **New Commits Atop `116079e`:**
-  1. `2e219a3` — `v0.2.0` non-blocking hardening (`docs/QA-REPORT.md` §15.4: gate `restore_dst` on `restore_src` in `commit_multi_shard_force_with_backups`, clean up `created_baks` on post-rename `sync_dir_best_effort` errors, non-same-path + symlink `bad_ts` and asymmetric `restore_src` `FaultFs` test) + Linux `PASS` sync.
-  2. `v0.3.0` feature + docs commits immediately following `2e219a3` (`git log --oneline 116079e..HEAD`).
+  - `v0.2.0` mutating core (`share`, `rollback`, `move`): `agent/dev` @ `116079e` — Linux `PASS` (`origin/agent/qa` @ `b4970fa`), macOS Sequoia APFS `FAIL` (`origin/agent/qa` @ `d4f5354`, §16: `QA-042`–`QA-045`).
+  - `v0.3.0` extended formats/config/watch: `agent/dev` @ `c37ce81` — New `v0.3.0` feature scope **`PASS`** on Linux `x86_64` (`38/38` live CLI probes), release held on inherited `QA-042`, `QA-043`, and `QA-045` (`origin/agent/qa` @ `d4f5354`, §17).
+- **New Commits Atop `c37ce81`:** Run `git log --oneline c37ce81..HEAD` for the `QA-042`–`QA-047` remediation and docs handoff commits.
 - **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees.
 
 ---
 
-## 2. `v0.3.0` Scope Summary (`ADR-009`)
+## 2. `QA-042`–`QA-047` Remediation Summary (Atop `c37ce81`)
 
-| Feature | Files | Key Guarantees |
-|---|---|---|
-| **Safetensors inspector** | `src/formats.blood`, `src/ops.blood`, `src/cli.blood` | `<= 64 MiB` JSON header via zero-copy `std.json.Cursor` (no HashDoS `Map`), zero-alloc `std.bytes.validate_utf8`, overflow-checked `shape * dtype`, overlapping span rejection, `<= 64 KiB` fast path via `parse_safetensors_bytes`, sparse 2 GiB streaming verified. |
-| **ONNX inspector** | `src/formats.blood`, `src/ops.blood`, `src/cli.blood` | Bounded iterative protobuf wire header decoder (`OnnxSource` `64 KiB` `read_at` window + offset skipping, `<= 64 KiB` fast path via `parse_onnx_bytes`), rejects deprecated groups / field 0 / truncated varints / bad UTF-8. |
-| **MLX / Safetensors package dir** | `src/formats.blood`, `src/ops.blood`, `src/cli.blood` | Parses `config.json` and `model.safetensors.index.json` (traversal guard `SafetyRefused`), detects missing shards, reuses `gguf.estimate_memory_with_file_size` for exact GQA KV cache when dims exist, sets `mlx_qualified = true` only on `.mlx` files / `quantization.bits` / explicit MLX metadata. |
-| **Split-shard GGUF `inspect`** | `src/ops.blood` | Aggregates `*-NNNNN-of-MMMMM.gguf` groups (missing indices, arch consistency, combined size/tensors/params/memory estimate) via `@std.Json(omit_empty) shard_group`, preserving backward-compatible `InspectResult.gguf`. |
-| **`modelvault config`** | `src/index.blood`, `src/ops.blood`, `src/cli.blood` | `init` (refuses overwrite without `--force`), `show`, `add-dir` (normalized + deduplicated), `validate` (strict `schema_version = 1`, warns on missing dirs), durable `write_durable` under sibling advisory lock. |
-| **`scan --watch` / `verify --watch`** | `src/ops.blood`, `src/cli.blood` | Bounded cross-platform polling (`--interval-ms`, `--max-cycles`) using `std.sys.Signals` (`SIGINT`/`SIGTERM`), 10 ms early-wakeup safeguard, metadata fingerprint skip to avoid redundant index writes/hashes. |
+| Finding | Severity | Files | Fix |
+|---|---|---|---|
+| **`QA-042`** | **High** | `src/migrate.blood`, `tests/migrate_tests.blood` | ASCII-lowercased all `guardrail_candidates` via `modelvault.model.to_lower_ascii` so case-insensitive APFS/NTFS paths (`Blobs/`, `Manifests-v2/`, `Snapshots/`, `Metadata/`) cannot bypass `QA-035`/`QA-036`. |
+| **`QA-043`** | **Medium** | `src/migrate.blood`, `tests/migrate_tests.blood` | Protected the entire `/blobs/` subtree (not just `/blobs/sha256-`), `/ollama/metadata/` and `/.ollama/metadata/`, plus `blobs/`, `manifests/`, `manifests-*/`, and `metadata/` under configured `ollama_dir`, `$OLLAMA_MODELS`, and `$HOME/.ollama/models` in both `run_move` and `run_share`. |
+| **`QA-045`** | **Low** | `phase0/tests/phase0_tests.blood` | Mirrored `e38bc3d` portability pattern in `phase0.tests.T2` (`MockNonUtf8ListFs` on `MemFs` + graceful `Host` skip on APFS `0xFF` rejection). |
+| **`QA-044`** | **Low** | `src/model.blood`, `src/cli.blood`, `src/ops.blood` | Added `MODELVAULT_VERSION = "0.3.0"` shared by `cli.parse_versioned` and `doctor` (note: `@cli.Command(version: "0.3.0")` stays a literal attribute). |
+| **`QA-046`** | **Low** | `src/ops.blood`, `tests/formats_tests.blood` | Added `MAX_WATCH_INTERVAL_MS = 86_400_000` and `validate_watch_interval_ms`, rejecting `0` and huge intervals so `timeout_ns.to_i64()` cannot wrap negative. |
+| **`QA-047`** | **Info/Low** | `src/ops.blood` | Acquired sibling advisory lock in `run_config_init` across `exists_os` check and `save_config(..., false)` (preventing self-lock while matching `run_config_add_dir`). |
+| **APFS Clone Note** | **Info** | `src/model.blood`, `src/migrate.blood`, `tests/migrate_tests.blood` | Added `saved_bytes_mode: "logical_upper_bound"` to `ShareResult` and qualified `format_share_human` output as `(logical upper bound)`. |
+
+*(Info-level `src/formats.blood` notes — `read_bounded_str` truncation UTF-8 check and conservative `contains("..")` in `is_safe_shard_rel_name` — were left unchanged to keep this remediation tightly scoped.)*
 
 ---
 
@@ -37,26 +39,26 @@
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood check          # PASS: ok: check
-blood lint           # PASS: exit 0 (0 errors, 0 warnings, 0 new advice; 7 pre-existing src/ advice items)
-blood test           # PASS: 74/74 (executed=66 cached=8 failed=0 skipped=0 refused=0)
-blood test --engine vm -k "(VM)"   # PASS: 3/3 (cases=8 each)
-blood build modelvault.main --release --opt 3 -o target/modelvault   # PASS: 2,709,896 B (2.58 MiB), 0.3.0
-blood bench          # PASS: 6/6 kernels (-O3; run prior to lint-only cleanup)
-(cd phase0 && blood check && blood lint && blood test)               # PASS: 19/19, 0 lint findings
+blood check                                                          # PASS: ok: check
+blood lint                                                           # PASS: exit 0 (0 errors, 0 warnings, 0 new advice; 7 pre-existing src/ advice items)
+blood test                                                           # PASS: 75/75 (executed=66 cached=9 failed=0 skipped=0 refused=0)
+blood test --engine vm -k "(VM)"                                     # PASS: 3/3 (cases=8 each)
+blood build modelvault.main --release --opt 3 -o target/modelvault   # PASS: 2,718,088 B (2.59 MiB), 0.3.0
+(cd phase0 && blood check && blood lint && blood test)               # PASS: 19/19 (cached=3), 0 lint findings
 ```
 
 **Platform Coverage:**
 - **`x86_64-unknown-linux-gnu` (WSL2):** Built & tested.
-- **`aarch64-apple-darwin` (macOS Sequoia / APFS), `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not tested for `v0.2.0` mutating commands or `v0.3.0` features.**
+- **`aarch64-apple-darwin` (macOS Sequoia / APFS):** Re-verification required for `v0.2.0` (`QA-042`, `QA-043`, `QA-045`) and `v0.3.0`.
+- **`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows:** **Not tested.**
 
 ---
 
-## 4. QA Verification Checklist (`agent/qa`)
+## 4. QA Re-Verification Checklist (`agent/qa`)
 
-- [ ] **Hardened `v0.2.0` (`2e219a3`):** Audit `commit_multi_shard_force_with_backups` (`restore_src` gate + `created_baks` cleanup on `sync_dir_best_effort` error) and `QA-037`/`QA-040` regression tests in `tests/migrate_tests.blood`.
-- [ ] **Format inspectors (`src/formats.blood`):** Fuzz/adversarially test Safetensors (huge header, overlaps, dtype mismatches, sparse file), ONNX (bad wire types, field 0, truncated varints/lengths), MLX/Safetensors package dirs (missing shards, `../` traversal in `weight_map`, plain `.safetensors` staying `mlx_qualified: false`), and split-shard GGUF aggregation (`missing_shards`, arch mismatch, backward-compatible single-file `InspectResult` JSON).
-- [ ] **`modelvault config`:** Verify `init`, overwrite refusal, `--force`, `add-dir` normalization/dedup, `validate` warnings vs corrupt schema errors, and `FaultFs` atomicity.
-- [ ] **`scan --watch` / `verify --watch`:** Verify `--interval-ms 0` rejection, `--max-cycles 2`, clean `SIGINT`/`SIGTERM` shutdown (`0` exit code on `scan --watch`), and unchanged-index skip behavior.
-- [ ] **Honest deferrals (`ADR-009`):** Confirm HTTP/TLS downloads and user-facing inference benchmarks remain explicitly deferred, `QA-024` stays `logical_upper_bound`, and `v0.1.x` (`3951b94`) sign-off remains intact.
-- [ ] **External platform gate:** macOS Sequoia APFS smoke testing of `v0.2.0` mutating commands (`share`, `rollback`, `move`, `/tmp -> /private/tmp`) + `v0.3.0` inspectors/config/watch.
+- [ ] **`QA-042`:** Confirm `move --apply --force` refuses `Blobs/`, `Blobs/sha256-*`, `Manifests-v2/`, `Manifests/`, `Metadata/`, `.ollama/models/Blobs/`, HF `Blobs/`, and HF `Snapshots/` (Linux + macOS case-insensitive APFS), and `share` skips uppercase `Blobs/` duplicates.
+- [ ] **`QA-043`:** Confirm `move --apply --force` refuses `$OLLAMA_ROOT/blobs/x.gguf`, `cd $OLLAMA_ROOT/blobs && move src rel.gguf`, `$HOME/.ollama/models/blobs/y.gguf`, and custom configured `ollama_dir` (`blobs/`, `manifests-v3/`, `metadata/`).
+- [ ] **`QA-045`:** Confirm `cd phase0 && blood test` passes `19/19` on macOS Sequoia APFS as well as Linux `x86_64`.
+- [ ] **`QA-044` / `QA-046` / `QA-047` / Clone Note:** Confirm `doctor --json` reports `0.3.0`, `scan`/`verify --watch --interval-ms 10000000000000` exits `1`, `config init --force` succeeds under advisory lock, and `share --json` includes `"saved_bytes_mode": "logical_upper_bound"` with `(logical upper bound)` in human output.
+- [ ] **macOS Sequoia APFS Gate:** Smoke-test `v0.2.0` mutating commands + `v0.3.0` inspectors/`config`/`--watch` on case-insensitive APFS (real user model dirs untouched).
+- [ ] **Honest deferrals (`ADR-009`):** HTTP/TLS downloads and user-facing inference benchmarks remain deferred; `QA-024` stays `logical_upper_bound`; `v0.1.x` (`3951b94`) sign-off remains intact.

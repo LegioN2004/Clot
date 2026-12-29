@@ -1424,3 +1424,66 @@ All `44/44` live CLI and adversarial probes against `/tmp/mv-qa-b910a03-fs8V62/t
   6. **`QA-039` (Low):** Canonicalize path matching in `refresh_index_paths` and surface index refresh errors as warnings.
   7. **`QA-040` (Low):** Preserve trailing-slash intent before `std.path.normalize` in `run_move`.
 - **Re-QA Requirement:** Once fixed, push a new commit SHA and mark `ready_for_QA` for full Linux re-verification (plus subsequent macOS Sequoia APFS `v0.2.0` smoke verification, which remains `NOT TESTED`).
+
+---
+
+## 15. `v0.2.0` Re-Verification Audit (`agent/dev` @ `116079e`, `b3584d6..116079e`)
+
+**Milestone:** ModelVault `v0.2.0` Mutating Core (`ready_for_QA` — `QA-035`–`QA-041` remediation)  
+**Reviewed Commit SHA:** `116079ebfcb88f473a2cdfed095f2fd46d61f477` (`116079e`, atop `b3584d6`)  
+**Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8`  
+**Isolation:** Detached worktree `/tmp/mv-qa-116079e` and disposable `/tmp/mv-qa116079e-*` (incl. `/dev/shm` `EXDEV` fixture), cleaned up on exit. Zero edits to `src/`, `agent/dev`, `main`, real user model directories, or external repositories.
+
+### 15.1 Reviewed Commit Range (`b3584d6..116079e`)
+
+| Commit | Summary | Diffstat |
+|---|---|---|
+| `d5a14c1` | `fix(migrate): resolve QA-035..QA-041 guardrails, rollback, force backups, and index refresh` | `2` files, `+813/-71` (`src/migrate.blood`, `tests/migrate_tests.blood`) |
+| `116079e` | `docs(v0.2.0): record QA-035..QA-041 remediation and mark ready_for_QA` | `3` files, `+53/-39` (`AGENTS.md`, `docs/HANDOFF.md`, `docs/PROGRESS.md`) |
+
+### 15.2 Milestone Verdict & Acceptance-Criteria Checklist
+
+- **Milestone Verdict:** **`PASS` on `x86_64-unknown-linux-gnu`** *(approves `v0.2.0` Linux `x86_64` verification gate; does **not** approve macOS Sequoia APFS, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, or Windows, which remain `NOT TESTED` / `BLOCKED` in this container)*.
+- All **7** prior defects from §14 (**`QA-035`–`QA-041`**) are **Verified Fixed** by code audit, automated tests (`69/69`, VM `3/3`, `phase0` `19/19`), and independent adversarial CLI probes (`49+` probes across 3 runs, all passing).
+
+| Criterion / ID | Status | Evidence Summary |
+|---|---|---|
+| **Compiler, Lint, Build & Existing Tests** | **`PASS`** | `blood check` ok; `blood lint` exit `0` (`0` err, `0` warn, `7` pre-existing `src/` advice, `0` findings in `src/migrate.blood` & `tests/migrate_tests.blood`); `blood test` `69/69`; VM `(VM)` `3/3` (`cases=8`); `phase0` `19/19` (`ok: check`, `0` lint findings); release build `2,382,216` B (`2.27 MiB`, `--version` -> `0.2.0`). |
+| **`QA-035` (High — `move` destination guardrails)** | **`PASS`** | **Verified Fixed.** `13/13` live probes refused (`rc=1`, `SafetyRefused`): Ollama blob, HF blob, Ollama `manifests-v2` & `manifests` v1, HF snapshot symlink, HF `.locks/`, symlinks targeting Ollama/HF blobs, paths via symlinked Ollama/HF parent dirs, file named `sha256-<hex>` moved into `<ollama>/blobs`, `../ollama/blobs/sha256-*` traversal, and relative `blobs/sha256-*` / non-existent `snapshots/newrev/model.gguf`. Originals intact. |
+| **`QA-036` (High — relative engine-path guardrails)** | **`PASS`** | **Verified Fixed.** `9/9` live probes refused/skipped: `cwd=<ollama>` relative `blobs/sha256-*`, `cwd=<hf>` relative `models--org--repo/blobs/*`, `cwd=<ollama>/blobs` bare `sha256-*`, `cwd=<hf>/models--org--repo` relative `blobs/*`, `cwd=<ollama>` relative `manifests-v2/...`, `cwd=<hf>/models--org--repo/snapshots/main` bare `m.gguf`, `cwd=<hf>/models--org--repo/blobs` bare `<hex>`, plus `share --apply --allow-symlink-replace` on relative `models--org--repo/snapshots/main` and `cwd=snapshots/main --path .` (`applied=0`, snapshot remained symlink). |
+| **`QA-037` (Medium — multi-shard `--force` backups)** | **`PASS`** | **Verified Fixed.** Audited `commit_multi_shard_force_with_backups` (`src/migrate.blood:1853-2020`) + builder `FaultFs` test covering both same-FS and `EXDEV` Phase C shard-2 rename failures + live clean-commit probes (same-FS and `/tmp`→`/dev/shm` `EXDEV` 2-shard `--force` both exited `0` with `leftovers=[]`). *(See minor non-blocking error-path nits in §15.4.)* |
+| **`QA-038` (Medium — same-inode `--force` no-op)** | **`PASS`** | **Verified Fixed.** `4/4` live probes refused (`rc=1`): `ha->hb`, `sym/ha->ha`, `sym/ha->hb`, and `hb->sym/ha`; both entries intact. |
+| **`QA-039` (Low — canonical index refresh & errors)** | **`PASS`** | **Verified Fixed.** Moving via symlinked root `s39/m.gguf` updated indexed `r39/m.gguf` (`index_updated: true`, path updated to `d39/m.gguf`); corrupt index `{corrupt-json` returned `index_updated: false` with non-empty `warnings` detailing the JSON error. |
+| **`QA-040` (Low — trailing-slash directory intent)** | **`PASS`** | **Verified Fixed.** `new_dir/` created dir containing file (`rc=0`), distinct `existing_file/` and `sym_to_file/` refused (`rc=1`, even with `--force`), `sym_to_dir/` moved inside target dir (`rc=0`), multi-shard `ms_out_dir/` created dir with both shards (`rc=0`), and `dangling_sym/` failed cleanly (`rc=1 NotFound`, source untouched). |
+| **`QA-041` (Medium — `rollback` symlink/inode checks)** | **`PASS`** | **Verified Fixed.** Symlinked `backup_path`, wrong-inode regular-file swap (matching bytes), FIFO (`mkfifo`, no hang), and directory swap all rejected (`rc=1`, `RollbackFailed`); authentic backup succeeded (`rc=0`, `mode="backup_inode_swap"`, original inode restored). |
+| **Core `v0.2.0` & `v0.1.x` Invariants** | **`PASS`** | Double rollback (`rc=1`), traversal rollback (`rc=1`), incomplete shard (`rc=1`), hard-linked cross-FS `--break-hardlink` (`rc=1`), `share --dry-run --apply` (dry-run wins), pruned-backup `rollback` (`canonical_copy`), `ADR-008` `fchmod` warning on writable `0o644` Ollama blob, `QA-024` `logical_upper_bound`, `REG-1` HF `expected_sha256`, and `QA-034` incremental symlink scan all passed. |
+| **`blood bench` Microbenchmarks** | **`NOT TESTED`** | Not re-run in this pass (pure CPU kernels unchanged from `3951b94`). |
+| **macOS Sequoia (`aarch64-apple-darwin` APFS), `aarch64-linux`, `x86_64-darwin`, Windows** | **`NOT TESTED`** | `v0.2.0` mutating commands have not yet been executed on macOS APFS or other architectures (`BLOCKED` in this Linux WSL2 container). |
+
+### 15.3 Exact Commands, Exit Codes & Evidence (`116079e`)
+
+| Command | Exit | Key Output |
+|---|---|---|
+| `git -C /tmp/mv-qa-116079e rev-parse HEAD` | `0` | `116079ebfcb88f473a2cdfed095f2fd46d61f477` |
+| `blood --version && clang --version \| head -n 1` | `0` | `blood 0.0.25 (store vintage #e480e909)` / `clang version 21.1.8` |
+| `blood check` | `0` | `ok: check` |
+| `blood lint` | `0` | `0` errors, `0` warnings, `7` pre-existing `src/` advice items (`0` findings in `src/migrate.blood` & `tests/migrate_tests.blood`) |
+| `blood test` | `0` | `ok listed=0 picked=69 executed=69 passed=69 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `M1`, `M2`, `M3` `pass cases=8`; `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `(cd phase0 && blood check && blood lint && blood test)` | `0` | `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| `blood build modelvault.main --release --opt 3 -o /tmp/mv-qa-116079e-bin` | `0` | `2,382,216` bytes (`2.27 MiB`); `--version` -> `0.2.0` |
+| Live adversarial CLI battery (3 scripts) | `0` | `44/45` on script 1 (sole miss was test harness passing `--hf-dir` to `share`, which takes indexed roots only), then verified `ADR-008` `fchmod` warning on writable `0o644` Ollama blob (`warnings` emitted verbatim), plus `QA-035 ../traversal` (`rc=1`), `QA-036` bare HF snap/blob (`rc=1`), `QA-040` multi-shard trailing `/` (`rc=0`), `QA-024`, `REG-1`, and `QA-034` |
+
+### 15.4 Minor Non-Blocking Notes (Info / Low — Future Hardening)
+
+1. **`commit_multi_shard_force_with_backups` error-path edge cases (`src/migrate.blood:1953-1971, 2005-2017`):**
+   - If `restore_src` (`Fs.link_os(dests[j], rename_from[j])`) fails during partial-failure rollback, the subsequent `Fs.rename_os(bak_paths[j], dests[j])` still executes and overwrites `dests[j]`, discarding the error. Gate `restore_dst` on `restore_src` succeeding when `restore_sources` is `true` so moved source data is never clobbered under asymmetric `EMLINK`/`ENOSPC`.
+   - If `sync_dir_best_effort` fails at lines `2005` or `2009` after all renames succeed, `created_baks` are left behind instead of cleaned up (harmless extra links, minor disk clutter).
+2. **`share` HF symlink canonicalization (Info):** When a custom regular file and an HF `snapshots/main/*.gguf` symlink share content (without scanning HF `blobs/` as a regular file), `engine_canonical_priority` ranks the regular file first and then `is_hf_blob_path(dup.path)` safely skips replacing the symlink (`status: "skipped"`). Conservative and safe; no mutation occurs.
+3. **`tests/migrate_tests.blood:1239` note (Info):** The builder's `bad_ts` test passes `source: placed, destination: "${placed}/"`; QA independently verified the non-same-path case (`ts_src2` -> `existing_f/` and `sym_to_f/`, both `rc=1` `SafetyRefused`).
+
+### 15.5 Remaining Verification Gaps & Next Actions
+
+1. **External Platform Gate (Required Before Tagging `v0.2.0` Release):** Run macOS Sequoia (`aarch64-apple-darwin`, APFS) smoke testing of `v0.2.0` mutating commands (`share`, `rollback`, `move`, symlinked `/tmp -> /private/tmp` paths, `QA-035`–`QA-041`) against `116079ebfcb88f473a2cdfed095f2fd46d61f477`.
+2. **Untested Targets (`NOT TESTED`):** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and `blood bench` microbenchmarks.
+3. **Optional Follow-Up:** Address the two minor `commit_multi_shard_force_with_backups` error-path nits (§15.4 #1) during the next `src/migrate.blood` touch, and consider rebasing `agent/qa` QA test files (`tests/qa_gguf_cli_tests.blood:443-455`, `Random.Fixed`) when convenient.

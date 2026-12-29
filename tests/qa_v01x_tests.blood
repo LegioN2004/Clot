@@ -1,0 +1,1149 @@
+namespace modelvault.tests
+
+// Independent black-box QA acceptance & regression tests for ModelVault v0.1.x (b910a03).
+// All helpers and synthetic fixtures are self-contained and isolated from host model caches.
+
+// ============================================================================
+// Private Independent Helpers & Test Layers
+// ============================================================================
+
+priv fn qa_v01x_push_u32_le(mut b: std.bytes.Bytes, v: u32) {
+    b.push_u32_le(v)
+}
+
+priv fn qa_v01x_push_u64_le(mut b: std.bytes.Bytes, v: u64) {
+    b.push_u64_le(v)
+}
+
+priv fn qa_v01x_valid_gguf(total_len: u64, fill_byte: u8) -> Vec<u8> {
+    let min_len = if total_len < 64 { 64 } else { total_len }
+    let b = std.bytes.Bytes.with_capacity(min_len)
+    b.push_str("GGUF")
+    qa_v01x_push_u32_le(mut b, 3)
+    qa_v01x_push_u64_le(mut b, 0)
+    qa_v01x_push_u64_le(mut b, 0)
+    while b.len() < min_len {
+        b.push_byte(fill_byte)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa_v01x_bad_gguf(total_len: u64) -> Vec<u8> {
+    let min_len = if total_len < 32 { 32 } else { total_len }
+    let b = std.bytes.Bytes.with_capacity(min_len)
+    b.push_str("FUGG")
+    while b.len() < min_len {
+        b.push_byte(0xAA)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa_v01x_safetensors_bytes(tag: str, pad_len: u64) -> Vec<u8> {
+    let hdr = "{\"__metadata__\":{\"qa\":\"$tag\"}}"
+    let b = std.bytes.Bytes.with_capacity(8 + hdr.len() + pad_len)
+    qa_v01x_push_u64_le(mut b, hdr.len())
+    b.push_str(hdr)
+    for _i in 0..pad_len {
+        b.push_byte(0x2A)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa_v01x_ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = std.path.parent_in(std.path.host_flavor(), path) catch {
+        std.NotFound { .. } => "."
+    }
+    if !p.is_empty() && p != "." {
+        std.sys.Fs.make_dir_all(p)?
+    }
+}
+
+priv fn qa_v01x_write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    qa_v01x_ensure_parent(path)?
+    std.sys.Fs.write(path, data)?
+}
+
+priv fn qa_v01x_write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    qa_v01x_ensure_parent(path)?
+    std.sys.write_text(path, text)?
+}
+
+priv fn qa_v01x_hardlink(existing: str, alias: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    qa_v01x_ensure_parent(alias)?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(existing), std.path.OsPath.from_str(alias))?
+}
+
+priv fn qa_v01x_symlink(target: str, link_path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    qa_v01x_ensure_parent(link_path)?
+    std.sys.Fs.symlink(target, link_path)?
+}
+
+priv fn qa_v01x_setup_env(root: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", std.path.join(root, "home"))
+    std.sys.Env.Test.set("XDG_STATE_HOME", std.path.join(root, "xdg_state"))
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", std.path.join(root, "xdg_config"))
+}
+
+priv fn qa_v01x_ollama_manifest(digest_hex: str) -> str {
+    "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\"layers\":[{\"mediaType\":\"application/vnd.ollama.image.model\",\"digest\":\"sha256:$digest_hex\",\"size\":64}]}"
+}
+
+priv fn qa_v01x_has_diag_code(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+    for i in 0..diags.len() {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa_v01x_count_diag(diags: [modelvault.model.ScanDiagnostic], code: str, norm_path: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..diags.len() {
+        if diags[i].code == code && std.path.normalize(diags[i].path) == norm_path {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn qa_v01x_has_extra_engine(entry: modelvault.model.ModelEntry, eng: modelvault.model.EngineKind) -> bool {
+    for i in 0..entry.extra_engines.len() {
+        if entry.extra_engines[i] == eng {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qa_v01x_find_entry_by_path(entries: [modelvault.model.ModelEntry], path: str) -> Option<modelvault.model.ModelEntry> {
+    let norm = std.path.normalize(path)
+    for i in 0..entries.len() {
+        if std.path.normalize(entries[i].path) == norm {
+            return .Some(entries[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn qa_v01x_count_doctor_checks(checks: [modelvault.model.DoctorCheck], name: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..checks.len() {
+        if checks[i].name == name {
+            count += 1
+        }
+    }
+    count
+}
+
+priv struct QaResolveLog {
+    calls: u64 = 0
+    paths: Vec<str> = []
+    fail_next_denied: u64 = 0
+}
+
+priv layer QaResolveProbe(move log: std.sync.Shared<std.sync.Mutex<QaResolveLog>>): std.sys.Fs needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        let should_fail = log.with_mutex { mut s =>
+            s.calls += 1
+            s.paths.push(path.clone())
+            if s.fail_next_denied > 0 {
+                s.fail_next_denied -= 1
+                true
+            } else {
+                false
+            }
+        }
+        if should_fail {
+            fail std.sys.IoError { kind: std.sys.IoKind.Denied, path: path.clone() }
+        }
+        std.sys.Fs.resolve(path)?
+    }
+
+    ..
+}
+
+priv layer QaZeroInodeFs: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        st.inode = 0
+        st.inode_hi = 0
+        st
+    }
+
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat_fd(fd)?
+        st.inode = 0
+        st.inode_hi = 0
+        st
+    }
+
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat_os(path)?
+        st.inode = 0
+        st.inode_hi = 0
+        st
+    }
+
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat_follow_os(path)?
+        st.inode = 0
+        st.inode_hi = 0
+        st
+    }
+
+    ..
+}
+
+// ============================================================================
+// QA-030: scan --hash / --sha256 counters, caching, reset, MutateOnRead, links
+// ============================================================================
+
+test "QA-v01x QA-030 scan hash cold warm partial-hit non-hash reset and sha256 upgrade" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_030_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let root = td.path()
+    let models_dir = td.join("models")?
+    let index_path = td.join("state/index.json")?
+    let alpha = std.path.join(models_dir, "alpha.gguf")
+    let beta = std.path.join(models_dir, "beta.gguf")
+    let alpha_hl = std.path.join(models_dir, "alpha_hl.gguf")
+    let alpha_hl2 = std.path.join(models_dir, "alpha_hl2.gguf")
+    let gamma = std.path.join(models_dir, "gamma.gguf")
+
+    qa_v01x_write_file(alpha, qa_v01x_valid_gguf(96, 0x11))?
+    qa_v01x_write_file(beta, qa_v01x_valid_gguf(96, 0x22))?
+    qa_v01x_hardlink(alpha, alpha_hl)?
+
+    provide { std.sys.Env.Test } {
+        qa_v01x_setup_env(root)
+        let global = modelvault.ops.GlobalOptions {
+            index: .Some(index_path.clone()),
+            quiet: true,
+        }
+
+        // 1. Cold scan: 3 entries sharing 2 physical inodes
+        let r_cold = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            hash: true,
+        }, global)?
+        assert r_cold.models_found == 3
+        assert r_cold.hashed_count == 3
+        assert r_cold.unique_inodes_hashed == 2
+        assert r_cold.unique_inodes_hashed <= r_cold.hashed_count
+        assert r_cold.hashed_count <= r_cold.models_found
+
+        // 2. Warm repeat: all hits from index cache still report 3 / 2
+        let r_warm = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            hash: true,
+        }, global)?
+        assert r_warm.models_found == 3
+        assert r_warm.hashed_count == 3
+        assert r_warm.unique_inodes_hashed == 2
+
+        // 3. Partial-hit: new hardlink to cached inode -> 4 / 2
+        qa_v01x_hardlink(alpha, alpha_hl2)?
+        let r_hl = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            hash: true,
+        }, global)?
+        assert r_hl.models_found == 4
+        assert r_hl.hashed_count == 4
+        assert r_hl.unique_inodes_hashed == 2
+
+        // 4. Partial-hit: new distinct file -> 5 / 3
+        qa_v01x_write_file(gamma, qa_v01x_valid_gguf(96, 0x33))?
+        let r_new = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            hash: true,
+        }, global)?
+        assert r_new.models_found == 5
+        assert r_new.hashed_count == 5
+        assert r_new.unique_inodes_hashed == 3
+
+        let idx_b3 = modelvault.index.load_index(index_path)?
+        assert idx_b3.entries.len() == 5
+        for i in 0..idx_b3.entries.len() {
+            assert idx_b3.entries[i].blake3.is_some()
+            assert idx_b3.entries[i].sha256.is_none()
+        }
+
+        // 5. Non-hash scan resets hashed_count / unique_inodes_hashed to 0 while keeping cached digests
+        let r_nohash = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            hash: false,
+            sha256: false,
+        }, global)?
+        assert r_nohash.models_found == 5
+        assert r_nohash.hashed_count == 0
+        assert r_nohash.unique_inodes_hashed == 0
+
+        let idx_kept = modelvault.index.load_index(index_path)?
+        for i in 0..idx_kept.entries.len() {
+            assert idx_kept.entries[i].blake3.is_some()
+            assert idx_kept.entries[i].sha256.is_none()
+        }
+
+        // 6. --sha256 upgrade on BLAKE3-only cache hashes missing SHA-256 and counts cleanly once
+        let r_sha = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [models_dir.clone()],
+            sha256: true,
+        }, global)?
+        assert r_sha.models_found == 5
+        assert r_sha.hashed_count == 5
+        assert r_sha.unique_inodes_hashed == 3
+
+        let idx_s256 = modelvault.index.load_index(index_path)?
+        assert idx_s256.entries.len() == 5
+        for i in 0..idx_s256.entries.len() {
+            assert idx_s256.entries[i].blake3.is_some()
+            assert idx_s256.entries[i].sha256.is_some()
+        }
+    }
+    }
+}
+
+test "QA-v01x QA-030 FaultFs MutateOnRead exclusion, symlink+hardlink consolidation, and zero-inode fallback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_030f_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let root = td.path()
+    let fault_dir = td.join("fault_models")?
+    let stable_p = std.path.join(fault_dir, "stable.safetensors")
+    let mut_p = std.path.join(fault_dir, "volatile.safetensors")
+    qa_v01x_write_file(stable_p, qa_v01x_safetensors_bytes("stable", 16))?
+    qa_v01x_write_file(mut_p, qa_v01x_safetensors_bytes("volatile", 16))?
+
+    let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: mut_p.clone(),
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead {
+                new_bytes: qa_v01x_safetensors_bytes("mutated_much_longer_payload", 128),
+            },
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    defer std.sync.Shared.release_mutex(move fstate)
+
+    provide { std.sys.Env.Test } {
+        qa_v01x_setup_env(root)
+        let f_handle = fstate.share()
+        provide { modelvault.fs.FaultFs(move f_handle) } {
+            let res = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+                paths: [fault_dir.clone()],
+                hash: true,
+                no_index: true,
+                concurrency: 1,
+            }, modelvault.ops.GlobalOptions { quiet: true })?
+            assert res.models_found == 2
+            assert res.skipped_changed_files == 1
+            assert res.hashed_count == 1
+            assert res.unique_inodes_hashed == 1
+            assert qa_v01x_has_diag_code(res.diagnostics.view_of(), "file_changed_mid_scan")
+        }
+
+        // Symlink + hardlink consolidation counts the shared physical inode once
+        let link_dir = td.join("links")?
+        let hl1 = std.path.join(link_dir, "custom/hl1.safetensors")
+        let hl2 = std.path.join(link_dir, "custom/hl2.safetensors")
+        let sym_dir = std.path.join(link_dir, "sym_only")
+        let sym_hl1 = std.path.join(sym_dir, "alias_hl1.safetensors")
+        qa_v01x_write_file(hl1, qa_v01x_safetensors_bytes("shared", 32))?
+        qa_v01x_hardlink(hl1, hl2)?
+        qa_v01x_symlink(hl1, sym_hl1)?
+
+        let r_link = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [std.path.join(link_dir, "custom"), sym_dir],
+            hash: true,
+            no_index: true,
+        }, modelvault.ops.GlobalOptions { quiet: true })?
+        assert r_link.models_found == 2
+        assert r_link.hashed_count == 2
+        assert r_link.unique_inodes_hashed == 1
+
+        // Fallback when FileIdentity.key() == .None (inode == 0) increments without trap
+        provide { QaZeroInodeFs } {
+            let r_zero = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+                paths: [fault_dir],
+                hash: true,
+                no_index: true,
+            }, modelvault.ops.GlobalOptions { quiet: true })?
+            assert r_zero.models_found == 2
+            assert r_zero.hashed_count == 2
+            assert r_zero.unique_inodes_hashed == 2
+        }
+    }
+    }
+}
+
+// ============================================================================
+// QA-031: promote_regular_over_symlink structured model_name preservation
+// ============================================================================
+
+test "QA-v01x QA-031 promote_regular_over_symlink structured names across Ollama, LmStudio, HF, LlamaCpp, and 3-way chain" {
+    provide { std.sys.Host } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_031_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let real_dir = td.join("real_weights")?
+    let ol_hex = "1111111111111111111111111111111111111111111111111111111111111111"
+    let hf_hex = "2222222222222222222222222222222222222222222222222222222222222222"
+    let chain_hex = "3333333333333333333333333333333333333333333333333333333333333333"
+
+    // 1. Ollama symlink -> Custom regular file
+    let ol_dir = td.join("ollama")?
+    let ol_reg = std.path.join(real_dir, "plain_filename_a.gguf")
+    let ol_blob = std.path.join(ol_dir, "blobs/sha256-$ol_hex")
+    qa_v01x_write_file(ol_reg, qa_v01x_valid_gguf(64, 0x10))?
+    qa_v01x_symlink(ol_reg, ol_blob)?
+    qa_v01x_write_text(
+        std.path.join(ol_dir, "manifests/registry.ollama.ai/qa-ns/ol-structured/q4_0"),
+        qa_v01x_ollama_manifest(ol_hex),
+    )?
+
+    // 2. LmStudio symlink -> LlamaCpp regular file
+    let lms_dir = td.join("lmstudio")?
+    let lcpp_dir = td.join("llamacpp")?
+    let lms_reg = std.path.join(lcpp_dir, "unrelated_stem_b.gguf")
+    let lms_sym = std.path.join(lms_dir, "qa-pub/lms-structured/weights.gguf")
+    qa_v01x_write_file(lms_reg, qa_v01x_valid_gguf(64, 0x20))?
+    qa_v01x_symlink(lms_reg, lms_sym)?
+
+    // 3. HuggingFace symlink -> Custom direct GGUF blob file (via probe_gguf_magic on extra_paths)
+    let hf_dir = td.join("hf")?
+    let hf_repo = std.path.join(hf_dir, "models--qa-org--hf-structured")
+    let hf_blob = std.path.join(hf_repo, "blobs/$hf_hex")
+    let hf_snap = std.path.join(hf_repo, "snapshots/rev42/model.gguf")
+    qa_v01x_write_file(hf_blob, qa_v01x_valid_gguf(64, 0x30))?
+    qa_v01x_symlink("../../blobs/$hf_hex", hf_snap)?
+
+    // 4. LlamaCpp symlink -> Custom regular file (non-structured -> updates to regular stem)
+    let lcpp_sym = std.path.join(lcpp_dir, "old_lcpp_alias.gguf")
+    let lcpp_custom_reg = std.path.join(real_dir, "new_custom_stem.gguf")
+    qa_v01x_write_file(lcpp_custom_reg, qa_v01x_valid_gguf(64, 0x40))?
+    qa_v01x_symlink(lcpp_custom_reg, lcpp_sym)?
+
+    // 5. 3-way chain: Ollama symlink -> LmStudio symlink -> Custom regular file
+    let chain_reg = std.path.join(real_dir, "chain_regular_stem.gguf")
+    let chain_lms_sym = std.path.join(lms_dir, "chain-pub/chain-lms-repo/model.gguf")
+    let chain_ol_blob = std.path.join(ol_dir, "blobs/sha256-$chain_hex")
+    qa_v01x_write_file(chain_reg, qa_v01x_valid_gguf(64, 0x50))?
+    qa_v01x_symlink(chain_reg, chain_lms_sym)?
+    qa_v01x_symlink(chain_lms_sym, chain_ol_blob)?
+    qa_v01x_write_text(
+        std.path.join(ol_dir, "manifests-v2/registry.ollama.ai/chain-ns/chain-model/v2"),
+        qa_v01x_ollama_manifest(chain_hex),
+    )?
+
+    // 6. merge_entry: LmStudio regular first vs HF symlink second; Custom regular first vs Custom symlink second
+    let merge_lms_reg = std.path.join(lms_dir, "merge-pub/merge-repo/shared.gguf")
+    let merge_hf_snap = std.path.join(hf_dir, "models--merge-org--merge-repo/snapshots/main/shared.gguf")
+    qa_v01x_write_file(merge_lms_reg, qa_v01x_valid_gguf(64, 0x60))?
+    qa_v01x_symlink(merge_lms_reg, merge_hf_snap)?
+
+    let custom_dir_2 = td.join("custom_aliases")?
+    let c_reg = std.path.join(real_dir, "primary_custom_name.gguf")
+    let c_sym = std.path.join(custom_dir_2, "secondary_alias_name.gguf")
+    qa_v01x_write_file(c_reg, qa_v01x_valid_gguf(64, 0x70))?
+    qa_v01x_symlink(c_reg, c_sym)?
+
+    provide { std.sys.Env.Empty } {
+        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                ollama_dir: .Some(ol_dir),
+                lmstudio_dir: .Some(lms_dir),
+                hf_cache_dir: .Some(hf_dir),
+                llamacpp_dir: .Some(lcpp_dir),
+                custom_dirs: [real_dir, custom_dir_2],
+            },
+            extra_paths: [hf_blob.clone()],
+            use_env_defaults: false,
+            parse_gguf: false,
+        })
+
+        // Verify Ollama -> Custom promotion
+        let .Some(e1) = qa_v01x_find_entry_by_path(res.entries.view_of(), ol_reg) else {
+            assert false
+            return
+        }
+        assert !e1.is_symlink
+        assert e1.engine == modelvault.model.EngineKind.Custom
+        assert qa_v01x_has_extra_engine(e1, modelvault.model.EngineKind.Ollama)
+        assert e1.model_name == "qa-ns/ol-structured"
+        assert e1.tag_or_revision == "q4_0"
+        assert e1.expected_sha256 == .Some(ol_hex)
+
+        // Verify LmStudio -> LlamaCpp promotion
+        let .Some(e2) = qa_v01x_find_entry_by_path(res.entries.view_of(), lms_reg) else {
+            assert false
+            return
+        }
+        assert !e2.is_symlink
+        assert e2.engine == modelvault.model.EngineKind.LlamaCpp
+        assert qa_v01x_has_extra_engine(e2, modelvault.model.EngineKind.LmStudio)
+        assert e2.model_name == "qa-pub/lms-structured"
+
+        // Verify HuggingFace -> Custom promotion
+        let .Some(e3) = qa_v01x_find_entry_by_path(res.entries.view_of(), hf_blob) else {
+            assert false
+            return
+        }
+        assert !e3.is_symlink
+        assert e3.engine == modelvault.model.EngineKind.Custom
+        assert qa_v01x_has_extra_engine(e3, modelvault.model.EngineKind.HuggingFace)
+        assert e3.model_name == "qa-org/hf-structured"
+        assert e3.tag_or_revision == "rev42"
+        assert e3.expected_sha256 == .Some(hf_hex)
+
+        // Verify LlamaCpp symlink -> Custom regular updates model_name to Custom stem
+        let .Some(e4) = qa_v01x_find_entry_by_path(res.entries.view_of(), lcpp_custom_reg) else {
+            assert false
+            return
+        }
+        assert !e4.is_symlink
+        assert e4.engine == modelvault.model.EngineKind.Custom
+        assert qa_v01x_has_extra_engine(e4, modelvault.model.EngineKind.LlamaCpp)
+        assert e4.model_name == "new_custom_stem"
+
+        // Verify 3-way chain Ollama -> LmStudio -> Custom
+        let .Some(e5) = qa_v01x_find_entry_by_path(res.entries.view_of(), chain_reg) else {
+            assert false
+            return
+        }
+        assert !e5.is_symlink
+        assert e5.engine == modelvault.model.EngineKind.Custom
+        assert qa_v01x_has_extra_engine(e5, modelvault.model.EngineKind.Ollama)
+        assert qa_v01x_has_extra_engine(e5, modelvault.model.EngineKind.LmStudio)
+        assert e5.model_name == "chain-ns/chain-model"
+        assert e5.tag_or_revision == "v2"
+        assert e5.expected_sha256 == .Some(chain_hex)
+
+        // Verify merge_entry keeps first non-empty structured & custom names
+        let .Some(e6) = qa_v01x_find_entry_by_path(res.entries.view_of(), merge_lms_reg) else {
+            assert false
+            return
+        }
+        assert !e6.is_symlink
+        assert e6.engine == modelvault.model.EngineKind.LmStudio
+        assert qa_v01x_has_extra_engine(e6, modelvault.model.EngineKind.HuggingFace)
+        assert e6.model_name == "merge-pub/merge-repo"
+        assert e6.tag_or_revision == "main"
+
+        let .Some(e7) = qa_v01x_find_entry_by_path(res.entries.view_of(), c_reg) else {
+            assert false
+            return
+        }
+        assert !e7.is_symlink
+        assert e7.model_name == "primary_custom_name"
+    }
+    }
+}
+
+// ============================================================================
+// QA-032: Pre-5c9976a raw v1 JSON index, incremental scan, prefix collision, dupes
+// ============================================================================
+
+test "QA-v01x QA-032 raw legacy v1 JSON omitting gguf_invalid across list, incremental scan, prefix collision, and duplicates" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_032_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let root = td.path()
+    let dir_a = td.join("dir_a")?
+    let dir_a_other = td.join("dir_a_other")?
+    let index_path = td.join("state/index.json")?
+
+    let bad_p = std.path.join(dir_a, "bad.gguf")
+    let unparsed_p = std.path.join(dir_a, "unparsed.gguf")
+    let dup1_p = std.path.join(dir_a, "dup1.safetensors")
+    let dup2_p = std.path.join(dir_a, "dup2.safetensors")
+    let other_p = std.path.join(dir_a_other, "fresh.gguf")
+
+    qa_v01x_write_file(bad_p, qa_v01x_bad_gguf(48))?
+    qa_v01x_write_file(unparsed_p, qa_v01x_valid_gguf(64, 0x11))?
+    let dup_bytes = qa_v01x_safetensors_bytes("dup_legacy", 24)
+    qa_v01x_write_file(dup1_p, dup_bytes)?
+    qa_v01x_write_file(dup2_p, dup_bytes)?
+    qa_v01x_write_file(other_p, qa_v01x_valid_gguf(64, 0x22))?
+
+    let st_bad = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(bad_p))?
+    let st_unp = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(unparsed_p))?
+    let st_d1 = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dup1_p))?
+    let st_d2 = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dup2_p))?
+
+    // Hand-craft a raw pre-5c9976a v1 JSON index explicitly omitting "gguf_invalid"
+    let raw_json = "{\n"
+    raw_json.push("  \"schema_version\": 1,\n")
+    raw_json.push("  \"created_at_ns\": 1000,\n")
+    raw_json.push("  \"updated_at_ns\": 2000,\n")
+    raw_json.push("  \"roots\": [\n")
+    raw_json.push("    {\"path\": \"$dir_a\", \"engine\": \"Custom\", \"exists\": true, \"files_found\": 4}\n")
+    raw_json.push("  ],\n")
+    raw_json.push("  \"entries\": [\n")
+    raw_json.push("    {\"id\": \"$bad_p\", \"path\": \"$bad_p\", \"is_symlink\": false, \"size_bytes\": ${st_bad.len}, \"modified_ns\": ${st_bad.modified.ns}, \"changed_ns\": ${st_bad.changed.ns}, \"identity\": {\"dev\": ${st_bad.dev}, \"inode_low\": ${st_bad.inode}, \"inode_high\": ${st_bad.inode_hi}, \"nlink\": ${st_bad.nlink}}, \"engine\": \"Custom\", \"format\": \"Gguf\", \"model_name\": \"bad\", \"tag_or_revision\": \"\"},\n")
+    raw_json.push("    {\"id\": \"$unparsed_p\", \"path\": \"$unparsed_p\", \"is_symlink\": false, \"size_bytes\": ${st_unp.len}, \"modified_ns\": ${st_unp.modified.ns}, \"changed_ns\": ${st_unp.changed.ns}, \"identity\": {\"dev\": ${st_unp.dev}, \"inode_low\": ${st_unp.inode}, \"inode_high\": ${st_unp.inode_hi}, \"nlink\": ${st_unp.nlink}}, \"engine\": \"Custom\", \"format\": \"Gguf\", \"model_name\": \"unparsed\", \"tag_or_revision\": \"\"},\n")
+    raw_json.push("    {\"id\": \"$dup1_p\", \"path\": \"$dup1_p\", \"is_symlink\": false, \"size_bytes\": ${st_d1.len}, \"modified_ns\": ${st_d1.modified.ns}, \"changed_ns\": ${st_d1.changed.ns}, \"identity\": {\"dev\": ${st_d1.dev}, \"inode_low\": ${st_d1.inode}, \"inode_high\": ${st_d1.inode_hi}, \"nlink\": ${st_d1.nlink}}, \"engine\": \"Custom\", \"format\": \"Safetensors\", \"model_name\": \"dup1\", \"tag_or_revision\": \"\"},\n")
+    raw_json.push("    {\"id\": \"$dup2_p\", \"path\": \"$dup2_p\", \"is_symlink\": false, \"size_bytes\": ${st_d2.len}, \"modified_ns\": ${st_d2.modified.ns}, \"changed_ns\": ${st_d2.changed.ns}, \"identity\": {\"dev\": ${st_d2.dev}, \"inode_low\": ${st_d2.inode}, \"inode_high\": ${st_d2.inode_hi}, \"nlink\": ${st_d2.nlink}}, \"engine\": \"Custom\", \"format\": \"Safetensors\", \"model_name\": \"dup2\", \"tag_or_revision\": \"\"}\n")
+    raw_json.push("  ],\n")
+    raw_json.push("  \"diagnostics\": [\n")
+    raw_json.push("    {\"severity\": \"Warning\", \"code\": \"malformed_gguf\", \"path\": \"$bad_p\", \"message\": \"legacy malformed gguf\"}\n")
+    raw_json.push("  ]\n")
+    raw_json.push("}\n")
+    qa_v01x_write_text(index_path, raw_json)?
+
+    provide { std.sys.Env.Test } {
+        qa_v01x_setup_env(root)
+        let global = modelvault.ops.GlobalOptions {
+            index: .Some(index_path.clone()),
+            quiet: true,
+        }
+
+        // 1. list & list --json distinguish [malformed] from unparsed GGUF on legacy index
+        let list_res = modelvault.ops.run_list(modelvault.ops.ListOptions {}, global)?
+        assert list_res.count == 4
+        let .Some(l_bad) = qa_v01x_find_entry_by_path(list_res.entries.view_of(), bad_p) else {
+            assert false
+            return
+        }
+        let .Some(l_unp) = qa_v01x_find_entry_by_path(list_res.entries.view_of(), unparsed_p) else {
+            assert false
+            return
+        }
+        assert l_bad.gguf_invalid
+        assert !l_unp.gguf_invalid
+        let list_human = modelvault.ops.format_list_human(list_res)
+        assert list_human.contains("bad | $bad_p")
+        assert list_human.contains("gguf [malformed]")
+        let list_json = std.json.encode(list_res)
+        assert list_json.contains("\"gguf_invalid\":true")
+
+        // 2. duplicates & duplicates --json run cleanly on legacy index
+        let dup_res = modelvault.ops.run_duplicates(modelvault.ops.DuplicatesOptions {}, global)?
+        assert dup_res.duplicate_groups.len() == 1
+        assert dup_res.total_duplicate_files == 2
+        let dup_json = std.json.encode(dup_res)
+        assert dup_json.contains("\"duplicate_groups\"")
+
+        // 3. Incremental scan on /dir_a_other (prefix collision test against /dir_a)
+        let scan_other = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [dir_a_other.clone()],
+        }, global)?
+        assert scan_other.models_found == 1
+        // ScanResult.diagnostics must be scoped to current scan only
+        assert !qa_v01x_has_diag_code(scan_other.diagnostics.view_of(), "malformed_gguf")
+
+        let idx_after_other = modelvault.index.load_index(index_path)?
+        assert idx_after_other.entries.len() == 5
+        assert qa_v01x_count_diag(idx_after_other.diagnostics.view_of(), "malformed_gguf", std.path.normalize(bad_p)) == 1
+        let .Some(ret_bad) = qa_v01x_find_entry_by_path(idx_after_other.entries.view_of(), bad_p) else {
+            assert false
+            return
+        }
+        let .Some(ret_unp) = qa_v01x_find_entry_by_path(idx_after_other.entries.view_of(), unparsed_p) else {
+            assert false
+            return
+        }
+        assert ret_bad.gguf_invalid
+        assert !ret_unp.gguf_invalid
+
+        // 4. Repeated incremental scan of dir_a_other does not duplicate retained diagnostics
+        let _ = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [dir_a_other.clone()],
+        }, global)?
+        let idx_repeat = modelvault.index.load_index(index_path)?
+        assert qa_v01x_count_diag(idx_repeat.diagnostics.view_of(), "malformed_gguf", std.path.normalize(bad_p)) == 1
+
+        // 5. Repair bad.gguf and rescan dir_a: covered root clears stale malformed_gguf diagnostic
+        qa_v01x_write_file(bad_p, qa_v01x_valid_gguf(64, 0x99))?
+        let scan_repaired = modelvault.ops.run_scan(modelvault.ops.ScanOptions {
+            paths: [dir_a],
+        }, global)?
+        assert !qa_v01x_has_diag_code(scan_repaired.diagnostics.view_of(), "malformed_gguf")
+        let idx_repaired = modelvault.index.load_index(index_path)?
+        assert qa_v01x_count_diag(idx_repaired.diagnostics.view_of(), "malformed_gguf", std.path.normalize(bad_p)) == 0
+        let .Some(fixed_bad) = qa_v01x_find_entry_by_path(idx_repaired.entries.view_of(), bad_p) else {
+            assert false
+            return
+        }
+        assert !fixed_bad.gguf_invalid
+        assert fixed_bad.gguf.is_some()
+    }
+    }
+}
+
+// ============================================================================
+// QA-033: Double-symlink-to-hardlinks, chained symlinks, and dedup collapse
+// ============================================================================
+
+test "QA-v01x QA-033 double-symlink-to-hardlinks, chained symlinks, same-target symlinks, and dedup collapse" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_033_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let custom_dir = td.join("custom")?
+    let lcpp_direct = td.join("llamacpp_direct")?
+    let lcpp_chain = td.join("llamacpp_chain")?
+    let hl1 = std.path.join(custom_dir, "hl1.gguf")
+    let hl2 = std.path.join(custom_dir, "hl2.gguf")
+    let payload = qa_v01x_valid_gguf(128, 0x42)
+    let payload_len = payload.len()
+    qa_v01x_write_file(hl1, payload)?
+    qa_v01x_hardlink(hl1, hl2)?
+
+    // Case A: double-symlink-to-hardlinks (s1 -> hl1, s2 -> hl2)
+    let s1 = std.path.join(lcpp_direct, "s1.gguf")
+    let s2 = std.path.join(lcpp_direct, "s2.gguf")
+    qa_v01x_symlink(hl1, s1)?
+    qa_v01x_symlink(hl2, s2)?
+
+    provide { std.sys.Env.Empty } {
+        let res_direct = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                llamacpp_dir: .Some(lcpp_direct.clone()),
+                custom_dirs: [custom_dir.clone()],
+            },
+            use_env_defaults: false,
+            parse_gguf: false,
+        })
+        assert res_direct.entries.len() == 2
+        let .Some(e1) = qa_v01x_find_entry_by_path(res_direct.entries.view_of(), hl1) else {
+            assert false
+            return
+        }
+        let .Some(e2) = qa_v01x_find_entry_by_path(res_direct.entries.view_of(), hl2) else {
+            assert false
+            return
+        }
+        assert !e1.is_symlink && !e2.is_symlink
+        assert qa_v01x_has_extra_engine(e1, modelvault.model.EngineKind.LlamaCpp)
+        assert qa_v01x_has_extra_engine(e2, modelvault.model.EngineKind.LlamaCpp)
+
+        // Dedup on promoted [hl1, hl2]: 1 HardLinkedGroup, 0 recoverable bytes
+        let rep_hl = modelvault.dedup.find_duplicates(res_direct.entries.view_of(), 1)
+        assert rep_hl.hard_linked_groups.len() == 1
+        assert rep_hl.hard_linked_groups[0].paths.len() == 2
+        assert rep_hl.duplicate_groups.len() == 0
+        assert rep_hl.total_recoverable_bytes == 0
+        assert rep_hl.unique_physical_bytes == payload_len
+
+        // Unpromoted [s1, s2] when Custom is not scanned collapses physical inode with 0 recoverable bytes
+        let res_sym_only = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                llamacpp_dir: .Some(lcpp_direct),
+            },
+            use_env_defaults: false,
+            parse_gguf: false,
+        })
+        assert res_sym_only.entries.len() == 2
+        assert res_sym_only.entries[0].is_symlink && res_sym_only.entries[1].is_symlink
+        let rep_sym = modelvault.dedup.find_duplicates(res_sym_only.entries.view_of(), 1)
+        assert rep_sym.duplicate_groups.len() == 0
+        assert rep_sym.total_recoverable_bytes == 0
+        assert rep_sym.unique_physical_bytes == payload_len
+
+        // Case B: chained symlinks (c1 -> c2 -> hl1, c3 -> hl2)
+        let c2 = std.path.join(lcpp_chain, "c2.gguf")
+        let c1 = std.path.join(lcpp_chain, "c1.gguf")
+        let c3 = std.path.join(lcpp_chain, "c3.gguf")
+        qa_v01x_symlink(hl1, c2)?
+        qa_v01x_symlink(c2, c1)?
+        qa_v01x_symlink(hl2, c3)?
+
+        let res_chain = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                llamacpp_dir: .Some(lcpp_chain),
+                custom_dirs: [custom_dir],
+            },
+            use_env_defaults: false,
+            parse_gguf: false,
+        })
+        assert res_chain.entries.len() == 2
+        let .Some(ce1) = qa_v01x_find_entry_by_path(res_chain.entries.view_of(), hl1) else {
+            assert false
+            return
+        }
+        let .Some(ce2) = qa_v01x_find_entry_by_path(res_chain.entries.view_of(), hl2) else {
+            assert false
+            return
+        }
+        assert !ce1.is_symlink && !ce2.is_symlink
+        assert qa_v01x_has_extra_engine(ce1, modelvault.model.EngineKind.LlamaCpp)
+        assert qa_v01x_has_extra_engine(ce2, modelvault.model.EngineKind.LlamaCpp)
+
+        // Case C: same-target symlinks via symlinked directory consolidate via by_canon
+        let real_sub = td.join("real_sub")?
+        let sym_sub = td.join("sym_sub")?
+        let target_w = std.path.join(real_sub, "shared_target.gguf")
+        qa_v01x_write_file(target_w, qa_v01x_valid_gguf(64, 0x55))?
+        qa_v01x_symlink(real_sub, sym_sub)?
+
+        let lms_same = td.join("lms_same")?
+        let lcpp_same = td.join("lcpp_same")?
+        qa_v01x_symlink(std.path.join(sym_sub, "shared_target.gguf"), std.path.join(lms_same, "p/r/w.gguf"))?
+        qa_v01x_symlink(target_w, std.path.join(lcpp_same, "w2.gguf"))?
+
+        let res_same = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                lmstudio_dir: .Some(lms_same),
+                llamacpp_dir: .Some(lcpp_same),
+            },
+            use_env_defaults: false,
+            parse_gguf: false,
+        })
+        assert res_same.entries.len() == 1
+        assert qa_v01x_has_extra_engine(res_same.entries[0], modelvault.model.EngineKind.LlamaCpp)
+    }
+    }
+}
+
+// ============================================================================
+// PERF-1: O(dirs) resolve cache, dotdot fallback, MemFs ENOSYS, faults, QA-020
+// ============================================================================
+
+test "QA-v01x PERF-1 independent resolve probe O(dirs), HF blobs reuse, dotdot fallback, between-scan swap, transient fault, MemFs ENOSYS, and QA-020" {
+    provide { std.sys.Host } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_perf1_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let dir_a = td.join("dir_a")?
+    let dir_b_real = td.join("dir_b_real")?
+    let dir_b_sym = td.join("dir_b_sym")?
+    for i in 0..22u64 {
+        qa_v01x_write_file(std.path.join(dir_a, "m_${i}.safetensors"), qa_v01x_safetensors_bytes("a$i", 8))?
+        qa_v01x_write_file(std.path.join(dir_b_real, "n_${i}.safetensors"), qa_v01x_safetensors_bytes("b$i", 8))?
+    }
+    qa_v01x_symlink(dir_b_real, dir_b_sym)?
+
+    provide { std.sys.Env.Empty } {
+        // 1. 44 regular files across 2 dirs (including symlinked parent) -> <= 4 Fs.resolve calls
+        let log1 = std.sync.Shared.new_mutex(QaResolveLog {})
+        defer std.sync.Shared.release_mutex(move log1)
+        let h1 = log1.share()
+
+        let res_44 = provide { QaResolveProbe(move h1) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [dir_a.clone(), dir_b_sym.clone()],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert res_44.entries.len() == 44
+        let calls_44 = log1.with_mutex { s => s.calls }
+        assert calls_44 <= 4
+
+        // Verify canonical parity against direct Fs.resolve for symlinked parent dir
+        let resolved_b_dir = std.sys.Fs.resolve(dir_b_real)?
+        let expected_b0 = std.path.normalize(std.path.join(resolved_b_dir, "n_0.safetensors"))
+        let .Some(found_b0) = qa_v01x_find_entry_by_path(res_44.entries.view_of(), expected_b0) else {
+            assert false
+            return
+        }
+        assert !found_b0.is_symlink
+
+        // 2. HF blobs/ dir reuse + QA-020 escape confinement
+        let hf_root = td.join("hf_cache")?
+        let hf_repo = std.path.join(hf_root, "models--qa--perf")
+        let outside_dir = td.join("outside_blobs")?
+        let escape_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        qa_v01x_write_file(std.path.join(outside_dir, escape_hex), qa_v01x_safetensors_bytes("esc", 8))?
+        qa_v01x_symlink(
+            "../../../../outside_blobs/$escape_hex",
+            std.path.join(hf_repo, "snapshots/rev1/escape.safetensors"),
+        )?
+
+        for i in 0..12u64 {
+            let hx = if i < 10 {
+                "000000000000000000000000000000000000000000000000000000000000000$i"
+            } else {
+                "00000000000000000000000000000000000000000000000000000000000000$i"
+            }
+            qa_v01x_write_file(std.path.join(hf_repo, "blobs/$hx"), qa_v01x_safetensors_bytes("hf$i", 8))?
+            qa_v01x_symlink(
+                "../../blobs/$hx",
+                std.path.join(hf_repo, "snapshots/rev1/w_${i}.safetensors"),
+            )?
+        }
+
+        let log_hf = std.sync.Shared.new_mutex(QaResolveLog {})
+        defer std.sync.Shared.release_mutex(move log_hf)
+        let h_hf = log_hf.share()
+
+        let res_hf = provide { QaResolveProbe(move h_hf) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    hf_cache_dir: .Some(hf_root),
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert res_hf.entries.len() == 13
+        let blobs_resolve_calls = log_hf.with_mutex { s =>
+            let c: u64 = 0
+            for i in 0..s.paths.len() {
+                if s.paths[i].ends_with("/blobs") {
+                    c += 1
+                }
+            }
+            c
+        }
+        assert blobs_resolve_calls == 1
+
+        let .Some(esc_e) = qa_v01x_find_entry_by_path(
+            res_hf.entries.view_of(),
+            std.path.join(hf_repo, "snapshots/rev1/escape.safetensors"),
+        ) else {
+            assert false
+            return
+        }
+        assert esc_e.expected_sha256.is_none()
+
+        let .Some(legit_e) = qa_v01x_find_entry_by_path(
+            res_hf.entries.view_of(),
+            std.path.join(hf_repo, "snapshots/rev1/w_0.safetensors"),
+        ) else {
+            assert false
+            return
+        }
+        assert legit_e.expected_sha256 == .Some("0000000000000000000000000000000000000000000000000000000000000000")
+
+        // 3. ".." fallback triggers direct per-file Fs.resolve instead of cached dir resolve
+        let dotdot_dir = td.join("dotdot_dir")?
+        qa_v01x_write_file(std.path.join(dotdot_dir, "m..1.safetensors"), qa_v01x_safetensors_bytes("d1", 8))?
+        qa_v01x_write_file(std.path.join(dotdot_dir, "m..2.safetensors"), qa_v01x_safetensors_bytes("d2", 8))?
+        qa_v01x_write_file(std.path.join(dotdot_dir, "m..3.safetensors"), qa_v01x_safetensors_bytes("d3", 8))?
+
+        let log_dd = std.sync.Shared.new_mutex(QaResolveLog {})
+        defer std.sync.Shared.release_mutex(move log_dd)
+        let h_dd = log_dd.share()
+        let res_dd = provide { QaResolveProbe(move h_dd) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [dotdot_dir.clone()],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert res_dd.entries.len() == 3
+        let calls_dd = log_dd.with_mutex { s => s.calls }
+        assert calls_dd == 3
+
+        // 4. Scan-scoped cache observes between-scan symlink swap
+        let swap_v1 = td.join("swap_v1")?
+        let swap_v2 = td.join("swap_v2")?
+        let swap_link = td.join("swap_link")?
+        qa_v01x_write_file(std.path.join(swap_v1, "v1.gguf"), qa_v01x_valid_gguf(64, 0x01))?
+        qa_v01x_write_file(std.path.join(swap_v2, "v2.gguf"), qa_v01x_valid_gguf(64, 0x02))?
+        qa_v01x_symlink(swap_v1, swap_link)?
+
+        let s_opts = modelvault.discover.DiscoveryOptions {
+            config: modelvault.model.VaultConfig {
+                custom_dirs: [swap_link.clone()],
+            },
+            use_env_defaults: false,
+            parse_gguf: false,
+        }
+        let r_sw1 = modelvault.discover.discover_models(s_opts)
+        assert r_sw1.entries.len() == 1
+        assert r_sw1.entries[0].model_name == "v1"
+
+        std.sys.Fs.remove(swap_link)?
+        qa_v01x_symlink(swap_v2, swap_link)?
+        let r_sw2 = modelvault.discover.discover_models(s_opts)
+        assert r_sw2.entries.len() == 1
+        assert r_sw2.entries[0].model_name == "v2"
+
+        // 5. Transient Fs.resolve error is NOT cached within a scan or across scans
+        let trans_dir = td.join("trans_dir")?
+        qa_v01x_write_file(std.path.join(trans_dir, "t1.safetensors"), qa_v01x_safetensors_bytes("t1", 8))?
+        qa_v01x_write_file(std.path.join(trans_dir, "t2.safetensors"), qa_v01x_safetensors_bytes("t2", 8))?
+        qa_v01x_write_file(std.path.join(trans_dir, "t3.safetensors"), qa_v01x_safetensors_bytes("t3", 8))?
+
+        let t_log = std.sync.Shared.new_mutex(QaResolveLog { fail_next_denied: 1 })
+        defer std.sync.Shared.release_mutex(move t_log)
+        let th_log = t_log.share()
+
+        let r_trans = provide { QaResolveProbe(move th_log) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [trans_dir.clone()],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert r_trans.entries.len() == 3
+        // t1 fails resolve_dir_cached (1), falls back to Fs.resolve(t1) (2);
+        // t2 calls resolve_dir_cached again and succeeds (3); t3 hits cache (0).
+        let t_calls = t_log.with_mutex { s => s.calls }
+        assert t_calls == 3
+
+        // Also verify a scan whose resolve calls all fail still leaves subsequent scan able to resolve
+        let t_log2 = std.sync.Shared.new_mutex(QaResolveLog { fail_next_denied: 2 })
+        defer std.sync.Shared.release_mutex(move t_log2)
+        let th_log2 = t_log2.share()
+        let r_trans_a = provide { QaResolveProbe(move th_log2) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [td.join("trans_single")?],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert r_trans_a.entries.len() == 0
+
+        let single_dir = td.join("trans_single_real")?
+        qa_v01x_write_file(std.path.join(single_dir, "s1.safetensors"), qa_v01x_safetensors_bytes("s1", 8))?
+        let t_log3 = std.sync.Shared.new_mutex(QaResolveLog { fail_next_denied: 2 })
+        defer std.sync.Shared.release_mutex(move t_log3)
+        let th_log3 = t_log3.share()
+        let r_trans_b = provide { QaResolveProbe(move th_log3) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [single_dir.clone()],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert r_trans_b.entries.len() == 1
+        let t_log4 = std.sync.Shared.new_mutex(QaResolveLog { fail_next_denied: 0 })
+        defer std.sync.Shared.release_mutex(move t_log4)
+        let th_log4 = t_log4.share()
+        let r_trans_c = provide { QaResolveProbe(move th_log4) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: [single_dir],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert r_trans_c.entries.len() == 1
+        let t_calls_c = t_log4.with_mutex { s => s.calls }
+        assert t_calls_c == 1
+    }
+
+    // 6. MemFs ENOTSUP / ENOSYS avoids redundant second Fs.resolve per file
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        qa_v01x_write_file("/mem_perf/one.safetensors", qa_v01x_safetensors_bytes("m1", 8))?
+        let m_log = std.sync.Shared.new_mutex(QaResolveLog {})
+        defer std.sync.Shared.release_mutex(move m_log)
+        let mh = m_log.share()
+
+        let r_mem = provide { QaResolveProbe(move mh) } {
+            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                config: modelvault.model.VaultConfig {
+                    custom_dirs: ["/mem_perf"],
+                },
+                use_env_defaults: false,
+                parse_gguf: false,
+            })
+        }
+        assert r_mem.entries.len() == 1
+        let m_calls = m_log.with_mutex { s => s.calls }
+        assert m_calls == 1
+    }
+    }
+}
+
+// ============================================================================
+// OBS-1: doctor disk_space deduplication, FaultFs Denied halt, MemFs dev == 0
+// ============================================================================
+
+test "QA-v01x OBS-1 doctor disk_space deduplication, FaultFs Denied ancestor halt, and MemFs dev==0 retention" {
+    provide { std.sys.Host, std.tasks.PoolTasks, modelvault.fs.StorageInfo.Host } {
+    let td = std.r#test.TempDir.new_in("/tmp", "qa_v01x_obs1_")?
+    defer std.r#test.TempDir.close_quiet(move td)
+
+    let root = td.path()
+    let r1 = td.join("roots/r1")?
+    let r2 = td.join("roots/r2")?
+    let existing_idx_dir = td.join("existing_state")?
+    std.sys.Fs.make_dir_all(r1)?
+    std.sys.Fs.make_dir_all(r2)?
+    std.sys.Fs.make_dir_all(existing_idx_dir)?
+
+    provide { std.sys.Env.Test } {
+        qa_v01x_setup_env(root)
+
+        // 1. Multiple --path roots + non-existent --index parent on same FS -> 1 disk_space check
+        let missing_idx = td.join("no_such_a/no_such_b/index.json")?
+        let d_missing = modelvault.ops.run_doctor(
+            modelvault.ops.DoctorOptions { paths: [r1.clone(), r2.clone()] },
+            modelvault.ops.GlobalOptions { index: .Some(missing_idx), quiet: true },
+        )
+        assert qa_v01x_count_doctor_checks(d_missing.checks.view_of(), "disk_space") == 1
+
+        // 2. Multiple --path roots + existing --index parent on same FS -> 1 disk_space check
+        let existing_idx = std.path.join(existing_idx_dir, "index.json")
+        let d_existing = modelvault.ops.run_doctor(
+            modelvault.ops.DoctorOptions { paths: [r1.clone(), r2.clone()] },
+            modelvault.ops.GlobalOptions { index: .Some(existing_idx), quiet: true },
+        )
+        assert qa_v01x_count_doctor_checks(d_existing.checks.view_of(), "disk_space") == 1
+
+        // 3. FaultFs Denied on ancestor halts ancestor walk instead of collapsing with r1
+        let blocked_anc = td.join("blocked_anc")?
+        std.sys.Fs.make_dir_all(blocked_anc)?
+        let blocked_idx = std.path.join(blocked_anc, "missing_child/index.json")
+        let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+            rules: [modelvault.fs.FaultRule {
+                match_prefix: blocked_anc,
+                op: modelvault.fs.FaultOp.Stat,
+                kind: modelvault.fs.FaultKind.Denied,
+                after_calls: 0,
+                remaining: 4,
+            }],
+        })
+        defer std.sync.Shared.release_mutex(move fstate)
+        let fh = fstate.share()
+
+        let d_denied = provide {
+            modelvault.fs.FaultFs(move fh),
+            modelvault.fs.StorageInfo.Fixed(modelvault.model.DiskSpace {
+                available: true,
+                total_bytes: 100_000_000_000,
+                free_bytes: 50_000_000_000,
+                available_bytes: 50_000_000_000,
+            }),
+        } {
+            modelvault.ops.run_doctor(
+                modelvault.ops.DoctorOptions { paths: [r1] },
+                modelvault.ops.GlobalOptions { index: .Some(blocked_idx), quiet: true },
+            )
+        }
+        assert qa_v01x_count_doctor_checks(d_denied.checks.view_of(), "disk_space") == 2
+    }
+
+    // 4. MemFs st.dev == 0 preserves distinct root and index parent paths
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        modelvault.fs.StorageInfo.Fixed(modelvault.model.DiskSpace {
+            available: true,
+            total_bytes: 10_000_000_000,
+            free_bytes: 8_000_000_000,
+            available_bytes: 8_000_000_000,
+        }),
+    } {
+        std.sys.Fs.make_dir_all("/mem_obs/alpha")?
+        std.sys.Fs.make_dir_all("/mem_obs/beta")?
+        let d_mem = modelvault.ops.run_doctor(
+            modelvault.ops.DoctorOptions { paths: ["/mem_obs/alpha", "/mem_obs/beta"] },
+            modelvault.ops.GlobalOptions { index: .Some("/mem_obs/state/index.json"), quiet: true },
+        )
+        assert qa_v01x_count_doctor_checks(d_mem.checks.view_of(), "disk_space") == 3
+    }
+    }
+}

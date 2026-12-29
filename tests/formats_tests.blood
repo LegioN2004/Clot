@@ -1,0 +1,489 @@
+namespace modelvault.tests
+
+// v0.3.0 test suite:
+// - Safetensors bounded parser & adversarial header checks
+// - ONNX protobuf wire header parser & adversarial checks
+// - MLX / Safetensors package directory inspector (config.json, shard index, MLX qualification, missing/traversal shards)
+// - Split-shard GGUF aggregation in `modelvault inspect`
+// - `modelvault config` (`init`, `show`, `add-dir`, `validate`, FaultFs)
+// - `scan --watch` & `verify --watch` with `std.sys.Signals.Test`
+// - CLI E2E JSON & human output coverage
+
+priv fn fmt_make_safetensors(header_json: str, payload_len: u64, fill: u8) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(8 + header_json.len() + payload_len)
+    b.push_u64_le(header_json.len())
+    b.push_str(header_json)
+    for _i in 0..payload_len {
+        b.push_byte(fill)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn fmt_push_varint(mut b: std.bytes.Bytes, v: u64) {
+    let cur = v
+    loop {
+        let low = (cur & 0x7Fu64).to_u8()
+        cur = cur >> 7
+        if cur == 0 {
+            b.push_byte(low)
+            break
+        }
+        b.push_byte(low | 0x80u8)
+    }
+}
+
+priv fn fmt_push_tag(mut b: std.bytes.Bytes, field_num: u64, wire: u64) {
+    fmt_push_varint(mut b, (field_num << 3) | wire)
+}
+
+priv fn fmt_push_len_bytes(mut b: std.bytes.Bytes, field_num: u64, data: [u8]) {
+    fmt_push_tag(mut b, field_num, 2)
+    fmt_push_varint(mut b, data.len)
+    b.push_bytes(data)
+}
+
+priv fn fmt_push_len_str(mut b: std.bytes.Bytes, field_num: u64, s: str) {
+    fmt_push_tag(mut b, field_num, 2)
+    fmt_push_varint(mut b, s.len())
+    b.push_str(s)
+}
+
+priv fn fmt_build_sample_onnx() -> Vec<u8> {
+    // TensorProto 1: packed dims [2, 3], data_type=1 (FLOAT), name="w1", raw_data=24 bytes
+    let t1 = std.bytes.Bytes.new()
+    let t1_dims = std.bytes.Bytes.new()
+    fmt_push_varint(mut t1_dims, 2)
+    fmt_push_varint(mut t1_dims, 3)
+    fmt_push_len_bytes(mut t1, 1, t1_dims.view_of())
+    fmt_push_tag(mut t1, 2, 0)
+    fmt_push_varint(mut t1, 1)
+    fmt_push_len_str(mut t1, 8, "w1")
+    let raw1 = std.bytes.Bytes.with_capacity(24)
+    for _i in 0..24 { raw1.push_byte(0x01) }
+    fmt_push_len_bytes(mut t1, 9, raw1.view_of())
+
+    // TensorProto 2: repeated dims [4], data_type=10 (FLOAT16), name="b1", raw_data=8 bytes
+    let t2 = std.bytes.Bytes.new()
+    fmt_push_tag(mut t2, 1, 0)
+    fmt_push_varint(mut t2, 4)
+    fmt_push_tag(mut t2, 2, 0)
+    fmt_push_varint(mut t2, 10)
+    fmt_push_len_str(mut t2, 8, "b1")
+    let raw2 = std.bytes.Bytes.with_capacity(8)
+    for _i in 0..8 { raw2.push_byte(0x02) }
+    fmt_push_len_bytes(mut t2, 9, raw2.view_of())
+
+    // GraphProto: 2 nodes, name="main_graph", 2 initializers, 1 input, 1 output
+    let g = std.bytes.Bytes.new()
+    fmt_push_len_str(mut g, 2, "main_graph")
+    fmt_push_len_str(mut g, 1, "node_a")
+    fmt_push_len_str(mut g, 1, "node_b")
+    fmt_push_len_bytes(mut g, 5, t1.view_of())
+    fmt_push_len_bytes(mut g, 5, t2.view_of())
+    fmt_push_len_str(mut g, 11, "in_0")
+    fmt_push_len_str(mut g, 12, "out_0")
+
+    // OperatorSetIdProto: default domain "", version 17
+    let op = std.bytes.Bytes.new()
+    fmt_push_len_str(mut op, 1, "")
+    fmt_push_tag(mut op, 2, 0)
+    fmt_push_varint(mut op, 17)
+
+    // ModelProto
+    let m = std.bytes.Bytes.new()
+    fmt_push_tag(mut m, 1, 0)
+    fmt_push_varint(mut m, 8)
+    fmt_push_len_str(mut m, 2, "pytorch")
+    fmt_push_len_str(mut m, 3, "2.5")
+    fmt_push_len_str(mut m, 4, "org.example")
+    fmt_push_tag(mut m, 5, 0)
+    fmt_push_varint(mut m, 3)
+    fmt_push_len_str(mut m, 6, "sample onnx")
+    fmt_push_len_bytes(mut m, 7, g.view_of())
+    fmt_push_len_bytes(mut m, 8, op.view_of())
+    std.bytes.Bytes.into_vec(move m)
+}
+
+priv fn fmt_write_u32_le(mut b: std.bytes.Bytes, v: u32) {
+    b.push_u32_le(v)
+}
+
+priv fn fmt_push_gguf_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_u64_le(s.len())
+    b.push_str(s)
+}
+
+priv fn fmt_build_shard_gguf(arch: str, tensor_name: str, elems: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"GGUF")
+    fmt_write_u32_le(mut b, 3)
+    b.push_u64_le(1) // 1 tensor
+    b.push_u64_le(1) // 1 kv
+    fmt_push_gguf_str(mut b, "general.architecture")
+    fmt_write_u32_le(mut b, 8) // STRING
+    fmt_push_gguf_str(mut b, arch)
+    // Tensor info: F32 1D [elems]
+    fmt_push_gguf_str(mut b, tensor_name)
+    fmt_write_u32_le(mut b, 1)
+    b.push_u64_le(elems)
+    fmt_write_u32_le(mut b, 0) // F32
+    b.push_u64_le(0) // offset 0
+    // Align to 32 bytes
+    while (b.len() % 32) != 0 {
+        b.push_byte(0)
+    }
+    let data_len = elems * 4
+    for _i in 0..data_len {
+        b.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn fmt_run_cli(args: Vec<str>) -> (u8, str, str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    std.sys.Random,
+    std.sys.Signals,
+} fails { std.Malformed } {
+    let sp = modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: 10_000_000_000,
+        free_bytes: 5_000_000_000,
+        available_bytes: 5_000_000_000,
+    }
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(sp) } {
+        let code = modelvault.cli.run_args(args)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        (code, out, err)
+    }
+}
+
+priv fn fmt_close_td(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    match try std.r#test.TempDir.close(move td) {
+        .Ok(()) => {}
+        .Err(std.sys.IoError { .. }) => {}
+    }
+}
+
+test "v0.3.0 Safetensors header parser and adversarial bounds" {
+    let hdr = "{\"__metadata__\":{\"format\":\"pt\"},\"w\":{\"dtype\":\"BF16\",\"shape\":[2,4],\"data_offsets\":[0,16]},\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[16,24]}}"
+    let valid = fmt_make_safetensors(hdr, 24, 0x33)
+    let res = modelvault.formats.parse_safetensors_bytes(valid.view_of(), "valid.safetensors", true)?
+    assert res.summary.tensor_count == 2
+    assert res.summary.total_elements == 10
+    assert res.summary.total_tensor_bytes == 24
+    assert res.summary.metadata_format == .Some("pt")
+    assert res.summary.metadata_entries == 1
+    assert res.summary.dtype_breakdown.len() == 2
+    assert res.tensors.len() == 2
+
+    // Short (<8 bytes)
+    assert (try modelvault.formats.parse_safetensors_bytes(b"1234", "short.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Zero header_len
+    let zero_hdr = fmt_make_safetensors("", 0, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(zero_hdr.view_of(), "z.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Huge header_len > MAX_SAFETENSORS_HEADER_BYTES
+    let huge = std.bytes.Bytes.new()
+    huge.push_u64_le(modelvault.formats.MAX_SAFETENSORS_HEADER_BYTES + 1)
+    assert (try modelvault.formats.parse_safetensors_bytes(huge.view_of(), "huge.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Truncated payload (data_offsets exceed EOF)
+    let trunc_p = fmt_make_safetensors(hdr, 12, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(trunc_p.view_of(), "trunc.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Overlapping tensor spans
+    let ov_hdr = "{\"a\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]},\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[4,12]}}"
+    let ov = fmt_make_safetensors(ov_hdr, 16, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(ov.view_of(), "ov.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Shape*dtype byte mismatch
+    let bad_sz_hdr = "{\"a\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+    let bad_sz = fmt_make_safetensors(bad_sz_hdr, 8, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(bad_sz.view_of(), "sz.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Non-object JSON root
+    let arr = fmt_make_safetensors("[]", 0, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(arr.view_of(), "arr.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Trailing garbage after JSON object
+    let trail = fmt_make_safetensors("{} trailing", 0, 0)
+    assert (try modelvault.formats.parse_safetensors_bytes(trail.view_of(), "tr.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Streaming read on sparse 2 GiB TempDir file reads header only without OOM
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("mv_st_sparse_")?
+        defer fmt_close_td(move td)
+        let sp = std.path.join(td.path().clone(), "big.safetensors")
+        let big_hdr = "{\"big\":{\"dtype\":\"F16\",\"shape\":[8],\"data_offsets\":[0,16]}}"
+        let base = fmt_make_safetensors(big_hdr, 16, 0x11)
+        std.sys.Fs.write_atomic(sp, base.view_of())?
+        let fd = std.sys.Fs.open(sp, std.sys.OpenHow.ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, 2_000_000_000, [0x99u8])?
+        let st_res = modelvault.formats.inspect_safetensors_file(sp, true)?
+        assert st_res.summary.tensor_count == 1
+        assert st_res.summary.total_tensor_bytes == 16
+    }
+}
+
+test "v0.3.0 ONNX protobuf header parser and adversarial bounds" {
+    let valid = fmt_build_sample_onnx()
+    let res = modelvault.formats.parse_onnx_bytes(valid.view_of(), "m.onnx", true)?
+    assert res.summary.ir_version == 8
+    assert res.summary.model_version == 3
+    assert res.summary.producer_name == "pytorch"
+    assert res.summary.producer_version == "2.5"
+    assert res.summary.domain == "org.example"
+    assert res.summary.graph_name == "main_graph"
+    assert res.summary.node_count == 2
+    assert res.summary.input_count == 1
+    assert res.summary.output_count == 1
+    assert res.summary.initializer_count == 2
+    assert res.summary.total_elements == 10
+    assert res.summary.total_tensor_bytes == 32
+    assert res.summary.opsets.len() == 1
+    assert res.summary.opsets[0].version == 17
+    assert res.tensors.len() == 2
+    assert res.tensors[0].name == "w1"
+    assert res.tensors[1].name == "b1"
+
+    // Empty
+    assert (try modelvault.formats.parse_onnx_bytes(b"", "e.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Deprecated group wire type 3 (field 1, wire 3 -> tag 0x0B)
+    assert (try modelvault.formats.parse_onnx_bytes([0x0Bu8], "g.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Invalid field number 0
+    assert (try modelvault.formats.parse_onnx_bytes([0x00u8], "f0.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Truncated length-delimited string
+    assert (try modelvault.formats.parse_onnx_bytes([0x12u8, 0x20u8, 0x41u8], "t.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    // Truncated varint
+    assert (try modelvault.formats.parse_onnx_bytes([0x08u8, 0x80u8], "v.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+}
+
+test "v0.3.0 MLX and Safetensors package directory inspector" {
+    provide { std.sys.MemFs } {
+        // 1. Plain Safetensors sharded package: mlx_qualified must stay false
+        let pkg = "/pkg_plain"
+        std.sys.Fs.make_dir_all(pkg)?
+        let cfg = "{\"model_type\":\"llama\",\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":1024,\"num_hidden_layers\":16,\"num_attention_heads\":8,\"num_key_value_heads\":4,\"max_position_embeddings\":4096}"
+        std.sys.Fs.write_atomic("$pkg/config.json", cfg)?
+        std.sys.Fs.write_atomic("$pkg/tokenizer_config.json", "{}")?
+        let idx = "{\"weight_map\":{\"a\":\"s1.safetensors\",\"b\":\"s2.safetensors\"}}"
+        std.sys.Fs.write_atomic("$pkg/model.safetensors.index.json", idx)?
+        let s1 = fmt_make_safetensors("{\"a\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[0,8]}}", 8, 1)
+        let s2 = fmt_make_safetensors("{\"b\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[0,8]}}", 8, 2)
+        std.sys.Fs.write_atomic("$pkg/s1.safetensors", s1.view_of())?
+        std.sys.Fs.write_atomic("$pkg/s2.safetensors", s2.view_of())?
+
+        let res = modelvault.formats.inspect_package_dir(pkg, .None, 2, 512)?
+        assert !res.mlx_qualified
+        assert res.format is .Safetensors
+        assert res.has_config && res.has_tokenizer_config && res.has_shard_index
+        assert res.shard_count == 2
+        assert res.missing_shards.is_empty()
+        assert res.total_tensors == 2
+        assert res.estimated_params == 8
+        assert res.memory_estimate.kv_cache_exact
+
+        // 2. Missing shard reported explicitly
+        std.sys.Fs.remove("$pkg/s2.safetensors")?
+        let res_miss = modelvault.formats.inspect_package_dir(pkg, .None, 2, 512)?
+        assert res_miss.shard_count == 1
+        assert res_miss.missing_shards.len() == 1
+        assert res_miss.missing_shards[0] == "s2.safetensors"
+
+        // 3. Traversal shard filename refused
+        let bad_pkg = "/pkg_bad"
+        std.sys.Fs.make_dir_all(bad_pkg)?
+        std.sys.Fs.write_atomic("$bad_pkg/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"../evil.safetensors\"}}")?
+        assert (try modelvault.formats.inspect_package_dir(bad_pkg, .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+
+        // 4. MLX quantized package: mlx_qualified == true
+        let mlx_pkg = "/pkg_mlx"
+        std.sys.Fs.make_dir_all(mlx_pkg)?
+        std.sys.Fs.write_atomic("$mlx_pkg/config.json", "{\"model_type\":\"qwen2\",\"quantization\":{\"bits\":4,\"group_size\":64}}")?
+        std.sys.Fs.write_atomic("$mlx_pkg/model.safetensors", s1.view_of())?
+        let res_mlx = modelvault.formats.inspect_package_dir(mlx_pkg, .None, 2, 512)?
+        assert res_mlx.mlx_qualified
+        assert res_mlx.format is .Mlx
+        assert res_mlx.config.quant_bits == .Some(4)
+        assert res_mlx.config.quant_group_size == .Some(64)
+    }
+}
+
+test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.PoolTasks,
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+    } {
+        // 1. Split-shard GGUF aggregation (complete + missing + arch mismatch)
+        std.sys.Fs.make_dir_all("/shards")?
+        let sh1 = fmt_build_shard_gguf("llama", "t1", 8)
+        let sh2 = fmt_build_shard_gguf("llama", "t2", 12)
+        std.sys.Fs.write_atomic("/shards/demo-00001-of-00002.gguf", sh1.view_of())?
+        std.sys.Fs.write_atomic("/shards/demo-00002-of-00002.gguf", sh2.view_of())?
+        let (rc_sh, out_sh, _) = fmt_run_cli(["--json", "inspect", "/shards/demo-00001-of-00002.gguf"])?
+        assert rc_sh == 0
+        let insp = std.json.decode<modelvault.ops.InspectResult>(out_sh)?
+        assert insp.shard_group is .Some(_)
+        let .Some(sg_v) = insp.shard_group else {
+            assert false
+            return
+        }
+        assert sg_v.found_shards == 2
+        assert sg_v.expected_shards == 2
+        assert sg_v.missing_shards.is_empty()
+        assert sg_v.consistent_architecture
+        assert sg_v.total_tensors == 2
+        assert sg_v.estimated_params == 20
+        assert sg_v.total_size_bytes == sh1.len() + sh2.len()
+
+        // Missing shard + arch mismatch
+        let inc1 = fmt_build_shard_gguf("llama", "a", 4)
+        std.sys.Fs.write_atomic("/shards/inc-00001-of-00003.gguf", inc1.view_of())?
+        let inc_r = modelvault.ops.run_inspect(
+            modelvault.ops.InspectOptions { target: "/shards/inc-00001-of-00003.gguf" },
+            modelvault.ops.GlobalOptions {},
+        )?
+        let .Some(inc_sg) = inc_r.shard_group else {
+            assert false
+            return
+        }
+        assert inc_sg.missing_shards == [2u64, 3u64]
+
+        let mm2 = fmt_build_shard_gguf("qwen3", "b", 4)
+        std.sys.Fs.write_atomic("/shards/mm-00001-of-00002.gguf", inc1.view_of())?
+        std.sys.Fs.write_atomic("/shards/mm-00002-of-00002.gguf", mm2.view_of())?
+        let mm_r = modelvault.ops.run_inspect(
+            modelvault.ops.InspectOptions { target: "/shards/mm-00001-of-00002.gguf" },
+            modelvault.ops.GlobalOptions {},
+        )?
+        let .Some(mm_sg) = mm_r.shard_group else {
+            assert false
+            return
+        }
+        assert !mm_sg.consistent_architecture
+
+        // 2. CLI inspect dispatch for Safetensors, ONNX, and MLX package dir
+        let st_bytes = fmt_make_safetensors("{\"x\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[0,16]}}", 16, 0)
+        std.sys.Fs.write_atomic("/shards/one.safetensors", st_bytes.view_of())?
+        let (rc_st, out_st, _) = fmt_run_cli(["--json", "inspect", "/shards/one.safetensors", "--tensors"])?
+        assert rc_st == 0
+        let st_j = std.json.decode<modelvault.ops.SafetensorsInspectResult>(out_st)?
+        assert st_j.safetensors.tensor_count == 1
+
+        let onnx_bytes = fmt_build_sample_onnx()
+        std.sys.Fs.write_atomic("/shards/one.onnx", onnx_bytes.view_of())?
+        let (rc_ox, out_ox, _) = fmt_run_cli(["--json", "inspect", "/shards/one.onnx"])?
+        assert rc_ox == 0
+        let ox_j = std.json.decode<modelvault.ops.OnnxInspectResult>(out_ox)?
+        assert ox_j.onnx.initializer_count == 2
+
+        // 3. modelvault config init / show / add-dir / validate
+        let cfg_p = "/cfg/modelvault.json"
+        let (rc_ci, out_ci, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "init"])?
+        assert rc_ci == 0
+        assert (std.json.decode<modelvault.ops.ConfigInitResult>(out_ci)?).created
+
+        // Refuse overwrite without --force
+        let (rc_ci_ref, _, _) = fmt_run_cli(["--config", cfg_p.clone(), "config", "init"])?
+        assert rc_ci_ref == 1
+
+        // Add dir (normalized + deduplicated)
+        let (rc_ad1, out_ad1, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "add-dir", "/shards/."])?
+        assert rc_ad1 == 0
+        let ad1 = std.json.decode<modelvault.ops.ConfigAddDirResult>(out_ad1)?
+        assert ad1.added
+        assert ad1.added_dir == "/shards"
+        let (rc_ad2, out_ad2, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "add-dir", "/shards"])?
+        assert rc_ad2 == 0
+        assert !(std.json.decode<modelvault.ops.ConfigAddDirResult>(out_ad2)?).added
+
+        // Add missing dir -> validate succeeds with warning
+        let _ = fmt_run_cli(["--config", cfg_p.clone(), "config", "add-dir", "/does_not_exist"])?
+        let (rc_cv, out_cv, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "validate"])?
+        assert rc_cv == 0
+        let cv = std.json.decode<modelvault.ops.ConfigValidateResult>(out_cv)?
+        assert cv.valid
+        assert cv.warnings.len() == 1
+
+        let (rc_cs, out_cs, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "show"])?
+        assert rc_cs == 0
+        assert (std.json.decode<modelvault.ops.ConfigShowResult>(out_cs)?).exists
+
+        // Corrupt config fails validate
+        std.sys.Fs.write_atomic("/cfg/bad.json", "{\"schema_version\":99}")?
+        let (rc_bad_cv, _, _) = fmt_run_cli(["--config", "/cfg/bad.json", "config", "validate"])?
+        assert rc_bad_cv == 1
+
+        // 4. scan --watch & verify --watch bounded cycles + SIGINT early exit
+        let idx_p = "/state/watch_idx.json"
+        let (rc_bad_iv, _, _) = fmt_run_cli(["--index", idx_p.clone(), "scan", "--path", "/shards", "--watch", "--interval-ms", "0"])?
+        assert rc_bad_iv == 1
+
+        let (rc_sw, out_sw, _) = fmt_run_cli(["--index", idx_p.clone(), "--json", "scan", "--path", "/shards", "--watch", "--interval-ms", "10", "--max-cycles", "2"])?
+        assert rc_sw == 0
+        assert (std.json.decode<modelvault.ops.ScanResult>(out_sw)?).models_found >= 1
+
+        let (rc_vw, out_vw, _) = fmt_run_cli(["--index", idx_p.clone(), "--json", "verify", "--all", "--watch", "--interval-ms", "10", "--max-cycles", "2"])?
+        assert (rc_vw == 0 || rc_vw == 1)
+        assert (std.json.decode<modelvault.ops.VerifyResult>(out_vw)?).checked >= 1
+
+        // FaultFs NoSpace on config init --force leaves prior config intact
+        let before_cfg = std.sys.Fs.read_text(cfg_p)?
+        let fault_st = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+            rules: [modelvault.fs.FaultRule {
+                match_prefix: "/cfg/",
+                op: modelvault.fs.FaultOp.Write,
+                kind: modelvault.fs.FaultKind.NoSpace,
+                after_calls: 0,
+                remaining: 1,
+            }],
+        })
+        let ci_fault = provide { modelvault.fs.FaultFs(fault_st.share()) } {
+            try modelvault.ops.run_config_init(
+                modelvault.ops.ConfigInitOptions { force: true },
+                modelvault.ops.GlobalOptions { config: .Some(cfg_p.clone()) },
+            )
+        }
+        std.sync.Shared.release_mutex(move fault_st)
+        assert ci_fault is .Err(_)
+        assert std.sys.Fs.read_text(cfg_p)? == before_cfg
+    }
+}
+
+test "v0.3.0 watch mode stops cleanly on SIGINT delivered to open watcher" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+    } {
+        std.sys.Fs.make_dir_all("/w")?
+        let sh = fmt_build_shard_gguf("llama", "t", 4)
+        std.sys.Fs.write_atomic("/w/m.gguf", sh.view_of())?
+        let idx_p = "/wstate/idx.json"
+
+        let err_sig = ""
+        scope {
+            let sender = fork {
+                for _i in 0..10_000_000u64 {
+                    if std.sys.Signals.Test.is_watching(std.sys.Signal.Int) {
+                        std.sys.Signals.Test.inject(std.sys.Signal.Int)
+                        break
+                    }
+                    std.tasks.fiber_yield()
+                }
+            }
+            let cli_res = try fmt_run_cli([
+                "--index", idx_p, "scan", "--path", "/w", "--watch", "--interval-ms", "5000", "--max-cycles", "10",
+            ])
+            sender.join()
+            let (_, _, e_out) = cli_res?
+            err_sig = e_out
+        }
+        assert err_sig.contains("stopped cleanly on signal")
+    }
+}

@@ -592,6 +592,7 @@ pub enum ModelVaultError {
     Io { kind: str, path: str, message: str }
     Json { path: str, message: str }
     MalformedGguf { path: str, offset: u64, reason: str }
+    MalformedFormat { format: str, path: str, offset: u64, reason: str }
     UnsupportedGguf { path: str, detail: str }
     FileChangedMidScan { path: str }
     SymlinkLoop { path: str }
@@ -634,6 +635,7 @@ pub fn ModelVaultError.message(err: ModelVaultError) -> str {
         .Io { kind, path, message } => "I/O error ($kind) at '$path': $message"
         .Json { path, message } => "JSON error in '$path': $message"
         .MalformedGguf { path, offset, reason } => "malformed GGUF '$path' at offset $offset: $reason"
+        .MalformedFormat { format, path, offset, reason } => "malformed $format '$path' at offset $offset: $reason"
         .UnsupportedGguf { path, detail } => "unsupported GGUF '$path': $detail"
         .FileChangedMidScan { path } => "file changed during scan: '$path'"
         .SymlinkLoop { path } => "symlink loop detected at '$path'"

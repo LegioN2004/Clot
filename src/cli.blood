@@ -5,7 +5,7 @@ namespace modelvault.cli
 @derive(cli.Command, Eq, Show)
 @cli.Command(
     name: "modelvault",
-    version: "0.2.0",
+    version: "0.3.0",
     about: "Universal local AI model manager",
     after_help: "Mutating commands (share, move) default to --dry-run and require --apply or --yes. Use --json for machine-readable output.",
 )
@@ -47,6 +47,12 @@ pub enum SubCmd {
         rebuild: bool = false
         @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
         concurrency: u64 = 0
+        @cli.Command(long: "watch", help: "Poll roots continuously and refresh index when metadata changes")
+        watch: bool = false
+        @cli.Command(long: "interval-ms", value_name: "MS", help: "Watch polling interval in milliseconds (default 2000)")
+        interval_ms: u64 = 2000
+        @cli.Command(long: "max-cycles", value_name: "N", help: "Stop watch mode after N cycles (0 = run until SIGINT/SIGTERM)")
+        max_cycles: u64 = 0
     }
     /// List indexed or live-discovered models with filtering and sorting
     List {
@@ -71,6 +77,12 @@ pub enum SubCmd {
         live: bool = false
         @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
         concurrency: u64 = 0
+        @cli.Command(long: "watch", help: "Poll roots continuously and refresh index when metadata changes")
+        watch: bool = false
+        @cli.Command(long: "interval-ms", value_name: "MS", help: "Watch polling interval in milliseconds (default 2000)")
+        interval_ms: u64 = 2000
+        @cli.Command(long: "max-cycles", value_name: "N", help: "Stop watch mode after N cycles (0 = run until SIGINT/SIGTERM)")
+        max_cycles: u64 = 0
     }
     /// Inspect GGUF metadata, tensor breakdown, and memory requirements
     Inspect {
@@ -102,6 +114,12 @@ pub enum SubCmd {
         all: bool = false
         @cli.Command(long: "quick", help: "Verify metadata only (skip streaming hashes and GGUF parsing)")
         quick: bool = false
+        @cli.Command(long: "watch", help: "Poll targets continuously and re-verify on each cycle")
+        watch: bool = false
+        @cli.Command(long: "interval-ms", value_name: "MS", help: "Watch polling interval in milliseconds (default 2000)")
+        interval_ms: u64 = 2000
+        @cli.Command(long: "max-cycles", value_name: "N", help: "Stop watch mode after N cycles (0 = run until SIGINT/SIGTERM)")
+        max_cycles: u64 = 0
     }
     /// Run environment, index, traversal, and disk-space health diagnostics
     Doctor {
@@ -136,6 +154,12 @@ pub enum SubCmd {
         blake3: Option<str> = .None
         @cli.Command(long: "concurrency", value_name: "N", help: "Max concurrent hashing workers (0 = scheduler default)")
         concurrency: u64 = 0
+        @cli.Command(long: "watch", help: "Poll roots continuously and refresh index when metadata changes")
+        watch: bool = false
+        @cli.Command(long: "interval-ms", value_name: "MS", help: "Watch polling interval in milliseconds (default 2000)")
+        interval_ms: u64 = 2000
+        @cli.Command(long: "max-cycles", value_name: "N", help: "Stop watch mode after N cycles (0 = run until SIGINT/SIGTERM)")
+        max_cycles: u64 = 0
     }
     /// Restore a deduplicated file from a `modelvault share` rollback transaction
     Rollback {
@@ -163,6 +187,28 @@ pub enum SubCmd {
         @cli.Command(long: "reserve-bytes", value_name: "BYTES", help: "Extra free-space reserve required on destination volume")
         reserve_bytes: u64 = 0
     }
+    /// Manage ModelVault configuration file (init, show, add-dir, validate)
+    Config {
+        sub: ConfigSubCmd
+    }
+}
+
+@derive(cli.Command, Eq, Show)
+pub enum ConfigSubCmd {
+    /// Create a default schema_version=1 config file atomically
+    Init {
+        @cli.Command(long: "force", help: "Overwrite an existing config file")
+        force: bool = false
+    }
+    /// Display the resolved config path and active settings
+    Show
+    /// Add a normalized directory path to custom_dirs atomically
+    AddDir {
+        @cli.Command(positional: true, value_name: "DIR", help: "Directory path to add to custom_dirs")
+        path: str
+    }
+    /// Validate config JSON, schema_version, and configured directory paths
+    Validate
 }
 
 priv fn write_stdout_text(text: str) -> u8 needs { std.sys.Stdio } {
@@ -199,8 +245,9 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     std.tasks.Tasks,
     modelvault.fs.StorageInfo,
     std.sys.Random,
+    std.sys.Signals,
 } {
-    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.2.0", args)
+    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", "0.3.0", args)
     let parsed = match parsed_res {
         .Ok(v) => v
         .Err(u) => return cli.report(move u)
@@ -227,6 +274,9 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 no_index,
                 rebuild,
                 concurrency,
+                watch,
+                interval_ms,
+                max_cycles,
             } => {
                 let opts = modelvault.ops.ScanOptions {
                     paths,
@@ -239,8 +289,15 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     no_index,
                     rebuild,
                     concurrency,
+                    watch,
+                    interval_ms,
+                    max_cycles,
                 }
-                let res = modelvault.ops.run_scan(opts, global)?
+                let res = if watch {
+                    modelvault.ops.run_scan_watch(opts, global)?
+                } else {
+                    modelvault.ops.run_scan(opts, global)?
+                }
                 if global.json {
                     emit_json_payload(res)
                 } else {
@@ -301,11 +358,36 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     batch,
                     tensors,
                 }
-                let res = modelvault.ops.run_inspect(opts, global)?
-                if global.json {
-                    emit_json_payload(res)
-                } else {
-                    write_stdout_text(modelvault.ops.format_inspect_human(res))
+                let res = modelvault.ops.run_inspect_any(opts, global)?
+                match res {
+                    .Gguf { res: g } => {
+                        if global.json {
+                            emit_json_payload(g)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_inspect_human(g))
+                        }
+                    }
+                    .Safetensors { res: s } => {
+                        if global.json {
+                            emit_json_payload(s)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_safetensors_inspect_human(s))
+                        }
+                    }
+                    .Onnx { res: o } => {
+                        if global.json {
+                            emit_json_payload(o)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_onnx_inspect_human(o))
+                        }
+                    }
+                    .Package { res: p } => {
+                        if global.json {
+                            emit_json_payload(p)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_package_inspect_human(p))
+                        }
+                    }
                 }
             }
             .Storage {
@@ -329,13 +411,23 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 target,
                 all,
                 quick,
+                watch,
+                interval_ms,
+                max_cycles,
             } => {
                 let opts = modelvault.ops.VerifyOptions {
                     target,
                     all,
                     quick,
+                    watch,
+                    interval_ms,
+                    max_cycles,
                 }
-                let res = modelvault.ops.run_verify(opts, global)?
+                let res = if watch {
+                    modelvault.ops.run_verify_watch(opts, global)?
+                } else {
+                    modelvault.ops.run_verify(opts, global)?
+                }
                 let code = modelvault.ops.verify_exit_code(res)
                 let io_rc = if global.json {
                     emit_json_payload(res)
@@ -434,6 +526,42 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     emit_json_payload(res)
                 } else {
                     write_stdout_text(modelvault.migrate.format_move_human(res))
+                }
+            }
+            .Config { sub } => {
+                match sub {
+                    .Init { force } => {
+                        let res = modelvault.ops.run_config_init(modelvault.ops.ConfigInitOptions { force }, global)?
+                        if global.json {
+                            emit_json_payload(res)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_config_init_human(res))
+                        }
+                    }
+                    .Show => {
+                        let res = modelvault.ops.run_config_show(global)?
+                        if global.json {
+                            emit_json_payload(res)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_config_show_human(res))
+                        }
+                    }
+                    .AddDir { path } => {
+                        let res = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path }, global)?
+                        if global.json {
+                            emit_json_payload(res)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_config_add_dir_human(res))
+                        }
+                    }
+                    .Validate => {
+                        let res = modelvault.ops.run_config_validate(global)?
+                        if global.json {
+                            emit_json_payload(res)
+                        } else {
+                            write_stdout_text(modelvault.ops.format_config_validate_human(res))
+                        }
+                    }
                 }
             }
         }

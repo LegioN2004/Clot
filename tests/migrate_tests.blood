@@ -100,6 +100,7 @@ priv fn mig_run_cli(args: Vec<str>, space: modelvault.model.DiskSpace) -> (u8, s
     provide {
         std.sys.Stdio.Capture,
         modelvault.fs.StorageInfo.Fixed(space),
+        std.sys.Signals.Test,
     } {
         let code = modelvault.cli.run_args(args)
         let out_s = std.sys.Stdio.Capture.stdout_text()?

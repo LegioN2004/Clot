@@ -295,6 +295,43 @@ pub fn save_index(
     }
 }
 
+/// Save `VaultConfig` atomically and durably (`schema_version == 1`), optionally
+/// acquiring sibling advisory lock `<config>.lock`.
+pub fn save_config(
+    path: str,
+    config: modelvault.model.VaultConfig,
+    acquire_lock: bool = true,
+) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let norm = std.path.normalize(path)
+    if config.schema_version != SCHEMA_VERSION {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "refusing to save config with unsupported schema_version ${config.schema_version}",
+        }
+    }
+    let lock_opt: Option<std.sys.Fs.Lock> = if acquire_lock {
+        acquire_index_lock(norm)?
+    } else {
+        .None
+    }
+    defer release_index_lock(move lock_opt)
+
+    let parent = parent_dir_of(norm)
+    if parent != "." && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, parent)
+        }
+    }
+
+    let pretty = std.json.encode_pretty(config)
+    let out = std.bytes.Bytes.with_capacity(pretty.len() + 1)
+    out.push_str(pretty)
+    out.push_byte('\n')
+
+    std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+    }
+}
+
 priv fn is_stale_temp_name(name: str, index_leaf: str) -> bool {
     if name == index_leaf || name == "${index_leaf}.lock" {
         return false
@@ -349,6 +386,7 @@ pub fn cleanup_stale_temp_files(
             .Err(modelvault.model.ModelVaultError.Io { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.Json { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.MalformedGguf { .. }) => { return [] }
+            .Err(modelvault.model.ModelVaultError.MalformedFormat { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.UnsupportedGguf { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.FileChangedMidScan { .. }) => { return [] }
             .Err(modelvault.model.ModelVaultError.SymlinkLoop { .. }) => { return [] }

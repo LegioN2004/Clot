@@ -172,7 +172,7 @@ priv fn run_cli_captured(
     args: Vec<str>,
     fixed_space: modelvault.model.DiskSpace,
 ) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed } {
+    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed, std.sys.Signals.Test } {
         let code = modelvault.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?
@@ -190,7 +190,7 @@ test "M3 CLI usage errors, --version, --help, and global flags before/after subc
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
         let (c_ver, out_ver, _) = run_cli_captured(["--version"], sp)?
         assert c_ver == 0
-        assert out_ver.contains("0.2.0")
+        assert out_ver.contains("0.3.0")
 
         let (c_help, out_help, _) = run_cli_captured(["--help"], sp)?
         assert c_help == 0

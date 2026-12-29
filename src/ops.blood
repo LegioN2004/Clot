@@ -29,6 +29,9 @@ pub struct ScanOptions {
     pub no_index: bool = false
     pub rebuild: bool = false
     pub concurrency: u64 = 0
+    pub watch: bool = false
+    pub interval_ms: u64 = 2000
+    pub max_cycles: u64 = 0
 }
 
 @derive(Eq, Show, std.Json)
@@ -100,6 +103,85 @@ pub struct InspectResult {
     pub memory_estimate: modelvault.model.MemoryEstimate
     @std.Json(omit_empty)
     pub tensors: Option<Vec<modelvault.gguf.TensorRecord>> = .None
+    @std.Json(omit_empty)
+    pub shard_group: Option<modelvault.formats.ShardGroupSummary> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SafetensorsInspectResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub size_bytes: u64
+    pub format: modelvault.model.ModelFormat
+    pub safetensors: modelvault.formats.SafetensorsSummary
+    pub memory_estimate: modelvault.model.MemoryEstimate
+    @std.Json(omit_empty)
+    pub tensors: Option<Vec<modelvault.formats.FormatTensorRecord>> = .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct OnnxInspectResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub size_bytes: u64
+    pub format: modelvault.model.ModelFormat
+    pub onnx: modelvault.formats.OnnxSummary
+    @std.Json(omit_empty)
+    pub tensors: Option<Vec<modelvault.formats.FormatTensorRecord>> = .None
+}
+
+@derive(Eq, Show)
+pub enum InspectAnyResult {
+    Gguf { res: InspectResult }
+    Safetensors { res: SafetensorsInspectResult }
+    Onnx { res: OnnxInspectResult }
+    Package { res: modelvault.formats.PackageInspectResult }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ConfigInitOptions {
+    pub force: bool = false
+}
+
+@derive(Eq, Show)
+pub struct ConfigAddDirOptions {
+    pub path: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigInitResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub created: bool
+    pub overwritten: bool
+    pub config: modelvault.model.VaultConfig
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigShowResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub exists: bool
+    pub config: modelvault.model.VaultConfig
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigAddDirResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub added_dir: str
+    pub added: bool
+    pub config: modelvault.model.VaultConfig
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigValidateResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub exists: bool
+    pub valid: bool
+    pub warnings: Vec<str>
+    pub config: modelvault.model.VaultConfig
 }
 
 @derive(Eq, Show)
@@ -147,6 +229,9 @@ pub struct VerifyOptions {
     pub target: Option<str> = .None
     pub all: bool = false
     pub quick: bool = false
+    pub watch: bool = false
+    pub interval_ms: u64 = 2000
+    pub max_cycles: u64 = 0
 }
 
 @derive(Eq, Show, std.Json)
@@ -1240,10 +1325,172 @@ pub fn format_duplicates_human(res: DuplicatesResult) -> str {
 // 4. modelvault inspect
 // ============================================================================
 
-pub fn run_inspect(
-    options: InspectOptions,
+priv fn file_name_of(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) catch {
+        std.NotFound { .. } => path.clone()
+    }
+}
+
+priv fn merge_quant_buckets(
+    mut dst: Vec<modelvault.model.QuantBucket>,
+    src: [modelvault.model.QuantBucket],
+) {
+    for i in 0..src.len {
+        let s = src[i]
+        let matched = for j in 0..dst.len() {
+            if dst[j].kind == s.kind {
+                dst[j].tensor_count = dst[j].tensor_count.saturating_add(s.tensor_count)
+                dst[j].elements = dst[j].elements.saturating_add(s.elements)
+                dst[j].bytes = dst[j].bytes.saturating_add(s.bytes)
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched {
+            dst.push(s)
+        }
+    }
+}
+
+@derive(Eq)
+struct MatchedGgufShard {
+    index: u64
+    path: str
+}
+
+priv fn build_gguf_shard_group(
+    target_path: str,
+    primary_summary: modelvault.model.GgufSummary,
+    primary_size: u64,
+) -> Option<modelvault.formats.ShardGroupSummary> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let norm_target = std.path.normalize(target_path)
+    let leaf = file_name_of(norm_target)
+    let info_opt = modelvault.discover.parse_shard_info(leaf)
+    let .Some(info) = info_opt else { return .None }
+    if info.total < 2 {
+        return .None
+    }
+    let parent = parent_dir_or_dot(norm_target)
+    let list_res = try std.sys.Fs.list_lossless(parent)
+    let listing = match list_res {
+        .Ok(l) => l
+        .Err(std.sys.IoError { .. }) => { return .None }
+    }
+    let matched: Vec<MatchedGgufShard> = []
+    for i in 0..listing.entries.len() {
+        let de_v = listing.entries.get_view(i)
+        let .Some(de) = de_v else { continue }
+        if !(de.kind is .File) { continue }
+        if modelvault.discover.parse_shard_info(de.name) is .Some(si) {
+            if si.base == info.base && si.total == info.total {
+                matched.push(MatchedGgufShard {
+                    index: si.index,
+                    path: std.path.normalize(std.path.join(parent, de.name)),
+                })
+            }
+        }
+    }
+    matched.sort_by { a, b =>
+        if a.index < b.index {
+            std.Ordering.Less
+        } else if a.index > b.index {
+            std.Ordering.Greater
+        } else {
+            cmp_str_asc(a.path, b.path)
+        }
+    }
+    let missing_shards: Vec<u64> = []
+    for expected in 1..=info.total {
+        let found = for i in 0..matched.len() {
+            if matched[i].index == expected {
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            missing_shards.push(expected)
+        }
+    }
+
+    let shard_paths: Vec<str> = []
+    let total_size_bytes: u64 = 0
+    let total_tensors: u64 = 0
+    let total_tensor_elements: u64 = 0
+    let total_tensor_bytes: u64 = 0
+    let estimated_params: u64 = 0
+    let quant_breakdown: Vec<modelvault.model.QuantBucket> = []
+    let consistent_arch = true
+    let ref_arch = primary_summary.architecture.clone()
+
+    for i in 0..matched.len() {
+        let sp = matched[i].path.clone()
+        let (s_sum, s_size) = if sp == norm_target {
+            (primary_summary.clone(), primary_size)
+        } else {
+            let sst = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(sp)) catch {
+                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sp)
+            }
+            let parsed_s = modelvault.gguf.inspect_gguf_file(sp, false)?
+            (parsed_s.summary, sst.len)
+        }
+        if !s_sum.architecture.is_empty() {
+            if ref_arch.is_empty() {
+                ref_arch = s_sum.architecture.clone()
+            } else if s_sum.architecture != ref_arch {
+                consistent_arch = false
+            }
+        }
+        shard_paths.push(sp)
+        total_size_bytes = total_size_bytes.saturating_add(s_size)
+        total_tensors = total_tensors.saturating_add(s_sum.tensor_count)
+        total_tensor_elements = total_tensor_elements.saturating_add(s_sum.total_tensor_elements)
+        total_tensor_bytes = total_tensor_bytes.saturating_add(s_sum.total_tensor_bytes)
+        estimated_params = estimated_params.saturating_add(s_sum.estimated_params)
+        merge_quant_buckets(mut quant_breakdown, s_sum.quant_breakdown.view_of())
+    }
+
+    .Some(modelvault.formats.ShardGroupSummary {
+        base_name: info.base,
+        expected_shards: info.total,
+        found_shards: matched.len(),
+        missing_shards,
+        shard_paths,
+        total_size_bytes,
+        total_tensors,
+        total_tensor_elements,
+        total_tensor_bytes,
+        estimated_params,
+        consistent_architecture: consistent_arch,
+        quant_breakdown,
+    })
+}
+
+priv fn resolve_inspect_target_path(
+    target: str,
     global: GlobalOptions,
-) -> InspectResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+) -> str needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    if target.starts_with("blake3:") {
+        let _ = extract_blake3_target_hex(target)?
+        let index_path = modelvault.index.resolve_index_path(global.index)
+        let idx = modelvault.index.load_index(index_path) catch {
+            e => match e {
+                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
+                    target: "index '$index_path' — run 'modelvault scan' first to look up '$target'",
+                }
+                _ => fail e
+            }
+        }
+        let .Some(found) = resolve_entry_from_index(idx, target)? else {
+            fail modelvault.model.ModelVaultError.NotFound { target: target.clone() }
+        }
+        return found.path
+    }
+    target.clone()
+}
+
+priv fn validate_inspect_options(options: InspectOptions, global: GlobalOptions) -> u64 fails { modelvault.model.ModelVaultError } {
     validate_non_empty_global(global)?
     if options.target.is_empty() {
         fail modelvault.model.ModelVaultError.InvalidConfig {
@@ -1270,25 +1517,15 @@ pub fn run_inspect(
             }
         }
     }
+    kv_bytes
+}
 
-    let target_path = if options.target.starts_with("blake3:") {
-        let _ = extract_blake3_target_hex(options.target)?
-        let index_path = modelvault.index.resolve_index_path(global.index)
-        let idx = modelvault.index.load_index(index_path) catch {
-            e => match e {
-                .NotFound { .. } => fail modelvault.model.ModelVaultError.NotFound {
-                    target: "index '$index_path' — run 'modelvault scan' first to look up '${options.target}'",
-                }
-                _ => fail e
-            }
-        }
-        let .Some(found) = resolve_entry_from_index(idx, options.target)? else {
-            fail modelvault.model.ModelVaultError.NotFound { target: options.target.clone() }
-        }
-        found.path
-    } else {
-        options.target.clone()
-    }
+pub fn run_inspect(
+    options: InspectOptions,
+    global: GlobalOptions,
+) -> InspectResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    let kv_bytes = validate_inspect_options(options, global)?
+    let target_path = resolve_inspect_target_path(options.target, global)?
 
     let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target_path)) catch {
         std.sys.IoError { kind, path: ep } => {
@@ -1307,7 +1544,15 @@ pub fn run_inspect(
     }
 
     let parsed = modelvault.gguf.inspect_gguf_file(target_path, options.tensors)?
-    let assump = modelvault.gguf.default_assumptions(parsed.summary)
+    let shard_group = build_gguf_shard_group(target_path, parsed.summary, st.len)?
+    let mem_summary = parsed.summary.clone()
+    let mem_file_size = st.len
+    if shard_group is .Some(sg) {
+        mem_summary.total_tensor_bytes = sg.total_tensor_bytes
+        mem_file_size = sg.total_size_bytes
+    }
+
+    let assump = modelvault.gguf.default_assumptions(mem_summary)
     if options.ctx is .Some(c) {
         assump.context_len = c
         assump.context_from_metadata = false
@@ -1315,7 +1560,7 @@ pub fn run_inspect(
     assump.kv_dtype_bytes = kv_bytes
     assump.batch_size = options.batch
 
-    let mem_est = modelvault.gguf.estimate_memory_with_file_size(parsed.summary, st.len, assump)
+    let mem_est = modelvault.gguf.estimate_memory_with_file_size(mem_summary, mem_file_size, assump)
     let tensors_opt: Option<Vec<modelvault.gguf.TensorRecord>> = if options.tensors {
         .Some(parsed.tensors)
     } else {
@@ -1330,7 +1575,93 @@ pub fn run_inspect(
         gguf: parsed.summary,
         memory_estimate: mem_est,
         tensors: tensors_opt,
+        shard_group,
     }
+}
+
+/// Unified format-dispatching inspector supporting GGUF (single & split-shard),
+/// Safetensors, ONNX, and MLX/Safetensors package directories.
+pub fn run_inspect_any(
+    options: InspectOptions,
+    global: GlobalOptions,
+) -> InspectAnyResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    let kv_bytes = validate_inspect_options(options, global)?
+    let target_path = resolve_inspect_target_path(options.target, global)?
+
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target_path)) catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .NotFound {
+                fail modelvault.model.ModelVaultError.NotFound { target: target_path }
+            }
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, target_path)
+        }
+    }
+
+    if st.kind is .Dir {
+        let pkg = modelvault.formats.inspect_package_dir(target_path, options.ctx, kv_bytes, options.batch)?
+        return InspectAnyResult.Package { res: pkg }
+    }
+    if !(st.kind is .File) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "Invalid",
+            path: target_path,
+            message: "inspect target is not a regular file or directory",
+        }
+    }
+
+    let leaf = file_name_of(target_path)
+    if leaf == "config.json" || leaf == "model.safetensors.index.json" {
+        let pkg = modelvault.formats.inspect_package_dir(parent_dir_or_dot(target_path), options.ctx, kv_bytes, options.batch)?
+        return InspectAnyResult.Package { res: pkg }
+    }
+    let fmt = modelvault.model.ModelFormat.from_path(target_path)
+    if fmt is .Safetensors {
+        let parsed = modelvault.formats.inspect_safetensors_file(target_path, options.tensors)?
+        let mem_est = modelvault.formats.estimate_package_memory(
+            modelvault.formats.PackageConfigSummary {},
+            parsed.summary.total_tensor_bytes,
+            st.len,
+            options.ctx,
+            kv_bytes,
+            options.batch,
+        )
+        let tensors_opt: Option<Vec<modelvault.formats.FormatTensorRecord>> = if options.tensors {
+            .Some(parsed.tensors)
+        } else {
+            .None
+        }
+        return InspectAnyResult.Safetensors {
+            res: SafetensorsInspectResult {
+                schema_version: modelvault.index.SCHEMA_VERSION,
+                path: target_path,
+                size_bytes: st.len,
+                format: modelvault.model.ModelFormat.Safetensors,
+                safetensors: parsed.summary,
+                memory_estimate: mem_est,
+                tensors: tensors_opt,
+            },
+        }
+    }
+    if fmt is .Onnx {
+        let parsed = modelvault.formats.inspect_onnx_file(target_path, options.tensors)?
+        let tensors_opt: Option<Vec<modelvault.formats.FormatTensorRecord>> = if options.tensors {
+            .Some(parsed.tensors)
+        } else {
+            .None
+        }
+        return InspectAnyResult.Onnx {
+            res: OnnxInspectResult {
+                schema_version: modelvault.index.SCHEMA_VERSION,
+                path: target_path,
+                size_bytes: st.len,
+                format: modelvault.model.ModelFormat.Onnx,
+                onnx: parsed.summary,
+                tensors: tensors_opt,
+            },
+        }
+    }
+
+    InspectAnyResult.Gguf { res: run_inspect(options, global)? }
 }
 
 pub fn format_inspect_human(res: InspectResult) -> str {
@@ -1345,6 +1676,17 @@ pub fn format_inspect_human(res: InspectResult) -> str {
     let out = "GGUF Inspect: ${res.path}\n"
     out.push("  Name: $name | Arch: $arch | GGUF v${g.version} | Quant: ${g.quantization_label}\n")
     out.push("  Size: ${modelvault.model.format_bytes_human(res.size_bytes)} | Tensors: ${g.tensor_count} | Params: ${g.estimated_params} | Data offset: ${g.data_offset}\n")
+    if res.shard_group is .Some(sg) {
+        let arch_note = if sg.consistent_architecture { "consistent" } else { "MISMATCH" }
+        out.push("  Shard group: ${sg.base_name} (${sg.found_shards}/${sg.expected_shards} shard(s), arch=$arch_note, total=${modelvault.model.format_bytes_human(sg.total_size_bytes)}, tensors=${sg.total_tensors}, params=${sg.estimated_params})\n")
+        if !sg.missing_shards.is_empty() {
+            out.push("    Missing shard indices:")
+            for mi in 0..sg.missing_shards.len() {
+                out.push(" ${sg.missing_shards[mi]}")
+            }
+            out.push("\n")
+        }
+    }
     out.push("  Memory Estimate (${modelvault.model.format_bytes_human(m.total_bytes)} total):\n")
     out.push("    Weights:          ${modelvault.model.format_bytes_human(m.weights_bytes)}\n")
     out.push("    KV cache ($kv_mode): ${modelvault.model.format_bytes_human(m.kv_cache_bytes)} (ctx=${a.context_len}, KV=${kv_bits}-bit, batch=${a.batch_size})\n")
@@ -1357,6 +1699,83 @@ pub fn format_inspect_human(res: InspectResult) -> str {
             out.push("    ${t.name}: ${t.kind.name()} elements=${t.elements} bytes=${t.bytes} off=${t.offset}\n")
         }
     }
+    out
+}
+
+pub fn format_safetensors_inspect_human(res: SafetensorsInspectResult) -> str {
+    let s = res.safetensors
+    let m = res.memory_estimate
+    let a = m.assumptions
+    let kv_bits = a.kv_dtype_bytes * 8
+    let out = "Safetensors Inspect: ${res.path}\n"
+    out.push("  Size: ${modelvault.model.format_bytes_human(res.size_bytes)} | Header: ${s.header_bytes} B | Tensors: ${s.tensor_count} | Params: ${s.estimated_params} | Dominant dtype: ${s.quantization_label}\n")
+    if s.metadata_format is .Some(mf) {
+        out.push("  Metadata format: $mf (${s.metadata_entries} metadata key(s))\n")
+    }
+    out.push("  Memory Estimate (${modelvault.model.format_bytes_human(m.total_bytes)} total, heuristic KV — pair with config.json for exact GQA):\n")
+    out.push("    Weights:          ${modelvault.model.format_bytes_human(m.weights_bytes)}\n")
+    out.push("    KV cache:         ${modelvault.model.format_bytes_human(m.kv_cache_bytes)} (ctx=${a.context_len}, KV=${kv_bits}-bit)\n")
+    out.push("    Runtime overhead: ${modelvault.model.format_bytes_human(m.runtime_overhead_bytes)}\n")
+    if res.tensors is .Some(ts) {
+        out.push("  Tensors (${ts.len()}):\n")
+        for i in 0..ts.len() {
+            let t_v = ts.get_view(i)
+            let .Some(t) = t_v else { continue }
+            out.push("    ${t.name}: ${t.dtype} elements=${t.elements} bytes=${t.bytes} off=${t.offset}\n")
+        }
+    }
+    out
+}
+
+pub fn format_onnx_inspect_human(res: OnnxInspectResult) -> str {
+    let o = res.onnx
+    let out = "ONNX Inspect: ${res.path}\n"
+    out.push("  Size: ${modelvault.model.format_bytes_human(res.size_bytes)} | IR v${o.ir_version} | Model v${o.model_version} | Graph: ${o.graph_name}\n")
+    out.push("  Producer: ${o.producer_name} ${o.producer_version} | Nodes: ${o.node_count} | Inputs: ${o.input_count} | Outputs: ${o.output_count} | Initializers: ${o.initializer_count}\n")
+    out.push("  Params: ${o.estimated_params} | Initializer bytes: ${modelvault.model.format_bytes_human(o.total_tensor_bytes)}\n")
+    for i in 0..o.opsets.len() {
+        let op = o.opsets[i]
+        let dom = if op.domain.is_empty() { "ai.onnx" } else { op.domain }
+        out.push("  Opset: $dom v${op.version}\n")
+    }
+    if res.tensors is .Some(ts) {
+        out.push("  Initializers (${ts.len()}):\n")
+        for i in 0..ts.len() {
+            let t_v = ts.get_view(i)
+            let .Some(t) = t_v else { continue }
+            out.push("    ${t.name}: ${t.dtype} elements=${t.elements} bytes=${t.bytes} off=${t.offset}\n")
+        }
+    }
+    out
+}
+
+pub fn format_package_inspect_human(res: modelvault.formats.PackageInspectResult) -> str {
+    let c = res.config
+    let m = res.memory_estimate
+    let a = m.assumptions
+    let kv_mode = if m.kv_cache_exact { "exact GQA" } else { "heuristic weights/8" }
+    let kv_bits = a.kv_dtype_bytes * 8
+    let out = "Package Inspect (${res.format.label()}): ${res.path}\n"
+    out.push("  MLX qualified: ${res.mlx_qualified} (${res.mlx_reason})\n")
+    out.push("  Files: config=${res.has_config}, tokenizer_config=${res.has_tokenizer_config}, shard_index=${res.has_shard_index}, shards=${res.shard_count}, missing=${res.missing_shards.len()}\n")
+    if !c.model_type.is_empty() || !c.architecture.is_empty() {
+        out.push("  Model type: ${c.model_type} | Arch: ${c.architecture}\n")
+    }
+    if c.has_quantization {
+        out.push("  Quantization: bits=${c.quant_bits ?? 0}, group_size=${c.quant_group_size ?? 0}\n")
+    }
+    out.push("  Total size: ${modelvault.model.format_bytes_human(res.total_size_bytes)} | Tensors: ${res.total_tensors} | Params: ${res.estimated_params}\n")
+    if !res.missing_shards.is_empty() {
+        out.push("  Missing shards:")
+        for mi in 0..res.missing_shards.len() {
+            out.push(" ${res.missing_shards[mi]}")
+        }
+        out.push("\n")
+    }
+    out.push("  Memory Estimate (${modelvault.model.format_bytes_human(m.total_bytes)} total):\n")
+    out.push("    Weights:          ${modelvault.model.format_bytes_human(m.weights_bytes)}\n")
+    out.push("    KV cache ($kv_mode): ${modelvault.model.format_bytes_human(m.kv_cache_bytes)} (ctx=${a.context_len}, KV=${kv_bits}-bit)\n")
+    out.push("    Runtime overhead: ${modelvault.model.format_bytes_human(m.runtime_overhead_bytes)}\n")
     out
 }
 
@@ -2161,7 +2580,7 @@ pub fn run_doctor(
         mut checks,
         "runtime_capabilities",
         "ok",
-        "experimental pre-alpha modelvault 0.1.0 (Blood 0.0.25), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
+        "experimental pre-alpha modelvault 0.3.0 (Blood 0.0.25), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
         .None,
     )
 
@@ -2215,4 +2634,347 @@ pub fn format_doctor_human(res: DoctorResult) -> str {
         out.push("  [${c.status}] ${c.name}${p_str}: ${c.message}\n")
     }
     out
+}
+
+// ============================================================================
+// 8. modelvault config (init, show, add-dir, validate)
+// ============================================================================
+
+priv fn validate_config_fields(
+    cfg: modelvault.model.VaultConfig,
+) -> Vec<str> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    if cfg.schema_version != modelvault.index.SCHEMA_VERSION {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "unsupported config schema_version ${cfg.schema_version} (expected ${modelvault.index.SCHEMA_VERSION})",
+        }
+    }
+    validate_non_empty_opt(cfg.ollama_dir, "ollama_dir")?
+    validate_non_empty_opt(cfg.lmstudio_dir, "lmstudio_dir")?
+    validate_non_empty_opt(cfg.hf_cache_dir, "hf_cache_dir")?
+    validate_non_empty_opt(cfg.llamacpp_dir, "llamacpp_dir")?
+    let warnings: Vec<str> = []
+    for i in 0..cfg.custom_dirs.len() {
+        let d = cfg.custom_dirs[i]
+        if d.trim_view().is_empty() {
+            fail modelvault.model.ModelVaultError.InvalidConfig {
+                message: "custom_dirs[$i] must not be empty",
+            }
+        }
+        let ex = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(d))).ok() ?? false
+        if !ex {
+            warnings.push("custom directory does not currently exist: '$d'")
+        }
+    }
+    let opt_labels: [str; 4] = ["ollama_dir", "lmstudio_dir", "hf_cache_dir", "llamacpp_dir"]
+    let opt_vals: [Option<str>; 4] = [cfg.ollama_dir.clone(), cfg.lmstudio_dir.clone(), cfg.hf_cache_dir.clone(), cfg.llamacpp_dir.clone()]
+    for i in 0..4u64 {
+        if opt_vals[i] is .Some(dv) {
+            let ex = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(dv))).ok() ?? false
+            if !ex {
+                warnings.push("${opt_labels[i]} does not currently exist: '$dv'")
+            }
+        }
+    }
+    warnings
+}
+
+pub fn run_config_init(
+    options: ConfigInitOptions,
+    global: GlobalOptions,
+) -> ConfigInitResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    validate_non_empty_global(global)?
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let existed = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(config_path))).ok() ?? false
+    if existed && !options.force {
+        fail modelvault.model.ModelVaultError.SafetyRefused {
+            path: config_path,
+            reason: "config file already exists (pass --force to overwrite)",
+        }
+    }
+    let cfg = modelvault.model.VaultConfig { schema_version: modelvault.index.SCHEMA_VERSION }
+    modelvault.index.save_config(config_path, cfg, true)?
+    ConfigInitResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: config_path,
+        created: !existed,
+        overwritten: existed,
+        config: cfg,
+    }
+}
+
+pub fn run_config_show(
+    global: GlobalOptions,
+) -> ConfigShowResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    validate_non_empty_global(global)?
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let exists = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(config_path))).ok() ?? false
+    let cfg = modelvault.index.load_config_or_default(config_path)?
+    ConfigShowResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: config_path,
+        exists,
+        config: cfg,
+    }
+}
+
+pub fn run_config_add_dir(
+    options: ConfigAddDirOptions,
+    global: GlobalOptions,
+) -> ConfigAddDirResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    validate_non_empty_global(global)?
+    if options.path.trim_view().is_empty() {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "directory path must not be empty",
+        }
+    }
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let norm_dir = std.path.normalize(options.path)
+    let lock_opt = modelvault.index.acquire_index_lock(config_path)?
+    defer modelvault.index.release_index_lock(move lock_opt)
+    let cfg = modelvault.index.load_config_or_default(config_path)?
+    let already = for i in 0..cfg.custom_dirs.len() {
+        if std.path.normalize(cfg.custom_dirs[i]) == norm_dir {
+            break true
+        }
+    } else {
+        false
+    }
+    if !already {
+        cfg.custom_dirs.push(norm_dir.clone())
+        modelvault.index.save_config(config_path, cfg, false)?
+    }
+    ConfigAddDirResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: config_path,
+        added_dir: norm_dir,
+        added: !already,
+        config: cfg,
+    }
+}
+
+pub fn run_config_validate(
+    global: GlobalOptions,
+) -> ConfigValidateResult needs { std.sys.Fs, std.sys.Env } fails { modelvault.model.ModelVaultError } {
+    validate_non_empty_global(global)?
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let exists = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(config_path))).ok() ?? false
+    let cfg = modelvault.index.load_config_or_default(config_path)?
+    let warnings = validate_config_fields(cfg)?
+    ConfigValidateResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: config_path,
+        exists,
+        valid: true,
+        warnings,
+        config: cfg,
+    }
+}
+
+pub fn format_config_init_human(res: ConfigInitResult) -> str {
+    let verb = if res.overwritten { "Overwrote" } else { "Initialized" }
+    "$verb config: ${res.path} (schema_version=${res.config.schema_version})\n"
+}
+
+pub fn format_config_show_human(res: ConfigShowResult) -> str {
+    let state = if res.exists { "present" } else { "default (file not yet created)" }
+    let out = "Config: ${res.path} ($state, schema_version=${res.config.schema_version})\n"
+    out.push("  custom_dirs (${res.config.custom_dirs.len()}):\n")
+    for i in 0..res.config.custom_dirs.len() {
+        out.push("    - ${res.config.custom_dirs[i]}\n")
+    }
+    if res.config.ollama_dir is .Some(d) { out.push("  ollama_dir: $d\n") }
+    if res.config.lmstudio_dir is .Some(d) { out.push("  lmstudio_dir: $d\n") }
+    if res.config.hf_cache_dir is .Some(d) { out.push("  hf_cache_dir: $d\n") }
+    if res.config.llamacpp_dir is .Some(d) { out.push("  llamacpp_dir: $d\n") }
+    out
+}
+
+pub fn format_config_add_dir_human(res: ConfigAddDirResult) -> str {
+    if res.added {
+        "Added custom directory '${res.added_dir}' to ${res.path}\n"
+    } else {
+        "Directory '${res.added_dir}' is already configured in ${res.path}\n"
+    }
+}
+
+pub fn format_config_validate_human(res: ConfigValidateResult) -> str {
+    let state = if res.exists { "present" } else { "absent (defaults valid)" }
+    let out = "Config valid: ${res.path} ($state, ${res.warnings.len()} warning(s))\n"
+    for i in 0..res.warnings.len() {
+        out.push("  [warn] ${res.warnings[i]}\n")
+    }
+    out
+}
+
+// ============================================================================
+// 9. Bounded Cross-Platform Watch Mode (`scan --watch` & `verify --watch`)
+// ============================================================================
+
+priv fn snapshot_entries_fingerprint(entries: [modelvault.model.ModelEntry]) -> str {
+    let rows: Vec<str> = []
+    for i in 0..entries.len {
+        let e = entries[i]
+        rows.push("${e.path}|${e.size_bytes}|${e.modified_ns}|${e.changed_ns}|${e.identity.dev}|${e.identity.inode_high}|${e.identity.inode_low}|${e.identity.nlink}")
+    }
+    rows.sort_by { a, b => cmp_str_asc(a, b) }
+    std.text.join(rows, "\n")
+}
+
+priv fn close_signal_watcher_quiet(move w: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    match try std.sys.Signals.close(move w) {
+        .Ok(()) => {}
+        .Err(std.sys.IoError { .. }) => {}
+    }
+}
+
+priv fn wait_watch_interval(
+    watcher: std.sys.SignalWatcher,
+    timeout_ns: u64,
+) -> bool needs { std.sys.Signals, std.sys.Clock } {
+    let start_ns = std.sys.Clock.wall().ns
+    match try std.sys.Signals.wait(watcher, .Some(timeout_ns)) {
+        .Ok(.Some(_sig)) => { return true }
+        _ => {}
+    }
+    let elapsed_raw = std.sys.Clock.wall().ns - start_ns
+    let elapsed: u64 = if elapsed_raw > 0 { elapsed_raw.to_u64() } else { 0 }
+    if elapsed >= timeout_ns {
+        return false
+    }
+    // Wait returned early (spurious wakeup or non-blocking Signals.Test):
+    // sleep in bounded 10ms slices checking try_recv (slept_ns guarantees termination under Clock.Fixed).
+    let rem = timeout_ns - elapsed
+    let slept_ns: u64 = 0
+    while slept_ns < rem {
+        let step = std.num.min(10_000_000u64, rem - slept_ns)
+        std.sys.Clock.sleep(std.time.Duration { ns: step.to_i64() })
+        slept_ns = slept_ns.saturating_add(step)
+        match try std.sys.Signals.try_recv(watcher) {
+            .Ok(.Some(_sig)) => { return true }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Run `scan` in bounded polling watch mode using `std.sys.Signals` (`SIGINT`/`SIGTERM`).
+/// Skips re-scanning/rewriting the index when the lightweight metadata snapshot is unchanged.
+pub fn run_scan_watch(
+    options: ScanOptions,
+    global: GlobalOptions,
+) -> ScanResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Random, std.sys.Signals } fails { modelvault.model.ModelVaultError } {
+    if options.interval_ms == 0 {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--interval-ms must be > 0",
+        }
+    }
+    let config_path = modelvault.index.resolve_config_path(global.config)
+    let cfg = modelvault.index.load_config_or_default(config_path)?
+    let last_res = run_scan(options, global)?
+    let disc_opts = build_discovery_options(
+        cfg,
+        options.paths.view_of(),
+        options.ollama_dir,
+        options.lmstudio_dir,
+        options.hf_dir,
+        options.llamacpp_dir,
+        false,
+    )
+    let prev_fp = snapshot_entries_fingerprint(modelvault.discover.discover_models(disc_opts).entries.view_of())
+    let timeout_ns = options.interval_ms.saturating_mul(1_000_000)
+    let watcher_res = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])
+
+    match watcher_res {
+        .Ok(w) => {
+            defer close_signal_watcher_quiet(move w)
+            let cycle: u64 = 1
+            loop {
+                if options.max_cycles > 0 && cycle >= options.max_cycles {
+                    break
+                }
+                if wait_watch_interval(w, timeout_ns) {
+                    emit_stderr(global, "modelvault: watch stopped cleanly on signal after $cycle cycle(s)")
+                    break
+                }
+                cycle += 1
+                let snap = modelvault.discover.discover_models(disc_opts)
+                let fp = snapshot_entries_fingerprint(snap.entries.view_of())
+                if fp != prev_fp {
+                    prev_fp = fp
+                    last_res = run_scan(options, global)?
+                    emit_stderr(global, "modelvault: watch cycle $cycle updated index (${last_res.models_found} model(s))")
+                } else if global.verbose {
+                    emit_stderr(global, "modelvault: watch cycle $cycle unchanged")
+                }
+            }
+        }
+        .Err(std.sys.IoError { .. }) => {
+            let cycle: u64 = 1
+            loop {
+                if options.max_cycles > 0 && cycle >= options.max_cycles {
+                    break
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: timeout_ns.to_i64() })
+                cycle += 1
+                let snap = modelvault.discover.discover_models(disc_opts)
+                let fp = snapshot_entries_fingerprint(snap.entries.view_of())
+                if fp != prev_fp {
+                    prev_fp = fp
+                    last_res = run_scan(options, global)?
+                    emit_stderr(global, "modelvault: watch cycle $cycle updated index (${last_res.models_found} model(s))")
+                } else if global.verbose {
+                    emit_stderr(global, "modelvault: watch cycle $cycle unchanged")
+                }
+            }
+        }
+    }
+    last_res
+}
+
+/// Run `verify` in bounded polling watch mode using `std.sys.Signals` (`SIGINT`/`SIGTERM`).
+pub fn run_verify_watch(
+    options: VerifyOptions,
+    global: GlobalOptions,
+) -> VerifyResult needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { modelvault.model.ModelVaultError } {
+    if options.interval_ms == 0 {
+        fail modelvault.model.ModelVaultError.InvalidConfig {
+            message: "--interval-ms must be > 0",
+        }
+    }
+    let last_res = run_verify(options, global)?
+    emit_stderr(global, "modelvault: verify watch cycle 1: checked=${last_res.checked}, ok=${last_res.ok}, failures=${last_res.failures.len()}")
+    let timeout_ns = options.interval_ms.saturating_mul(1_000_000)
+    let watcher_res = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])
+
+    match watcher_res {
+        .Ok(w) => {
+            defer close_signal_watcher_quiet(move w)
+            let cycle: u64 = 1
+            loop {
+                if options.max_cycles > 0 && cycle >= options.max_cycles {
+                    break
+                }
+                if wait_watch_interval(w, timeout_ns) {
+                    emit_stderr(global, "modelvault: verify watch stopped cleanly on signal after $cycle cycle(s)")
+                    break
+                }
+                cycle += 1
+                last_res = run_verify(options, global)?
+                emit_stderr(global, "modelvault: verify watch cycle $cycle: checked=${last_res.checked}, ok=${last_res.ok}, failures=${last_res.failures.len()}")
+            }
+        }
+        .Err(std.sys.IoError { .. }) => {
+            let cycle: u64 = 1
+            loop {
+                if options.max_cycles > 0 && cycle >= options.max_cycles {
+                    break
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: timeout_ns.to_i64() })
+                cycle += 1
+                last_res = run_verify(options, global)?
+                emit_stderr(global, "modelvault: verify watch cycle $cycle: checked=${last_res.checked}, ok=${last_res.ok}, failures=${last_res.failures.len()}")
+            }
+        }
+    }
+    last_res
 }

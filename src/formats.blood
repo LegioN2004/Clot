@@ -1,0 +1,1907 @@
+namespace modelvault.formats
+
+// Bounded read-only inspectors for Safetensors, ONNX (protobuf wire header),
+// MLX / Safetensors package directories, and split-shard GGUF aggregation summary.
+// All binary parsing avoids loading full tensor payloads into RAM and avoids
+// inserting untrusted metadata keys into unseeded Maps.
+
+pub const MAX_SAFETENSORS_HEADER_BYTES: u64 = 67_108_864
+pub const MAX_SAFETENSORS_TENSORS: u64 = 262_144
+pub const MAX_SAFETENSORS_DIMS: u64 = 16
+pub const MAX_METADATA_PREVIEW_BYTES: u64 = 256
+pub const MAX_PACKAGE_CONFIG_BYTES: u64 = 4_194_304
+pub const MAX_PACKAGE_INDEX_BYTES: u64 = 33_554_304
+pub const MAX_PACKAGE_SHARDS: u64 = 4_096
+
+pub const MAX_ONNX_FIELDS: u64 = 262_144
+pub const MAX_ONNX_NODES: u64 = 1_000_000
+pub const MAX_ONNX_INITIALIZERS: u64 = 262_144
+pub const MAX_ONNX_OPSETS: u64 = 256
+pub const MAX_ONNX_DIMS: u64 = 16
+pub const MAX_ONNX_STRING_BYTES: u64 = 1_048_576
+const READ_CHUNK_BYTES: u64 = 65_536
+
+// ============================================================================
+// Shared Format Inspector Types
+// ============================================================================
+
+/// Aggregated tensor statistics for a single dtype string (Safetensors or ONNX).
+@derive(Eq, Show, std.Json)
+pub struct FormatDtypeBucket {
+    pub dtype: str
+    pub tensor_count: u64
+    pub elements: u64
+    pub bytes: u64
+}
+
+/// Single tensor descriptor for Safetensors or ONNX (`--tensors`).
+@derive(Eq, Show, std.Json)
+pub struct FormatTensorRecord {
+    pub name: str
+    pub dtype: str
+    pub dims: Vec<u64>
+    pub offset: u64
+    pub elements: u64
+    pub bytes: u64
+}
+
+/// Parsed Safetensors header summary.
+@derive(Eq, Show, std.Json)
+pub struct SafetensorsSummary {
+    pub header_bytes: u64
+    pub data_offset: u64
+    pub tensor_count: u64
+    pub total_elements: u64
+    pub total_tensor_bytes: u64
+    pub estimated_params: u64
+    pub quantization_label: str
+    @std.Json(omit_empty)
+    pub metadata_format: Option<str> = .None
+    pub metadata_entries: u64 = 0
+    pub dtype_breakdown: Vec<FormatDtypeBucket>
+}
+
+/// Complete Safetensors inspection payload.
+@derive(Eq, Show, std.Json)
+pub struct SafetensorsParseResult {
+    pub summary: SafetensorsSummary
+    pub tensors: Vec<FormatTensorRecord>
+}
+
+/// Single ONNX `OperatorSetIdProto` entry.
+@derive(Eq, Show, std.Json)
+pub struct OnnxOpset {
+    pub domain: str
+    pub version: i64
+}
+
+/// Parsed ONNX protobuf header summary.
+@derive(Eq, Show, std.Json)
+pub struct OnnxSummary {
+    pub ir_version: i64 = 0
+    pub model_version: i64 = 0
+    pub producer_name: str = ""
+    pub producer_version: str = ""
+    pub domain: str = ""
+    pub doc_string: str = ""
+    pub opsets: Vec<OnnxOpset> = []
+    pub graph_name: str = ""
+    pub node_count: u64 = 0
+    pub input_count: u64 = 0
+    pub output_count: u64 = 0
+    pub initializer_count: u64 = 0
+    pub total_elements: u64 = 0
+    pub total_tensor_bytes: u64 = 0
+    pub estimated_params: u64 = 0
+    pub dtype_breakdown: Vec<FormatDtypeBucket> = []
+}
+
+/// Complete ONNX inspection payload.
+@derive(Eq, Show, std.Json)
+pub struct OnnxParseResult {
+    pub summary: OnnxSummary
+    pub tensors: Vec<FormatTensorRecord>
+}
+
+/// Parsed Hugging Face / MLX `config.json` subset.
+@derive(Eq, Show, std.Json)
+pub struct PackageConfigSummary {
+    pub model_type: str = ""
+    pub architecture: str = ""
+    pub hidden_size: Option<u64> = .None
+    pub num_hidden_layers: Option<u64> = .None
+    pub num_attention_heads: Option<u64> = .None
+    pub num_key_value_heads: Option<u64> = .None
+    pub head_dim: Option<u64> = .None
+    pub max_position_embeddings: Option<u64> = .None
+    pub vocab_size: Option<u64> = .None
+    pub quant_bits: Option<u64> = .None
+    pub quant_group_size: Option<u64> = .None
+    pub has_quantization: bool = false
+}
+
+/// Inspection summary for one shard within a Safetensors/MLX package.
+@derive(Eq, Show, std.Json)
+pub struct PackageShardInfo {
+    pub file_name: str
+    pub path: str
+    pub size_bytes: u64
+    pub tensor_count: u64
+    pub total_tensor_bytes: u64
+    pub estimated_params: u64
+    pub quantization_label: str
+}
+
+/// Complete MLX / Safetensors package directory inspection result.
+@derive(Eq, Show, std.Json)
+pub struct PackageInspectResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub format: modelvault.model.ModelFormat
+    pub mlx_qualified: bool
+    pub mlx_reason: str
+    pub has_config: bool
+    pub has_tokenizer_config: bool
+    pub has_shard_index: bool
+    pub total_size_bytes: u64
+    pub total_tensors: u64
+    pub total_elements: u64
+    pub total_tensor_bytes: u64
+    pub estimated_params: u64
+    pub shard_count: u64
+    pub missing_shards: Vec<str>
+    pub config: PackageConfigSummary
+    pub shards: Vec<PackageShardInfo>
+    pub dtype_breakdown: Vec<FormatDtypeBucket>
+    pub memory_estimate: modelvault.model.MemoryEstimate
+}
+
+/// Aggregated metadata for a split-shard GGUF model (`*-NNNNN-of-MMMMM.gguf`).
+@derive(Eq, Show, std.Json)
+pub struct ShardGroupSummary {
+    pub base_name: str
+    pub expected_shards: u64
+    pub found_shards: u64
+    pub missing_shards: Vec<u64>
+    pub shard_paths: Vec<str>
+    pub total_size_bytes: u64
+    pub total_tensors: u64
+    pub total_tensor_elements: u64
+    pub total_tensor_bytes: u64
+    pub estimated_params: u64
+    pub consistent_architecture: bool
+    pub quant_breakdown: Vec<modelvault.model.QuantBucket>
+}
+
+// ============================================================================
+// Shared Helpers
+// ============================================================================
+
+priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
+    let min_len = std.num.min(a.len(), b.len())
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return std.Ordering.Less }
+        if ba > bb { return std.Ordering.Greater }
+    }
+    if a.len() < b.len() { return std.Ordering.Less }
+    if a.len() > b.len() { return std.Ordering.Greater }
+    std.Ordering.Equal
+}
+
+priv fn bytes_eq_ascii(bs: [u8], s: str) -> bool {
+    if bs.len != s.len() { return false }
+    for i in 0..bs.len {
+        if bs[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+priv fn read_u64_le_slice(bs: [u8], off: u64) -> u64 {
+    bs[off].to_u64()
+        | (bs[off + 1].to_u64() << 8)
+        | (bs[off + 2].to_u64() << 16)
+        | (bs[off + 3].to_u64() << 24)
+        | (bs[off + 4].to_u64() << 32)
+        | (bs[off + 5].to_u64() << 40)
+        | (bs[off + 6].to_u64() << 48)
+        | (bs[off + 7].to_u64() << 56)
+}
+
+priv fn add_dtype_bucket(
+    mut buckets: Vec<FormatDtypeBucket>,
+    dtype: str,
+    elements: u64,
+    bytes: u64,
+) {
+    for i in 0..buckets.len() {
+        if buckets[i].dtype == dtype {
+            buckets[i].tensor_count += 1
+            buckets[i].elements = buckets[i].elements.saturating_add(elements)
+            buckets[i].bytes = buckets[i].bytes.saturating_add(bytes)
+            return
+        }
+    }
+    buckets.push(FormatDtypeBucket {
+        dtype: dtype.clone(),
+        tensor_count: 1,
+        elements,
+        bytes,
+    })
+}
+
+priv fn dominant_dtype_label(buckets: [FormatDtypeBucket]) -> str {
+    if buckets.is_empty() { return "unknown" }
+    if buckets.len() == 1 { return buckets[0].dtype.clone() }
+    let best_idx: u64 = 0
+    for i in 1..buckets.len() {
+        if buckets[i].bytes > buckets[best_idx].bytes
+            || (buckets[i].bytes == buckets[best_idx].bytes && buckets[i].tensor_count > buckets[best_idx].tensor_count)
+        {
+            best_idx = i
+        }
+    }
+    "mixed(${buckets[best_idx].dtype})"
+}
+
+priv fn merge_dtype_buckets(mut dst: Vec<FormatDtypeBucket>, src: [FormatDtypeBucket]) {
+    for i in 0..src.len {
+        let s = src[i]
+        let matched = for j in 0..dst.len() {
+            if dst[j].dtype == s.dtype {
+                dst[j].tensor_count = dst[j].tensor_count.saturating_add(s.tensor_count)
+                dst[j].elements = dst[j].elements.saturating_add(s.elements)
+                dst[j].bytes = dst[j].bytes.saturating_add(s.bytes)
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched {
+            dst.push(FormatDtypeBucket {
+                dtype: s.dtype.clone(),
+                tensor_count: s.tensor_count,
+                elements: s.elements,
+                bytes: s.bytes,
+            })
+        }
+    }
+}
+
+priv fn read_exact_range(
+    fd: std.os.Fd,
+    start: u64,
+    len: u64,
+    path: str,
+    fmt: str,
+) -> std.bytes.Bytes needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let tmp = std.bytes.Bytes.with_capacity(std.num.min(len, READ_CHUNK_BYTES))
+    let off = start
+    let rem = len
+    while rem > 0 {
+        let want = std.num.min(rem, READ_CHUNK_BYTES)
+        tmp.clear()
+        let got = std.sys.Fs.read_at(fd, off, want, mut tmp) catch {
+            std.sys.IoError { kind, path: ep } => {
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            }
+        }
+        if got == 0 || tmp.is_empty() {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: fmt.clone(),
+                path: path.clone(),
+                offset: off,
+                reason: "unexpected EOF while reading header (needed $rem more bytes)",
+            }
+        }
+        out.push_bytes(tmp.view_of())
+        off = off.saturating_add(tmp.len())
+        rem = rem.saturating_sub(tmp.len())
+    }
+    out
+}
+
+priv fn open_regular_file_ro(
+    path: str,
+    fmt: str,
+) -> (std.os.Fd, u64) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+    }
+    let st_res = try std.sys.Fs.stat_fd(fd)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail modelvault.model.ModelVaultError.from_io(e, path)
+        }
+    }
+    if !(st.kind is .File) {
+        std.sys.Fs.close_quiet(move fd)
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: fmt.clone(),
+            path: path.clone(),
+            offset: 0,
+            reason: "target is not a regular file",
+        }
+    }
+    (move fd, st.len)
+}
+
+priv fn read_bounded_text_file(
+    path: str,
+    max_bytes: u64,
+    fmt: str,
+) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let (fd, file_size) = open_regular_file_ro(path, fmt)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if file_size > max_bytes {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: fmt.clone(),
+            path: path.clone(),
+            offset: 0,
+            reason: "file size $file_size exceeds maximum allowed $max_bytes bytes",
+        }
+    }
+    let buf = read_exact_range(fd, 0, file_size, path, fmt)?
+    std.text.from_utf8_slice(buf.view_of()) catch {
+        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: fmt.clone(),
+            path: path.clone(),
+            offset: 0,
+            reason: "file contains invalid UTF-8",
+        }
+    }
+}
+
+priv fn truncate_preview(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = s.floor_char_boundary(max_bytes)
+    let head: view str = s[0..end]
+    head.to_owned()
+}
+
+// ============================================================================
+// 1. Safetensors Header Parser (Bounded Zero-Copy JSON via std.json.Cursor)
+// ============================================================================
+
+@derive(Copy, Eq, Ord)
+struct TensorSpan {
+    start: u64
+    end: u64
+}
+
+priv fn safetensors_dtype_bits(dtype: str) -> u64 {
+    if dtype == "F64" || dtype == "I64" || dtype == "U64" { return 64 }
+    if dtype == "F32" || dtype == "I32" || dtype == "U32" { return 32 }
+    if dtype == "F16" || dtype == "BF16" || dtype == "I16" || dtype == "U16" { return 16 }
+    if dtype == "F8_E4M3" || dtype == "F8_E5M2" || dtype == "F8_E8M0" || dtype == "I8" || dtype == "U8" || dtype == "BOOL" {
+        return 8
+    }
+    if dtype == "F4" || dtype == "U4" || dtype == "I4" { return 4 }
+    0
+}
+
+priv fn decode_json_key(raw: [u8], path: str, off: u64) -> str fails { modelvault.model.ModelVaultError } {
+    std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: off,
+            reason: "invalid UTF-8 in tensor key",
+        }
+    }
+}
+
+priv fn parse_safetensors_header_bytes(
+    header_bytes: [u8],
+    header_len: u64,
+    file_size: u64,
+    path: str,
+    include_tensors: bool,
+) -> SafetensorsParseResult fails { modelvault.model.ModelVaultError } {
+    let data_offset = match try std.u64.checked_add(8, header_len) {
+        .Ok(v) => v
+        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length overflow",
+        }
+    }
+    if data_offset > file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8,
+            reason: "truncated header (declared $header_len bytes, file size is $file_size bytes)",
+        }
+    }
+    let payload_len = file_size - data_offset
+
+    std.bytes.validate_utf8(header_bytes) catch {
+        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8,
+            reason: "header JSON contains invalid UTF-8",
+        }
+    }
+
+    let root = std.json.Cursor.new(header_bytes)
+    let root_kind = root.kind() catch {
+        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8 + jb.offset(),
+            reason: "invalid header JSON (${jb.format()})",
+        }
+    }
+    if !(root_kind is .Object) {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8,
+            reason: "header JSON root must be an object",
+        }
+    }
+
+    let metadata_format: Option<str> = .None
+    let metadata_entries: u64 = 0
+    let tensor_count: u64 = 0
+    let total_elements: u64 = 0
+    let total_tensor_bytes: u64 = 0
+    let dtype_buckets: Vec<FormatDtypeBucket> = []
+    let spans: Vec<TensorSpan> = []
+    let tensors: Vec<FormatTensorRecord> = []
+
+    loop {
+        let next_opt = root.next_field() catch {
+            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8 + jb.offset(),
+                reason: "invalid header member (${jb.format()})",
+            }
+        }
+        let .Some(field) = next_opt else { break }
+
+        if bytes_eq_ascii(field.key_raw, "__metadata__") {
+            let mk = field.value.kind() catch {
+                jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: 8 + jb.offset(),
+                    reason: "invalid __metadata__ (${jb.format()})",
+                }
+            }
+            if !(mk is .Object) {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: 8 + field.value.offset(),
+                    reason: "__metadata__ must be a JSON object",
+                }
+            }
+            let mc = field.value
+            loop {
+                let mn = mc.next_field() catch {
+                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + jb.offset(),
+                        reason: "invalid __metadata__ member (${jb.format()})",
+                    }
+                }
+                let .Some(mf) = mn else { break }
+                let mval = mf.value.as_str() catch {
+                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + jb.offset(),
+                        reason: "__metadata__ value must be a string (${jb.format()})",
+                    }
+                }
+                metadata_entries += 1
+                if bytes_eq_ascii(mf.key_raw, "format") {
+                    metadata_format = .Some(truncate_preview(mval, MAX_METADATA_PREVIEW_BYTES))
+                }
+            }
+            continue
+        }
+
+        if tensor_count >= MAX_SAFETENSORS_TENSORS {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8 + field.value.offset(),
+                reason: "tensor count exceeds MAX_SAFETENSORS_TENSORS ($MAX_SAFETENSORS_TENSORS)",
+            }
+        }
+
+        let tk = field.value.kind() catch {
+            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8 + jb.offset(),
+                reason: "invalid tensor entry (${jb.format()})",
+            }
+        }
+        if !(tk is .Object) {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8 + field.value.offset(),
+                reason: "tensor descriptor must be a JSON object",
+            }
+        }
+
+        let dtype_opt: Option<str> = .None
+        let has_shape = false
+        let has_offsets = false
+        let dims: Vec<u64> = []
+        let span_start: u64 = 0
+        let span_end: u64 = 0
+        let tc = field.value
+
+        loop {
+            let fn_opt = tc.next_field() catch {
+                jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: 8 + jb.offset(),
+                    reason: "invalid tensor field (${jb.format()})",
+                }
+            }
+            let .Some(tf) = fn_opt else { break }
+
+            if bytes_eq_ascii(tf.key_raw, "dtype") {
+                let d_str = tf.value.as_str() catch {
+                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + jb.offset(),
+                        reason: "tensor dtype must be a string (${jb.format()})",
+                    }
+                }
+                if d_str.is_empty() {
+                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + tf.value.offset(),
+                        reason: "tensor dtype must not be empty",
+                    }
+                }
+                dtype_opt = .Some(d_str)
+            } else if bytes_eq_ascii(tf.key_raw, "shape") {
+                let sk = tf.value.kind() catch {
+                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + jb.offset(),
+                        reason: "invalid shape array (${jb.format()})",
+                    }
+                }
+                if !(sk is .Array) {
+                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + tf.value.offset(),
+                        reason: "tensor shape must be an array",
+                    }
+                }
+                let sc = tf.value
+                loop {
+                    let se_opt = sc.next_elem() catch {
+                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                            format: "safetensors",
+                            path: path.clone(),
+                            offset: 8 + jb.offset(),
+                            reason: "invalid shape element (${jb.format()})",
+                        }
+                    }
+                    let .Some(se) = se_opt else { break }
+                    if dims.len() >= MAX_SAFETENSORS_DIMS {
+                        fail modelvault.model.ModelVaultError.MalformedFormat {
+                            format: "safetensors",
+                            path: path.clone(),
+                            offset: 8 + se.offset(),
+                            reason: "tensor rank exceeds MAX_SAFETENSORS_DIMS ($MAX_SAFETENSORS_DIMS)",
+                        }
+                    }
+                    let d_val = se.as_u64() catch {
+                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                            format: "safetensors",
+                            path: path.clone(),
+                            offset: 8 + jb.offset(),
+                            reason: "shape dimension must be a non-negative integer (${jb.format()})",
+                        }
+                    }
+                    dims.push(d_val)
+                }
+                has_shape = true
+            } else if bytes_eq_ascii(tf.key_raw, "data_offsets") {
+                let ok = tf.value.kind() catch {
+                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + jb.offset(),
+                        reason: "invalid data_offsets (${jb.format()})",
+                    }
+                }
+                if !(ok is .Array) {
+                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + tf.value.offset(),
+                        reason: "data_offsets must be a 2-element array",
+                    }
+                }
+                let oc = tf.value
+                let cnt: u64 = 0
+                loop {
+                    let oe_opt = oc.next_elem() catch {
+                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                            format: "safetensors",
+                            path: path.clone(),
+                            offset: 8 + jb.offset(),
+                            reason: "invalid data_offsets element (${jb.format()})",
+                        }
+                    }
+                    let .Some(oe) = oe_opt else { break }
+                    let v = oe.as_u64() catch {
+                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                            format: "safetensors",
+                            path: path.clone(),
+                            offset: 8 + jb.offset(),
+                            reason: "data_offsets element must be an unsigned integer (${jb.format()})",
+                        }
+                    }
+                    if cnt == 0 {
+                        span_start = v
+                    } else if cnt == 1 {
+                        span_end = v
+                    }
+                    cnt += 1
+                }
+                if cnt != 2 {
+                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8 + tf.value.offset(),
+                        reason: "data_offsets must contain exactly 2 elements (got $cnt)",
+                    }
+                }
+                has_offsets = true
+            }
+        }
+
+        let .Some(dtype) = dtype_opt else {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8,
+                reason: "tensor descriptor missing dtype",
+            }
+        }
+        if !has_shape || !has_offsets {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8,
+                reason: "tensor descriptor missing shape or data_offsets",
+            }
+        }
+        if span_start > span_end {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8,
+                reason: "tensor data_offsets start ($span_start) exceeds end ($span_end)",
+            }
+        }
+        if span_end > payload_len {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors",
+                path: path.clone(),
+                offset: 8,
+                reason: "tensor data extends past EOF (end $span_end > payload $payload_len bytes)",
+            }
+        }
+
+        let elements: u64 = 1
+        for di in 0..dims.len() {
+            elements = match try std.u64.checked_mul(elements, dims[di]) {
+                .Ok(p) => p
+                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: 8,
+                    reason: "tensor element count overflow",
+                }
+            }
+        }
+
+        let span_bytes = span_end - span_start
+        let bits = safetensors_dtype_bits(dtype)
+        if bits > 0 {
+            let expected_bytes: u64 = if bits == 4 {
+                let prod = match try std.u64.checked_add(elements, 1) {
+                    .Ok(s) => s
+                    .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8,
+                        reason: "tensor byte size overflow",
+                    }
+                }
+                prod / 2
+            } else {
+                let b_per_el = bits / 8
+                match try std.u64.checked_mul(elements, b_per_el) {
+                    .Ok(p) => p
+                    .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "safetensors",
+                        path: path.clone(),
+                        offset: 8,
+                        reason: "tensor byte size overflow",
+                    }
+                }
+            }
+            if span_bytes != expected_bytes {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: 8,
+                    reason: "tensor byte span ($span_bytes) does not match shape*dtype ($expected_bytes)",
+                }
+            }
+        }
+
+        tensor_count += 1
+        total_elements = total_elements.saturating_add(elements)
+        total_tensor_bytes = total_tensor_bytes.saturating_add(span_bytes)
+        add_dtype_bucket(mut dtype_buckets, dtype, elements, span_bytes)
+        spans.push(TensorSpan { start: span_start, end: span_end })
+
+        if include_tensors {
+            let t_name = decode_json_key(field.key_raw, path, 8)?
+            tensors.push(FormatTensorRecord {
+                name: t_name,
+                dtype,
+                dims,
+                offset: data_offset.saturating_add(span_start),
+                elements,
+                bytes: span_bytes,
+            })
+        }
+    }
+
+    // Check trailing garbage after the closing brace.
+    if !root.at_end() {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8 + root.offset(),
+            reason: "unexpected trailing bytes in header JSON",
+        }
+    }
+
+    // Sort tensor spans and reject overlapping byte intervals.
+    if spans.len() > 1 {
+        spans.sort_by { a, b =>
+            if a.start < b.start {
+                std.Ordering.Less
+            } else if a.start > b.start {
+                std.Ordering.Greater
+            } else if a.end < b.end {
+                std.Ordering.Less
+            } else if a.end > b.end {
+                std.Ordering.Greater
+            } else {
+                std.Ordering.Equal
+            }
+        }
+        for si in 1..spans.len() {
+            if spans[si - 1].end > spans[si].start {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors",
+                    path: path.clone(),
+                    offset: data_offset.saturating_add(spans[si].start),
+                    reason: "overlapping tensor data_offsets detected",
+                }
+            }
+        }
+    }
+
+    let q_label = dominant_dtype_label(dtype_buckets.view_of())
+    SafetensorsParseResult {
+        summary: SafetensorsSummary {
+            header_bytes: header_len,
+            data_offset,
+            tensor_count,
+            total_elements,
+            total_tensor_bytes,
+            estimated_params: total_elements,
+            quantization_label: q_label,
+            metadata_format,
+            metadata_entries,
+            dtype_breakdown: dtype_buckets,
+        },
+        tensors,
+    }
+}
+
+/// Pure slice Safetensors parser (`needs`-free for unit tests and fuzzing).
+pub fn parse_safetensors_bytes(
+    bytes: [u8],
+    path: str,
+    include_tensors: bool,
+) -> SafetensorsParseResult fails { modelvault.model.ModelVaultError } {
+    let file_size = bytes.len
+    if file_size < 8 {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "file too short ($file_size bytes) for 8-byte header length",
+        }
+    }
+    let header_len = read_u64_le_slice(bytes, 0)
+    if header_len == 0 {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length must be > 0",
+        }
+    }
+    if header_len > MAX_SAFETENSORS_HEADER_BYTES {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length $header_len exceeds MAX_SAFETENSORS_HEADER_BYTES ($MAX_SAFETENSORS_HEADER_BYTES)",
+        }
+    }
+    let data_offset = match try std.u64.checked_add(8, header_len) {
+        .Ok(v) => v
+        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length overflow",
+        }
+    }
+    if data_offset > file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8,
+            reason: "truncated header (declared $header_len bytes, file size is $file_size bytes)",
+        }
+    }
+    let hdr_slice: [u8] = bytes[8..data_offset]
+    parse_safetensors_header_bytes(hdr_slice, header_len, file_size, path, include_tensors)?
+}
+
+/// Bounded streaming Safetensors file inspector (reads only the 8-byte prefix and JSON header).
+pub fn inspect_safetensors_file(
+    path: str,
+    include_tensors: bool,
+) -> SafetensorsParseResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let (fd, file_size) = open_regular_file_ro(path, "safetensors")?
+    if file_size <= READ_CHUNK_BYTES {
+        let all_res = try read_exact_range(fd, 0, file_size, path, "safetensors")
+        std.sys.Fs.close_quiet(move fd)
+        let all_buf = all_res?
+        return parse_safetensors_bytes(all_buf.view_of(), path, include_tensors)?
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    if file_size < 8 {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "file too short ($file_size bytes) for 8-byte header length",
+        }
+    }
+    let len_buf = read_exact_range(fd, 0, 8, path, "safetensors")?
+    let header_len = read_u64_le_slice(len_buf.view_of(), 0)
+    if header_len == 0 {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length must be > 0",
+        }
+    }
+    if header_len > MAX_SAFETENSORS_HEADER_BYTES {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length $header_len exceeds MAX_SAFETENSORS_HEADER_BYTES ($MAX_SAFETENSORS_HEADER_BYTES)",
+        }
+    }
+    let data_offset = match try std.u64.checked_add(8, header_len) {
+        .Ok(v) => v
+        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 0,
+            reason: "header length overflow",
+        }
+    }
+    if data_offset > file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors",
+            path: path.clone(),
+            offset: 8,
+            reason: "truncated header (declared $header_len bytes, file size is $file_size bytes)",
+        }
+    }
+    let hdr_buf = read_exact_range(fd, 8, header_len, path, "safetensors")?
+    parse_safetensors_header_bytes(hdr_buf.view_of(), header_len, file_size, path, include_tensors)?
+}
+
+// ============================================================================
+// 2. Bounded ONNX Protobuf Wire Header Parser
+// ============================================================================
+
+service OnnxSource {
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError };
+}
+
+layer FileOnnxSource(move fd: std.os.Fd, path: str): OnnxSource needs { std.sys.Fs } {
+    defer std.sys.Fs.close_quiet(move fd)
+
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+        std.sys.Fs.read_at(fd, at, len, mut into) catch {
+            std.sys.IoError { kind, path: ep } => {
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            }
+        }
+    }
+}
+
+layer DummyOnnxSource: OnnxSource {
+    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+        0
+    }
+}
+
+struct ProtoReader {
+    pos: u64
+    file_size: u64
+    path: str
+    use_slice: bool
+    slice: [u8]
+    buf: std.bytes.Bytes
+    buf_start: u64
+}
+
+priv fn ProtoReader.read_byte(mut r: ProtoReader, limit: u64) -> u8 needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    if r.pos >= limit || r.pos >= r.file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "unexpected EOF in protobuf message",
+        }
+    }
+    if r.use_slice {
+        let b = r.slice[r.pos]
+        r.pos += 1
+        return b
+    }
+    let buf_end = r.buf_start.saturating_add(r.buf.len())
+    if r.pos < r.buf_start || r.pos >= buf_end {
+        let rem = r.file_size - r.pos
+        let want = std.num.min(rem, READ_CHUNK_BYTES)
+        r.buf.clear()
+        let got = OnnxSource.read_chunk(r.pos, want, mut r.buf)?
+        if got == 0 || r.buf.is_empty() {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "unexpected EOF reading ONNX stream",
+            }
+        }
+        r.buf_start = r.pos
+    }
+    let idx = r.pos - r.buf_start
+    let b = r.buf.view_of()[idx]
+    r.pos += 1
+    b
+}
+
+priv fn ProtoReader.read_varint(mut r: ProtoReader, limit: u64) -> u64 needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    let val: u64 = 0
+    let shift: u64 = 0
+    for i in 0..10u64 {
+        let b = r.read_byte(limit)?
+        if i == 9 && (b & 0xFEu8) != 0 {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos - 1,
+                reason: "varint overflows u64",
+            }
+        }
+        let low = (b & 0x7Fu8).to_u64()
+        val = val | (low << shift)
+        if (b & 0x80u8) == 0 {
+            return val
+        }
+        shift += 7
+    }
+    fail modelvault.model.ModelVaultError.MalformedFormat {
+        format: "onnx",
+        path: r.path.clone(),
+        offset: r.pos,
+        reason: "varint exceeds 10 bytes",
+    }
+}
+
+priv fn ProtoReader.skip_bytes(mut r: ProtoReader, len: u64, limit: u64) fails { modelvault.model.ModelVaultError } {
+    let end = match try std.u64.checked_add(r.pos, len) {
+        .Ok(v) => v
+        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "field length overflow",
+        }
+    }
+    if end > limit || end > r.file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "truncated field (need $len bytes, limit $limit)",
+        }
+    }
+    r.pos = end
+}
+
+priv fn ProtoReader.read_bounded_str(
+    mut r: ProtoReader,
+    len: u64,
+    limit: u64,
+    max_store: u64,
+) -> str needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    if len > MAX_ONNX_STRING_BYTES {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "string field length $len exceeds MAX_ONNX_STRING_BYTES",
+        }
+    }
+    let end = match try std.u64.checked_add(r.pos, len) {
+        .Ok(v) => v
+        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "string field length overflow",
+        }
+    }
+    if end > limit || end > r.file_size {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "truncated string field",
+        }
+    }
+    let keep = std.num.min(len, max_store)
+    let buf = std.bytes.Bytes.with_capacity(keep)
+    for _i in 0..keep {
+        buf.push_byte(r.read_byte(limit)?)
+    }
+    if len > keep {
+        r.pos = end
+    }
+    let text = if len > keep {
+        buf.into_str_lossy()
+    } else {
+        std.text.from_utf8_slice(buf.view_of()) catch {
+            std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "string field contains invalid UTF-8",
+            }
+        }
+    }
+    text
+}
+
+priv fn ProtoReader.skip_field(mut r: ProtoReader, wire_type: u64, limit: u64) needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    match wire_type {
+        0 => { let _ = r.read_varint(limit)? }
+        1 => r.skip_bytes(8, limit)?
+        2 => {
+            let flen = r.read_varint(limit)?
+            r.skip_bytes(flen, limit)?
+        }
+        5 => r.skip_bytes(4, limit)?
+        _ => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: r.path.clone(),
+            offset: r.pos,
+            reason: "unsupported protobuf wire type $wire_type",
+        }
+    }
+}
+
+priv fn onnx_dtype_info(code: u64) -> (str, u64) {
+    match code {
+        1 => ("FLOAT", 4)
+        2 => ("UINT8", 1)
+        3 => ("INT8", 1)
+        4 => ("UINT16", 2)
+        5 => ("INT16", 2)
+        6 => ("INT32", 4)
+        7 => ("INT64", 8)
+        8 => ("STRING", 0)
+        9 => ("BOOL", 1)
+        10 => ("FLOAT16", 2)
+        11 => ("DOUBLE", 8)
+        12 => ("UINT32", 4)
+        13 => ("UINT64", 8)
+        14 => ("COMPLEX64", 8)
+        15 => ("COMPLEX128", 16)
+        16 => ("BFLOAT16", 2)
+        17 => ("FLOAT8E4M3FN", 1)
+        18 => ("FLOAT8E4M3FNUZ", 1)
+        19 => ("FLOAT8E5M2", 1)
+        20 => ("FLOAT8E5M2FNUZ", 1)
+        _ => ("UNKNOWN($code)", 0)
+    }
+}
+
+priv fn parse_onnx_opset(
+    mut r: ProtoReader,
+    limit: u64,
+    mut fields_seen: u64,
+) -> OnnxOpset needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    let domain = ""
+    let version: i64 = 0
+    while r.pos < limit {
+        if fields_seen >= MAX_ONNX_FIELDS {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "protobuf field count exceeds MAX_ONNX_FIELDS",
+            }
+        }
+        fields_seen += 1
+        let tag = r.read_varint(limit)?
+        let field_num = tag >> 3
+        let wire = tag & 7
+        if field_num == 0 {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "invalid protobuf field number 0",
+            }
+        }
+        if field_num == 1 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            domain = r.read_bounded_str(flen, limit, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 2 && wire == 0 {
+            version = r.read_varint(limit)?.to_i64()
+        } else {
+            r.skip_field(wire, limit)?
+        }
+    }
+    OnnxOpset { domain, version }
+}
+
+priv fn parse_onnx_initializer(
+    mut r: ProtoReader,
+    limit: u64,
+    mut fields_seen: u64,
+    include_tensors: bool,
+) -> FormatTensorRecord needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    let start_off = r.pos
+    let dims: Vec<u64> = []
+    let data_type: u64 = 0
+    let name = ""
+    let raw_data_bytes: u64 = 0
+
+    while r.pos < limit {
+        if fields_seen >= MAX_ONNX_FIELDS {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "protobuf field count exceeds MAX_ONNX_FIELDS",
+            }
+        }
+        fields_seen += 1
+        let tag = r.read_varint(limit)?
+        let field_num = tag >> 3
+        let wire = tag & 7
+        if field_num == 0 {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "invalid protobuf field number 0",
+            }
+        }
+        if field_num == 1 && wire == 0 {
+            if dims.len() >= MAX_ONNX_DIMS {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "initializer rank exceeds MAX_ONNX_DIMS",
+                }
+            }
+            dims.push(r.read_varint(limit)?)
+        } else if field_num == 1 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            let pack_end = match try std.u64.checked_add(r.pos, flen) {
+                .Ok(v) => v
+                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "packed dims length overflow",
+                }
+            }
+            if pack_end > limit {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "truncated packed dims",
+                }
+            }
+            while r.pos < pack_end {
+                if dims.len() >= MAX_ONNX_DIMS {
+                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                        format: "onnx",
+                        path: r.path.clone(),
+                        offset: r.pos,
+                        reason: "initializer rank exceeds MAX_ONNX_DIMS",
+                    }
+                }
+                dims.push(r.read_varint(pack_end)?)
+            }
+        } else if field_num == 2 && wire == 0 {
+            data_type = r.read_varint(limit)?
+        } else if field_num == 8 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            if include_tensors {
+                name = r.read_bounded_str(flen, limit, MAX_METADATA_PREVIEW_BYTES)?
+            } else {
+                r.skip_bytes(flen, limit)?
+            }
+        } else if field_num == 9 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            raw_data_bytes = raw_data_bytes.saturating_add(flen)
+            r.skip_bytes(flen, limit)?
+        } else {
+            r.skip_field(wire, limit)?
+        }
+    }
+
+    let elements: u64 = 1
+    for i in 0..dims.len() {
+        elements = elements.saturating_mul(dims[i])
+    }
+    let (dtype_name, byte_w) = onnx_dtype_info(data_type)
+    let bytes = if raw_data_bytes > 0 {
+        raw_data_bytes
+    } else if byte_w > 0 {
+        elements.saturating_mul(byte_w)
+    } else {
+        0
+    }
+    FormatTensorRecord {
+        name,
+        dtype: dtype_name,
+        dims,
+        offset: start_off,
+        elements,
+        bytes,
+    }
+}
+
+priv fn parse_onnx_graph(
+    mut r: ProtoReader,
+    limit: u64,
+    mut fields_seen: u64,
+    mut summary: OnnxSummary,
+    mut tensors: Vec<FormatTensorRecord>,
+    include_tensors: bool,
+) needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    while r.pos < limit {
+        if fields_seen >= MAX_ONNX_FIELDS {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "protobuf field count exceeds MAX_ONNX_FIELDS",
+            }
+        }
+        fields_seen += 1
+        let tag = r.read_varint(limit)?
+        let field_num = tag >> 3
+        let wire = tag & 7
+        if field_num == 0 {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: r.path.clone(),
+                offset: r.pos,
+                reason: "invalid protobuf field number 0",
+            }
+        }
+        if field_num == 1 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            summary.node_count += 1
+            if summary.node_count > MAX_ONNX_NODES {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "graph node count exceeds MAX_ONNX_NODES",
+                }
+            }
+            r.skip_bytes(flen, limit)?
+        } else if field_num == 2 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            summary.graph_name = r.read_bounded_str(flen, limit, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 5 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            let end = match try std.u64.checked_add(r.pos, flen) {
+                .Ok(v) => v
+                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "initializer length overflow",
+                }
+            }
+            if end > limit {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "truncated initializer",
+                }
+            }
+            summary.initializer_count += 1
+            if summary.initializer_count > MAX_ONNX_INITIALIZERS {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: r.path.clone(),
+                    offset: r.pos,
+                    reason: "initializer count exceeds MAX_ONNX_INITIALIZERS",
+                }
+            }
+            let rec = parse_onnx_initializer(mut r, end, mut fields_seen, include_tensors)?
+            summary.total_elements = summary.total_elements.saturating_add(rec.elements)
+            summary.total_tensor_bytes = summary.total_tensor_bytes.saturating_add(rec.bytes)
+            summary.estimated_params = summary.total_elements
+            add_dtype_bucket(mut summary.dtype_breakdown, rec.dtype, rec.elements, rec.bytes)
+            if include_tensors {
+                tensors.push(rec)
+            }
+        } else if field_num == 11 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            summary.input_count += 1
+            r.skip_bytes(flen, limit)?
+        } else if field_num == 12 && wire == 2 {
+            let flen = r.read_varint(limit)?
+            summary.output_count += 1
+            r.skip_bytes(flen, limit)?
+        } else {
+            r.skip_field(wire, limit)?
+        }
+    }
+}
+
+priv fn parse_onnx_core(
+    file_size: u64,
+    path: str,
+    include_tensors: bool,
+    slice: [u8],
+    use_slice: bool,
+) -> OnnxParseResult needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+    if file_size == 0 {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "onnx",
+            path: path.clone(),
+            offset: 0,
+            reason: "ONNX file is empty",
+        }
+    }
+    let reader = ProtoReader {
+        pos: 0,
+        file_size,
+        path: path.clone(),
+        use_slice,
+        slice,
+        buf: std.bytes.Bytes.with_capacity(if use_slice { 0 } else { READ_CHUNK_BYTES }),
+        buf_start: 0,
+    }
+    let summary = OnnxSummary {}
+    let tensors: Vec<FormatTensorRecord> = []
+    let fields_seen: u64 = 0
+    while reader.pos < file_size {
+        if fields_seen >= MAX_ONNX_FIELDS {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: path.clone(),
+                offset: reader.pos,
+                reason: "protobuf field count exceeds MAX_ONNX_FIELDS",
+            }
+        }
+        fields_seen += 1
+        let tag = reader.read_varint(file_size)?
+        let field_num = tag >> 3
+        let wire = tag & 7
+        if field_num == 0 {
+            fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "onnx",
+                path: path.clone(),
+                offset: reader.pos,
+                reason: "invalid protobuf field number 0",
+            }
+        }
+        if field_num == 1 && wire == 0 {
+            summary.ir_version = reader.read_varint(file_size)?.to_i64()
+        } else if field_num == 2 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            summary.producer_name = reader.read_bounded_str(flen, file_size, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 3 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            summary.producer_version = reader.read_bounded_str(flen, file_size, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 4 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            summary.domain = reader.read_bounded_str(flen, file_size, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 5 && wire == 0 {
+            summary.model_version = reader.read_varint(file_size)?.to_i64()
+        } else if field_num == 6 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            summary.doc_string = reader.read_bounded_str(flen, file_size, MAX_METADATA_PREVIEW_BYTES)?
+        } else if field_num == 7 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            let end = match try std.u64.checked_add(reader.pos, flen) {
+                .Ok(v) => v
+                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: path.clone(),
+                    offset: reader.pos,
+                    reason: "graph length overflow",
+                }
+            }
+            if end > file_size {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: path.clone(),
+                    offset: reader.pos,
+                    reason: "truncated graph message",
+                }
+            }
+            parse_onnx_graph(mut reader, end, mut fields_seen, mut summary, mut tensors, include_tensors)?
+        } else if field_num == 8 && wire == 2 {
+            let flen = reader.read_varint(file_size)?
+            let end = match try std.u64.checked_add(reader.pos, flen) {
+                .Ok(v) => v
+                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: path.clone(),
+                    offset: reader.pos,
+                    reason: "opset_import length overflow",
+                }
+            }
+            if end > file_size {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "onnx",
+                    path: path.clone(),
+                    offset: reader.pos,
+                    reason: "truncated opset_import message",
+                }
+            }
+            if summary.opsets.len() < MAX_ONNX_OPSETS {
+                summary.opsets.push(parse_onnx_opset(mut reader, end, mut fields_seen)?)
+            } else {
+                reader.skip_bytes(flen, file_size)?
+            }
+        } else {
+            reader.skip_field(wire, file_size)?
+        }
+    }
+    OnnxParseResult { summary, tensors }
+}
+
+/// Pure slice ONNX protobuf header parser (`needs`-free for unit tests).
+pub fn parse_onnx_bytes(
+    bytes: [u8],
+    path: str,
+    include_tensors: bool,
+) -> OnnxParseResult fails { modelvault.model.ModelVaultError } {
+    provide { DummyOnnxSource } {
+        parse_onnx_core(bytes.len, path, include_tensors, bytes, true)?
+    }
+}
+
+/// Streaming ONNX file inspector using bounded 64 KiB `read_at` windows and offset skipping.
+pub fn inspect_onnx_file(
+    path: str,
+    include_tensors: bool,
+) -> OnnxParseResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let (fd, file_size) = open_regular_file_ro(path, "onnx")?
+    if file_size > 0 && file_size <= READ_CHUNK_BYTES {
+        let all_res = try read_exact_range(fd, 0, file_size, path, "onnx")
+        std.sys.Fs.close_quiet(move fd)
+        let all_buf = all_res?
+        return parse_onnx_bytes(all_buf.view_of(), path, include_tensors)?
+    }
+    provide { FileOnnxSource(move fd, path.clone()) } {
+        parse_onnx_core(file_size, path, include_tensors, b"", false)?
+    }
+}
+
+// ============================================================================
+// 3. MLX / Safetensors Package Directory Inspector
+// ============================================================================
+
+priv fn is_safe_shard_rel_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    if name.starts_with("/") || name.contains("/") || name.contains("\\") || name.contains("..") {
+        return false
+    }
+    true
+}
+
+priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails { modelvault.model.ModelVaultError } {
+    let root = std.json.Cursor.new(text)
+    let rk = root.kind() catch {
+        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "package_config",
+            path: path.clone(),
+            offset: jb.offset(),
+            reason: "invalid config.json (${jb.format()})",
+        }
+    }
+    if !(rk is .Object) {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "package_config",
+            path: path.clone(),
+            offset: 0,
+            reason: "config.json root must be an object",
+        }
+    }
+    let cfg = PackageConfigSummary {}
+    loop {
+        let next_opt = root.next_field() catch {
+            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "package_config",
+                path: path.clone(),
+                offset: jb.offset(),
+                reason: "invalid config.json field (${jb.format()})",
+            }
+        }
+        let .Some(f) = next_opt else { break }
+        if bytes_eq_ascii(f.key_raw, "model_type") {
+            if (try f.value.as_str()) is .Ok(s) {
+                cfg.model_type = truncate_preview(s, MAX_METADATA_PREVIEW_BYTES)
+            }
+        } else if bytes_eq_ascii(f.key_raw, "architectures") {
+            if (try f.value.kind()) is .Ok(.Array) {
+                let ac = f.value
+                if (try ac.next_elem()) is .Ok(.Some(first)) {
+                    if (try first.as_str()) is .Ok(s) {
+                        cfg.architecture = truncate_preview(s, MAX_METADATA_PREVIEW_BYTES)
+                    }
+                }
+            }
+        } else if bytes_eq_ascii(f.key_raw, "hidden_size") {
+            cfg.hidden_size = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "num_hidden_layers") {
+            cfg.num_hidden_layers = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "num_attention_heads") {
+            cfg.num_attention_heads = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "num_key_value_heads") {
+            cfg.num_key_value_heads = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "head_dim") {
+            cfg.head_dim = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "max_position_embeddings") {
+            cfg.max_position_embeddings = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "vocab_size") {
+            cfg.vocab_size = (try f.value.as_u64()).ok()
+        } else if bytes_eq_ascii(f.key_raw, "quantization") {
+            if (try f.value.kind()) is .Ok(.Object) {
+                cfg.has_quantization = true
+                let qc = f.value
+                cfg.quant_bits = (try qc.opt_u64("bits")).ok() ?? .None
+                cfg.quant_group_size = (try qc.opt_u64("group_size")).ok() ?? .None
+            }
+        }
+    }
+    cfg
+}
+
+priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails { modelvault.model.ModelVaultError } {
+    let root = std.json.Cursor.new(text)
+    let wm_opt = root.opt_field("weight_map") catch {
+        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors_index",
+            path: path.clone(),
+            offset: jb.offset(),
+            reason: "invalid model.safetensors.index.json (${jb.format()})",
+        }
+    }
+    let .Some(wm) = wm_opt else {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors_index",
+            path: path.clone(),
+            offset: 0,
+            reason: "model.safetensors.index.json missing weight_map object",
+        }
+    }
+    let wk = wm.kind() catch {
+        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors_index",
+            path: path.clone(),
+            offset: jb.offset(),
+            reason: "invalid weight_map (${jb.format()})",
+        }
+    }
+    if !(wk is .Object) {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "safetensors_index",
+            path: path.clone(),
+            offset: 0,
+            reason: "weight_map must be a JSON object",
+        }
+    }
+    let shards: Vec<str> = []
+    loop {
+        let next_opt = wm.next_field() catch {
+            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors_index",
+                path: path.clone(),
+                offset: jb.offset(),
+                reason: "invalid weight_map entry (${jb.format()})",
+            }
+        }
+        let .Some(f) = next_opt else { break }
+        let sname = f.value.as_str() catch {
+            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                format: "safetensors_index",
+                path: path.clone(),
+                offset: jb.offset(),
+                reason: "weight_map shard name must be a string (${jb.format()})",
+            }
+        }
+        if !is_safe_shard_rel_name(sname) {
+            fail modelvault.model.ModelVaultError.SafetyRefused {
+                path: path.clone(),
+                reason: "unsafe shard filename '$sname' in weight_map",
+            }
+        }
+        let seen = for i in 0..shards.len() {
+            if shards[i] == sname {
+                break true
+            }
+        } else {
+            false
+        }
+        if !seen {
+            if shards.len() >= MAX_PACKAGE_SHARDS {
+                fail modelvault.model.ModelVaultError.MalformedFormat {
+                    format: "safetensors_index",
+                    path: path.clone(),
+                    offset: 0,
+                    reason: "shard count exceeds MAX_PACKAGE_SHARDS ($MAX_PACKAGE_SHARDS)",
+                }
+            }
+            shards.push(sname)
+        }
+    }
+    shards.sort_by { a, b => cmp_str_asc(a, b) }
+    shards
+}
+
+/// Build a `MemoryEstimate` for a Safetensors/MLX package reusing `gguf.estimate_memory_with_file_size`.
+pub fn estimate_package_memory(
+    config: PackageConfigSummary,
+    total_tensor_bytes: u64,
+    total_size_bytes: u64,
+    ctx_override: Option<u64>,
+    kv_dtype_bytes: u64,
+    batch_size: u64,
+) -> modelvault.model.MemoryEstimate {
+    let synth = modelvault.model.GgufSummary {
+        version: 0,
+        tensor_count: 0,
+        kv_count: 0,
+        architecture: config.model_type.clone(),
+        name: config.architecture.clone(),
+        context_length: config.max_position_embeddings,
+        embedding_length: config.hidden_size,
+        block_count: config.num_hidden_layers,
+        head_count: config.num_attention_heads,
+        head_count_kv: config.num_key_value_heads,
+        key_length: config.head_dim,
+        value_length: config.head_dim,
+        vocab_size: config.vocab_size,
+        total_tensor_bytes,
+    }
+    let assump = modelvault.gguf.default_assumptions(synth)
+    if ctx_override is .Some(c) {
+        assump.context_len = c
+        assump.context_from_metadata = false
+    }
+    assump.kv_dtype_bytes = kv_dtype_bytes
+    assump.batch_size = batch_size
+    modelvault.gguf.estimate_memory_with_file_size(synth, total_size_bytes, assump)
+}
+
+/// Inspect a Safetensors or MLX model package directory (read-only).
+/// Never infers MLX compatibility solely from the `.safetensors` extension.
+pub fn inspect_package_dir(
+    dir_path: str,
+    ctx_override: Option<u64>,
+    kv_dtype_bytes: u64,
+    batch_size: u64,
+) -> PackageInspectResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    let norm_dir = std.path.normalize(dir_path)
+    let st_dir = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm_dir)) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
+    }
+    if !(st_dir.kind is .Dir) {
+        fail modelvault.model.ModelVaultError.Io {
+            kind: "NotDir",
+            path: norm_dir,
+            message: "package path is not a directory",
+        }
+    }
+
+    let cfg_path = std.path.join(norm_dir, "config.json")
+    let tok_path = std.path.join(norm_dir, "tokenizer_config.json")
+    let idx_path = std.path.join(norm_dir, "model.safetensors.index.json")
+
+    let has_config = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(cfg_path))).ok() ?? false
+    let has_tokenizer_config = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(tok_path))).ok() ?? false
+    let has_shard_index = (try std.sys.Fs.exists_os(std.path.OsPath.from_str(idx_path))).ok() ?? false
+
+    let cfg = if has_config {
+        let cfg_text = read_bounded_text_file(cfg_path, MAX_PACKAGE_CONFIG_BYTES, "package_config")?
+        parse_package_config(cfg_text, cfg_path)?
+    } else {
+        PackageConfigSummary {}
+    }
+
+    let shard_names: Vec<str> = []
+    if has_shard_index {
+        let idx_text = read_bounded_text_file(idx_path, MAX_PACKAGE_INDEX_BYTES, "safetensors_index")?
+        shard_names = parse_safetensors_index_shards(idx_text, idx_path)?
+    }
+
+    let listing = std.sys.Fs.list_lossless(norm_dir) catch {
+        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
+    }
+    let has_mlx_file = false
+    for i in 0..listing.entries.len() {
+        let de_v = listing.entries.get_view(i)
+        let .Some(de) = de_v else { continue }
+        if de.name.ends_with(".mlx") {
+            has_mlx_file = true
+        }
+        if !has_shard_index && (de.kind is .File) && de.name.ends_with(".safetensors") {
+            if shard_names.len() < MAX_PACKAGE_SHARDS {
+                shard_names.push(de.name.clone())
+            }
+        }
+    }
+    if !has_shard_index {
+        shard_names.sort_by { a, b => cmp_str_asc(a, b) }
+    }
+
+    if !has_config && !has_shard_index && shard_names.is_empty() && !has_mlx_file {
+        fail modelvault.model.ModelVaultError.MalformedFormat {
+            format: "package",
+            path: norm_dir,
+            offset: 0,
+            reason: "directory contains no config.json, model.safetensors.index.json, .safetensors, or .mlx files",
+        }
+    }
+
+    let shards: Vec<PackageShardInfo> = []
+    let missing_shards: Vec<str> = []
+    let dtype_buckets: Vec<FormatDtypeBucket> = []
+    let total_size_bytes: u64 = 0
+    let total_tensors: u64 = 0
+    let total_elements: u64 = 0
+    let total_tensor_bytes: u64 = 0
+
+    for i in 0..shard_names.len() {
+        let sname = shard_names[i]
+        let sp = std.path.join(norm_dir, sname)
+        let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(sp))
+        let st = match st_res {
+            .Ok(s) => s
+            .Err(e) => {
+                if e.kind is .NotFound {
+                    missing_shards.push(sname.clone())
+                    continue
+                }
+                fail modelvault.model.ModelVaultError.from_io(e, sp)
+            }
+        }
+        if !(st.kind is .File) {
+            missing_shards.push(sname.clone())
+            continue
+        }
+        let parsed = inspect_safetensors_file(sp, false)?
+        total_size_bytes = total_size_bytes.saturating_add(st.len)
+        total_tensors = total_tensors.saturating_add(parsed.summary.tensor_count)
+        total_elements = total_elements.saturating_add(parsed.summary.total_elements)
+        total_tensor_bytes = total_tensor_bytes.saturating_add(parsed.summary.total_tensor_bytes)
+        merge_dtype_buckets(mut dtype_buckets, parsed.summary.dtype_breakdown.view_of())
+        shards.push(PackageShardInfo {
+            file_name: sname.clone(),
+            path: sp,
+            size_bytes: st.len,
+            tensor_count: parsed.summary.tensor_count,
+            total_tensor_bytes: parsed.summary.total_tensor_bytes,
+            estimated_params: parsed.summary.estimated_params,
+            quantization_label: parsed.summary.quantization_label,
+        })
+    }
+
+    let mt_low = modelvault.model.to_lower_ascii(cfg.model_type)
+    let arch_low = modelvault.model.to_lower_ascii(cfg.architecture)
+    let (mlx_qualified, mlx_reason) = if has_mlx_file {
+        (true, "package contains native .mlx weight file(s)")
+    } else if cfg.has_quantization && (cfg.quant_bits ?? 0) > 0 {
+        (true, "config.json declares MLX-style quantization metadata (bits=${cfg.quant_bits ?? 0})")
+    } else if mt_low.contains("mlx") || arch_low.contains("mlx") {
+        (true, "config.json explicitly identifies MLX architecture/model_type")
+    } else {
+        (false, "no MLX quantization metadata or .mlx files detected (.safetensors extension alone does not prove MLX compatibility)")
+    }
+
+    let fmt = if mlx_qualified { modelvault.model.ModelFormat.Mlx } else { modelvault.model.ModelFormat.Safetensors }
+    let mem_est = estimate_package_memory(cfg, total_tensor_bytes, total_size_bytes, ctx_override, kv_dtype_bytes, batch_size)
+
+    PackageInspectResult {
+        schema_version: modelvault.index.SCHEMA_VERSION,
+        path: norm_dir,
+        format: fmt,
+        mlx_qualified,
+        mlx_reason,
+        has_config,
+        has_tokenizer_config,
+        has_shard_index,
+        total_size_bytes,
+        total_tensors,
+        total_elements,
+        total_tensor_bytes,
+        estimated_params: total_elements,
+        shard_count: shards.len(),
+        missing_shards,
+        config: cfg,
+        shards,
+        dtype_breakdown: dtype_buckets,
+        memory_estimate: mem_est,
+    }
+}

@@ -2,7 +2,7 @@
 
 **Prepared For:** External QA & Security Review Team  
 **Release Scope:** ModelVault `v0.3.0` — Extended Format Inspectors, `config` Subcommand, `--watch` Mode, & `QA-042`–`QA-047` Remediation (code @ `563efee`)  
-**Handoff Status:** **`PASS` on `x86_64-unknown-linux-gnu` (`origin/agent/qa` @ `b3cb5db`) — Pending macOS Sequoia APFS Re-Verification Before Tagging `v0.3.0`**  
+**Handoff Status:** **`PASS` — Final `v0.2.0` + `v0.3.0` Sign-Off on `x86_64-unknown-linux-gnu` & `aarch64-apple-darwin` APFS (`origin/agent/qa` @ `2250103`)**  
 **Date:** 2026-12-29
 
 ---
@@ -13,9 +13,9 @@
 - **Prior QA Verdicts:**
   - `v0.1.x` read-only core: `agent/dev` @ `3951b94` — Final sign-off (`origin/agent/qa` @ `2f318e5`, Linux + macOS Sequoia `QA-023` `PASS`).
   - `v0.2.0` mutating core (`share`, `rollback`, `move`): `agent/dev` @ `116079e` — Linux `PASS` (`origin/agent/qa` @ `b4970fa`), macOS Sequoia APFS `FAIL` (`origin/agent/qa` @ `d4f5354`, §16: `QA-042`–`QA-045`).
-  - `v0.3.0` extended formats/config/watch + `QA-042`–`QA-047`: `agent/dev` @ `563efee` — **`PASS` on `x86_64-unknown-linux-gnu`** (`origin/agent/qa` @ `b3cb5db`, `docs/QA-REPORT.md` §18: `29/29` live adversarial CLI probes, `75/75` tests, `3/3` VM, `19/19` `phase0`, `QA-042`–`QA-047` verified fixed; macOS Sequoia APFS re-verification pending).
-- **New Commits Atop `c37ce81`:** `75c331d` (code + tests), `563efee` (`ready_for_QA` docs — QA-passed SHA), plus this docs-only verdict sync (`b3cb5db`).
-- **Queued Non-Blocking Note (§18.4):** `collect_ollama_root_prefixes` (`src/migrate.blood`) does not yet push `Fs.resolve(...)` for explicit `cfg.ollama_dir`/`$OLLAMA_MODELS` (left untouched here to preserve exact code parity with QA-passed `563efee`).
+  - `v0.3.0` extended formats/config/watch + `QA-042`–`QA-047`: `agent/dev` @ `563efee` — **`PASS` Final Sign-Off** on **`x86_64-unknown-linux-gnu`** (`origin/agent/qa` @ `b3cb5db`, §18) and **`aarch64-apple-darwin` macOS Sequoia `15.8.3` APFS** (`origin/agent/qa` @ `2250103`, §19, user-supplied gate: `75/75`, VM `3/3`, `phase0` `19/19`, `blood bench` `6/6`, Mach-O `arm64` `2,343,495` B, `QA-001`–`QA-047` closed; approved to tag/finalize `v0.3.0`).
+- **New Commits Atop `c37ce81`:** `75c331d` (code + tests), `563efee` (`ready_for_QA` docs — QA-passed SHA), `da3b399` (Linux `PASS` sync), plus this docs-only final sign-off sync (`2250103`).
+- **Queued Non-Blocking Notes (§18.4, §19.3):** `collect_ollama_root_prefixes` (`src/migrate.blood`) does not yet push `Fs.resolve(...)` for symlinked custom-named `cfg.ollama_dir`/`$OLLAMA_MODELS`; `QA-048` (`src/formats.blood`) notes trailing binary bytes past tensor `data_offsets` end are accepted (JSON header trailing garbage is already rejected). Left untouched here to preserve exact code parity with QA-passed `563efee`.
 - **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees.
 
 ---

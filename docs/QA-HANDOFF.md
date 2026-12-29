@@ -2,13 +2,32 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `c37ce818ce71f008202ca785601b8f885ca5f8de` (`c37ce81`, `116079e..c37ce81`) + macOS Sequoia APFS gate on `116079e`  
-**Full Report:** `docs/QA-REPORT.md` (§8–§17)  
+**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`, `c37ce81..563efee`; prior `c37ce81`, `116079e`, `b3584d6`, `3951b94`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§18)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Latest Verdict: `v0.2.0` macOS (`116079e`) & `v0.3.0` (`c37ce81`) — **`FAIL` (Release Hold — Changes Requested)**
+## 0. Latest Verdict: `v0.3.0` (`agent/dev` @ `563efee`) — **`PASS` on Linux `x86_64`** *(macOS APFS Re-Run Pending)*
+
+- **Milestone Decision:** **`PASS` on `x86_64-unknown-linux-gnu`** for **`v0.2.0` + `v0.3.0`** at `563efee68a77c07aad2d5281b79ca07849a47ed5` (`75c331d` + `563efee`). **Final cross-platform release sign-off remains pending macOS Sequoia APFS re-verification** of `563efee` (`QA-042`, `QA-043`, `QA-045`, `v0.2.0` mutating commands, `v0.3.0` inspectors/`config`/`--watch`).
+- **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-563efee`).
+- **Passing Gates:** `blood check` ok; `blood lint` exit `0` (`0` err/warn, `7` pre-existing `src/` advice); `blood test` **`75/75`**; VM `(VM)` **`3/3`** (`cases=8`); `phase0` **`19/19`** (Linux); release build **`2,718,088` B** (`2.59 MiB`, `--version` → `0.3.0`); live adversarial CLI battery **`29/29` passed**.
+- **Closure Status (`QA-042`–`QA-047` + APFS Clone Note):**
+  - **`QA-042` (High):** **Verified Fixed (Linux; APFS confirmation pending)** — `10/10` uppercase/mixed-case `move`/`share` probes refused/skipped.
+  - **`QA-043` (Medium):** **Verified Fixed** — `8/8` Ollama `/blobs/` & configured/env root probes refused (`rc=1`).
+  - **`QA-044` (Low):** **Verified Fixed** — `MODELVAULT_VERSION = "0.3.0"` shared by CLI & `doctor`.
+  - **`QA-045` (Low):** **Verified Fixed (Linux; APFS run pending)** — `MockNonUtf8ListFs` on `MemFs` + graceful `EINVAL`/`.MacOs` skip on `Host`.
+  - **`QA-046` (Low):** **Verified Fixed** — `MAX_WATCH_INTERVAL_MS = 86_400_000`; `10T`, `86_400_001`, `0` refused (`rc=1`).
+  - **`QA-047` (Info/Low):** **Verified Fixed** — `run_config_init` acquires sibling advisory lock (`(0,1,0)`).
+  - **APFS Clone Note (Info):** **Addressed** — `saved_bytes_mode: "logical_upper_bound"` + `(logical upper bound)` in human output.
+- **Minor Non-Blocking Note (`docs/QA-REPORT.md` §18.4):**
+  - `collect_ollama_root_prefixes` (`src/migrate.blood:142-170`): consider also pushing `Fs.resolve(od)` so custom-named symlinked `OLLAMA_MODELS` / `cfg.ollama_dir` roots still block `manifests-v3/` and `metadata/` when targeted via their resolved path.
+- **Next Action:** Run macOS Sequoia (`aarch64-apple-darwin`, case-insensitive APFS) re-verification against `563efee68a77c07aad2d5281b79ca07849a47ed5` before tagging `v0.3.0`. (`aarch64-linux`, `x86_64-darwin`, Windows, real macOS `EXDEV`, and `blood bench` remain `NOT TESTED`.)
+
+---
+
+### 0.0 Prior Verdict: `v0.2.0` macOS (`116079e`) & `v0.3.0` (`c37ce81`) — **`FAIL` (Release Hold — Changes Requested)**
 
 - **Decisions:**
   - **`v0.2.0` @ `116079e` on macOS Sequoia `15.8.3` (`aarch64-apple-darwin`, case-insensitive APFS):** **`FAIL`** — user-supplied gate (§16) passed `69/69`, VM `3/3`, `blood bench`, `share`/`rollback`, APFS clones, `move`/shards, `QA-038`–`QA-041`, and `v0.1.x` sanity, but uncovered **`QA-042` (High)**, **`QA-043` (Medium)**, **`QA-044` (Low)**, and **`QA-045` (Low)**.

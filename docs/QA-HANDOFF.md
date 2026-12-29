@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `3951b9482b0126d8c19683f96e26de3099d55d70` (`3951b94`, `b910a03..3951b94`; prior `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§13)  
+**Reviewed Target:** `agent/dev` @ `b3584d669b816f53f7f05bbbe42480775d782b54` (`b3584d6`, `3951b94..b3584d6`; prior `3951b94`, `b910a03`, `63a14b2`, `1b37248`, `52566df`, original baseline `bd89c66`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§14)  
 **Date:** 2026-12-29  
 
 ---
 
-## 0. Final `v0.1.x` Release Sign-Off (`agent/dev` @ `3951b94` — `QA-023` macOS Gate Passed)
+## 0. Latest Verdict: `v0.2.0` (`agent/dev` @ `b3584d6`) — **`FAIL` (Changes Requested)**
+
+- **Milestone Decision:** **`FAIL` — Changes Requested** on `v0.2.0` mutating core (`share`, `rollback`, `move`) at `b3584d669b816f53f7f05bbbe42480775d782b54` (`59b1d3a`, `1950f7c`, `b3584d6`). **`v0.2.0` is NOT approved on Linux or macOS.**
+- **Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8` (isolated worktree `/tmp/mv-qa-b3584d6`).
+- **Passing Baseline Gates:** `blood check` ok; `blood lint` exit `0` (`0` err, `0` warn, `7` pre-existing `src/` advice); `blood test` `65/65`; VM `(VM)` `3/3` (`cases=8`); `phase0` `19/19`; release build `2,361,736` B (`0.2.0`); `12/12` core CLI happy-path & safety probes passed. (`blood bench` = `NOT TESTED`; macOS APFS / other arches / Windows `v0.2.0` = `NOT TESTED`.)
+- **Actionable Findings (`src/migrate.blood`, `2` High, `3` Medium, `2` Low — see `docs/QA-REPORT.md` §14.4):**
+  1. **`QA-035` (HIGH — `src/migrate.blood:1641-1647, 1837-1842, 1886-1927`):** `run_move` never validates `is_move_protected_engine_path` on destination paths. All 4 `--apply --force` probes exited `0`, overwriting an Ollama blob, HF blob, Ollama `manifests-v2` manifest, and replacing an HF snapshot symlink with a regular file. **Fix:** Enforce guardrail on canonicalized `norm_dst` and every `dests[i]` (and reject symlinked engine destinations).
+  2. **`QA-036` (HIGH — `src/migrate.blood:130-166`):** Leading-slash substring checks in `is_ollama_*` / `is_hf_*` let **relative** engine paths bypass all guardrails in both `move` (`blobs/sha256-...`, `models--org--repo/blobs/...`, both `rc=0`) and `share --apply --allow-symlink-replace` (`models--org--repo/snapshots/main/m.gguf` replaced with hard link, `rc=0`). **Fix:** Absolutize/resolve paths before guardrail checks in both `run_share` and `run_move`.
+  3. **`QA-041` (MEDIUM — `src/migrate.blood:1472-1510`):** `run_rollback` (`backup_inode_swap`) follows symlinks when hashing `tx.backup_path` and then `link_os` links the symlink itself onto `tx.duplicate_path` (`rc=0`, `b_is_symlink=True`). **Fix:** Require regular file via no-follow `Fs.stat_os` + `stat_fd` check before linking.
+  4. **`QA-037` (MEDIUM — `src/migrate.blood:1731-1760, 2164-2177`):** Multi-shard `--force` overwrites (`cross-FS` Phase C and `same-FS` loop) lack backup staging; partial failure permanently destroys overwritten shards. **Fix:** Stage backup links and restore on failure; add `FaultFs` test.
+  5. **`QA-038` (MEDIUM — `src/migrate.blood:1705-1729, 1920-1925`):** `move --apply --force` on same-inode hard links reports false success (`rc=0`, `same_fs_rename_force`, `a_exists=True`, `nlink=2`). **Fix:** Compare canonical paths and `FileIdentity` before `--force` rename.
+  6. **`QA-039` (LOW — `src/migrate.blood:445-512`):** `refresh_index_paths` uses exact `e.path == old_paths[i]` (misses symlinked roots: `index_updated=False`) and swallows load/save errors. **Fix:** Match canonically and emit warnings on failure.
+  7. **`QA-040` (LOW — `src/migrate.blood:1834, 1866-1880`):** Trailing `/` stripped by `std.path.normalize` creates a regular file instead of a directory (`is_file=True, is_dir=False`). **Fix:** Capture `ends_with("/")` before normalizing.
+- **Builder Next Action:** Fix `QA-035`, `QA-036`, `QA-041`, `QA-037`, `QA-038`, `QA-039`, and `QA-040` on `agent/dev`, add targeted regression tests, and mark a new exact commit SHA `ready_for_QA`. Note that `v0.1.x` (`3951b94`) remains approved below.
+
+---
+
+### 0.0 Prior Final `v0.1.x` Release Sign-Off (`agent/dev` @ `3951b94` — `QA-023` macOS Gate Passed)
 
 - **Milestone Decision:** **`PASS` — Approved for `v0.1.x` Read-Only Release** on `x86_64-unknown-linux-gnu` (independently verified in §12) and `aarch64-apple-darwin` / macOS Sequoia `15.8.3` (user-supplied gate results in §13; not independently run on macOS hardware by this Linux WSL2 container).
 - **`QA-023` macOS Sequoia (`aarch64-apple-darwin`, APFS, `blood 0.0.25`, Ollama `0.40.17`, `3951b94`) — `PASS`:**

@@ -1603,3 +1603,56 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 3. **Fix `QA-045` (Low — `phase0/tests/phase0_tests.blood:27-48`):** Make `T2` APFS-portable (mirror `e38bc3d`).
 4. **Tidy Follow-Ups (`QA-044`, `QA-046`, `QA-047`, APFS clone `saved_bytes`):** Derive `doctor`'s version from a shared constant, cap `--interval-ms`, lock `run_config_init --force`, and qualify `share` `saved_bytes` as logical upper bound when clone status is unknown.
 5. **Re-QA Gate:** After fixing `QA-042`, `QA-043`, and `QA-045`, mark the new commit SHA `ready_for_QA` for Linux re-verification plus macOS Sequoia APFS verification of `v0.2.0` + `v0.3.0`.
+
+---
+
+## 18. `QA-042`–`QA-047` Closure & `v0.3.0` Re-Verification (`agent/dev` @ `563efee`, `c37ce81..563efee`)
+
+**Milestone:** ModelVault `v0.3.0` (incl. `v0.2.0` `QA-042`–`QA-047` remediation & `share saved_bytes` qualification)  
+**Reviewed Commit SHA:** `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`, atop `c37ce81`)  
+**Environment:** `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, `blood 0.0.25 (store vintage #e480e909)`, `clang version 21.1.8`  
+**Isolation:** Detached worktree `/tmp/mv-qa-563efee` and disposable `/tmp/mv-qa-563efee-*` fixtures (cleaned up on exit). Zero edits to `src/`, `agent/dev`, `main`, real user model directories, or external repositories.
+
+### 18.1 Reviewed Commit Range (`c37ce81..563efee`)
+
+| Commit | Summary | Diffstat |
+|---|---|---|
+| `75c331d` | `fix(security,phase0): remediate QA-042..QA-047 and qualify share saved_bytes` | `7` files, `+249/-34` (`src/{cli,migrate,model,ops}.blood`, `phase0/tests/phase0_tests.blood`, `tests/{formats,migrate}_tests.blood`) |
+| `563efee` | `docs(qa): record QA-042..QA-047 remediation and mark ready_for_QA` | `2` files, `+52/-30` (`docs/{HANDOFF,PROGRESS}.md`) |
+
+### 18.2 Milestone Verdict & Acceptance-Criteria Checklist
+
+- **Milestone Verdict:** **`PASS` on `x86_64-unknown-linux-gnu`** *(approves `v0.2.0` + `v0.3.0` Linux `x86_64` gate; **macOS Sequoia APFS re-verification of `563efee` remains pending** before final cross-platform `v0.2.0`/`v0.3.0` release sign-off)*.
+- All **6** findings (`QA-042`–`QA-047`) plus the APFS clone `saved_bytes` qualification are **Verified Fixed / Addressed** on Linux (`29/29` adversarial live CLI probes passed, `75/75` workspace tests, `3/3` VM, `19/19` `phase0`).
+
+| Criterion / ID | Status | Evidence Summary |
+|---|---|---|
+| **Compiler, Lint, Build & Tests (`563efee`)** | **`PASS`** | `blood check` ok; `blood lint` exit `0` (`0` err/warn, `7` pre-existing `src/` advice); `blood test` `75/75`; VM `(VM)` `3/3` (`cases=8`); `phase0` `19/19` (`ok: check`, `0` lint findings); release build `2,718,088` B (`2.59 MiB`, `--version` → `0.3.0`). |
+| **`QA-042` (High — case-insensitive guardrails)** | **`PASS`** | **Verified Fixed (Linux; APFS confirmation pending).** ASCII-lowercased `guardrail_candidates` (`src/migrate.blood:115-134`); `10/10` live probes refused/skipped (`ollama/Blobs/`, `Blobs/sha256-*`, `Manifests-v2/`, `mAnIfEsTs-V2/`, `Manifests/`, `Metadata/`, `.ollama/models/Blobs/`, HF `Blobs/`, HF `Snapshots/abc/`, and `share` skipping uppercase `Blobs/`). |
+| **`QA-043` (Medium — full Ollama `blobs/` & root subtrees)** | **`PASS`** | **Verified Fixed.** `is_ollama_blob_path` protects `/blobs/` (`src/migrate.blood:210-217`), plus `collect_ollama_root_prefixes` protects `blobs/`, `manifests/`, `manifests-*/`, and `metadata/` under configured `ollama_dir`, `$OLLAMA_MODELS`, and `$HOME/.ollama/models`. `8/8` live probes refused (`rc=1`, incl. `cd ollama/blobs` relative move, custom `ollama_dir`, and `OLLAMA_MODELS` `manifests-v3/` + `metadata/`). |
+| **`QA-044` (Low — shared version constant)** | **`PASS`** | **Verified Fixed.** `MODELVAULT_VERSION = "0.3.0"` (`src/model.blood:312`) shared by `cli.parse_versioned` (`src/cli.blood:250`) and `doctor` (`src/ops.blood:2583`). |
+| **`QA-045` (Low — `phase0.tests.T2` APFS portability)** | **`PASS` (Linux)** | Code audit (`phase0/tests/phase0_tests.blood:27-97`) confirms unconditional `MockNonUtf8ListFs` on `MemFs` + graceful `EINVAL`/`.MacOs` skip on `Host`; Linux `phase0` `19/19`. *(macOS APFS run pending.)* |
+| **`QA-046` (Low — `--interval-ms` cap)** | **`PASS`** | **Verified Fixed.** `MAX_WATCH_INTERVAL_MS = 86_400_000`; `scan`/`verify --watch` refuse `10_000_000_000_000`, `86_400_001`, and `0` (`rc=1`), and `50 ms` `2` cycles exits `0`. |
+| **`QA-047` (Info/Low — `config init --force` lock)** | **`PASS`** | **Verified Fixed.** Acquires sibling advisory lock across `exists_os` check and `save_config(..., false)` (`src/ops.blood:2687-2697`); live `init` / overwrite refuse / `--force` `(0,1,0)`. |
+| **APFS Clone `saved_bytes` Qualification** | **`PASS`** | `ShareResult.saved_bytes_mode == "logical_upper_bound"` in JSON and `(logical upper bound)` in human output. |
+| **Regression Sanity (`share`/`rollback`, Safetensors)** | **`PASS`** | `share --apply --keep-backup` (`applied=1`), `rollback` (`backup_inode_swap`), and Safetensors `inspect` (`tensor_count=1`) all passed. |
+| **macOS Sequoia APFS re-run (`563efee`), `aarch64-linux`, `x86_64-darwin`, Windows, `blood bench`** | **`NOT TESTED`** | Pending external macOS APFS run (`BLOCKED` in this Linux WSL2 container). |
+
+### 18.3 Exact Commands, Exit Codes & Evidence (`563efee`)
+
+| Command | Exit | Key Output |
+|---|---|---|
+| `git -C /tmp/mv-qa-563efee rev-parse HEAD` | `0` | `563efee68a77c07aad2d5281b79ca07849a47ed5` |
+| `blood check` | `0` | `ok: check` |
+| `blood lint` | `0` | `0` errors, `0` warnings, `7` pre-existing `src/` advice items |
+| `blood test` | `0` | `ok listed=0 picked=75 executed=75 passed=75 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `M1`, `M2`, `M3` `pass cases=8`; `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `(cd phase0 && blood check && blood lint && blood test)` | `0` | `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| `blood build modelvault.main --release --opt 3 -o /tmp/mv-qa-563efee-bin` | `0` | `2,718,088` bytes (`2.59 MiB`); `--version` → `0.3.0` |
+| Live adversarial CLI battery (`QA-042`–`QA-047` + sanity) | `0` | `29/29` passed (`0` failed); `1` Info edge note logged below |
+
+### 18.4 Minor Non-Blocking Notes & Next Actions
+
+- **Symlinked `OLLAMA_MODELS` / `cfg.ollama_dir` (Info — `src/migrate.blood:142-170`):** `collect_ollama_root_prefixes` normalizes root strings lexically without also adding `Fs.resolve(...)`. For a custom-named symlinked `OLLAMA_MODELS` (`sym_env_store -> env_store`), targeting `env_store/manifests-v3/via_real.gguf` exited `0` (while `blobs/`, `manifests/`, `manifests-v2/`, and `ollama/metadata/` remain blocked). Consider pushing `Fs.resolve(od)` alongside lexical paths in a future pass (helpful on macOS `/tmp -> /private/tmp`).
+- **Over-broad `/blobs/` note (Info — `src/migrate.blood:213`):** `is_ollama_blob_path` now blocks any path containing `/blobs/` regardless of engine (safe and intentional for `QA-043`, minor UX caveat if a user names a custom directory `blobs/`).
+- **Next Action:** Run macOS Sequoia (`aarch64-apple-darwin`, case-insensitive APFS) re-verification against `563efee68a77c07aad2d5281b79ca07849a47ed5` covering `QA-042`, `QA-043`, `QA-045` (`phase0` `19/19`), `v0.2.0` mutating commands, and `v0.3.0` inspectors/`config`/`--watch` before tagging `v0.3.0`.

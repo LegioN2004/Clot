@@ -1,0 +1,968 @@
+namespace modelvault.tests
+
+// v0.2.0 safe interoperability & migration test suite:
+// `modelvault share`, `modelvault rollback`, and `modelvault move` under
+// TempDir (Host), FaultFs (EXDEV, EMLINK, NotPermitted, NoSpace, Io, Exists,
+// MutateOnRead), StorageInfo.Fixed, SimFs sim_fs_cut_sweep, and CLI E2E.
+
+priv fn mig_valid_gguf(total_len: u64, fill_byte: u8) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(total_len)
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+    while b.len() < total_len {
+        b.push_byte(fill_byte)
+    }
+    b.into_vec()
+}
+
+priv fn mig_write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent_in(std.path.host_flavor(), path)).ok() is .Some(parent) {
+        if !parent.is_empty() && parent != "." {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    }
+    std.sys.Fs.write(path, data)?
+}
+
+priv fn mig_write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    mig_write_file(path, std.bytes.of_str(text))?
+}
+
+priv fn mig_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn mig_fixed_space(avail: u64) -> modelvault.model.DiskSpace {
+    modelvault.model.DiskSpace {
+        available: true,
+        total_bytes: std.num.max(avail, 1_000_000_000),
+        free_bytes: avail,
+        available_bytes: avail,
+    }
+}
+
+priv fn mig_close_td(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    match try std.r#test.TempDir.close(move td) {
+        .Ok(()) => {}
+        .Err(std.sys.IoError { .. }) => {}
+    }
+}
+
+priv fn mig_empty_global(index_path: str) -> modelvault.ops.GlobalOptions {
+    modelvault.ops.GlobalOptions {
+        json: false,
+        config: .Some("${index_path}.no-config.json"),
+        index: .Some(index_path.clone()),
+        quiet: true,
+        verbose: false,
+    }
+}
+
+priv fn mig_sha256_hex(data: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(data)
+    modelvault.model.to_hex_lower(h.finish())
+}
+
+priv fn mig_scan_paths(paths: Vec<str>, index_path: str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    std.sys.Random,
+} fails { modelvault.model.ModelVaultError } {
+    let g = mig_empty_global(index_path)
+    provide { std.sys.Stdio.Capture } {
+        let _ = modelvault.ops.run_scan(
+            modelvault.ops.ScanOptions {
+                paths: paths.clone(),
+                hash: true,
+                rebuild: true,
+            },
+            g,
+        )?
+    }
+}
+
+priv fn mig_run_cli(args: Vec<str>, space: modelvault.model.DiskSpace) -> (u8, str, str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    std.sys.Random,
+} fails { std.Malformed } {
+    provide {
+        std.sys.Stdio.Capture,
+        modelvault.fs.StorageInfo.Fixed(space),
+    } {
+        let code = modelvault.cli.run_args(args)
+        let out_s = std.sys.Stdio.Capture.stdout_text()?
+        let err_s = std.sys.Stdio.Capture.stderr_text()?
+        (code, out_s, err_s)
+    }
+}
+
+priv fn mig_build_ollama_blob_and_manifest(root: str, tag: str, payload: Vec<u8>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sha_hex = mig_sha256_hex(payload.view_of())
+    let blob_path = std.path.join(root, "blobs/sha256-$sha_hex")
+    mig_write_file(blob_path, payload)?
+    let manifest_path = std.path.join(root, "manifests-v2/ollama.com/library/demo/$tag")
+    let manifest_json = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\"layers\":[{\"mediaType\":\"application/vnd.ollama.image.model\",\"digest\":\"sha256:$sha_hex\",\"size\":${payload.len()}}]}"
+    mig_write_text(manifest_path, manifest_json)?
+    blob_path
+}
+
+priv fn mig_build_hf_snapshot(hf_root: str, repo_dir_name: str, fname: str, payload: Vec<u8>) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sha_hex = mig_sha256_hex(payload.view_of())
+    let repo_dir = std.path.join(hf_root, repo_dir_name)
+    let blob_path = std.path.join(repo_dir, "blobs/$sha_hex")
+    let snap_path = std.path.join(repo_dir, "snapshots/rev1/$fname")
+    mig_write_file(blob_path, payload)?
+    mig_write_text(std.path.join(repo_dir, "refs/main"), "rev1")?
+    if (try std.path.parent_in(std.path.host_flavor(), snap_path)).ok() is .Some(sp) {
+        std.sys.Fs.make_dir_all(sp)?
+    }
+    std.sys.Fs.symlink("../../blobs/$sha_hex", snap_path)?
+    (blob_path, snap_path)
+}
+
+test "v0.2.0 share dry-run default, keep-backup inode swap rollback, and pruned canonical_copy rollback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_share_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let data_dir = std.path.join(root, "models")
+    let idx_path = std.path.join(root, "state/index.json")
+    let m1 = std.path.join(data_dir, "alpha.gguf")
+    let m2 = std.path.join(data_dir, "beta.gguf")
+    let m3 = std.path.join(data_dir, "gamma.gguf")
+    let payload = mig_valid_gguf(4096, 0x42)
+    mig_write_file(m1, payload)?
+    mig_write_file(m2, payload)?
+    mig_write_file(m3, payload)?
+
+    let m2_orig_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?)
+    let m1_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m1))?)
+    assert m2_orig_id != m1_id
+
+    let sp = mig_fixed_space(100_000_000)
+    provide { std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, modelvault.fs.StorageInfo.Fixed(sp) } {
+        mig_scan_paths([data_dir.clone()], idx_path)?
+        let g = mig_empty_global(idx_path)
+
+        // 1. Default share is dry-run: zero mutations.
+        let dry = modelvault.migrate.run_share(modelvault.migrate.ShareOptions {}, g)?
+        assert dry.dry_run
+        assert dry.planned_count == 2
+        assert dry.applied_count == 0
+        assert dry.failed_count == 0
+        assert dry.total_saved_bytes == 8192
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+
+        // 2. Apply with --keep-backup retains .mv-bak-* and links duplicates to m1's inode.
+        let applied = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, keep_backup: true },
+            g,
+        )?
+        assert !applied.dry_run
+        assert applied.applied_count == 2
+        assert applied.failed_count == 0
+        assert applied.tx_ids.len() == 2
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m1_id
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m3))?) == m1_id
+        assert !applied.actions[0].backup_removed
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(applied.actions[0].backup_path))?
+
+        // 3. Rollback tx 0 restores exact original m2 inode via backup_inode_swap.
+        let rb_bak = modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: applied.tx_ids[0].clone() },
+            g,
+        )?
+        assert rb_bak.status == "rolled_back"
+        assert rb_bak.mode == "backup_inode_swap"
+        assert rb_bak.backup_removed
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+        assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(applied.actions[0].backup_path))?
+
+        // Re-roll-back must fail cleanly.
+        let rb_again = try modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: applied.tx_ids[0].clone() },
+            g,
+        )
+        assert rb_again is .Err(modelvault.model.ModelVaultError.RollbackFailed { .. })
+
+        // Path traversal tx_id rejected.
+        assert !modelvault.migrate.is_valid_tx_id("../escape")
+        let rb_trav = try modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: "../escape" },
+            g,
+        )
+        assert rb_trav is .Err(modelvault.model.ModelVaultError.RollbackFailed { .. })
+
+        // 4. Re-apply with default prune_backup (backup_removed: true) then rollback via canonical_copy.
+        let pruned = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, prune_backup: true },
+            g,
+        )?
+        assert pruned.applied_count == 1
+        assert pruned.actions[0].backup_removed
+        assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(pruned.actions[0].backup_path))?
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m1_id
+
+        let rb_copy = modelvault.migrate.run_rollback(
+            modelvault.migrate.RollbackOptions { tx_id: pruned.tx_ids[0].clone() },
+            g,
+        )?
+        assert rb_copy.status == "rolled_back"
+        assert rb_copy.mode == "canonical_copy"
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) != m1_id
+        assert mig_bytes_eq(std.sys.Fs.read(m2)?.view_of(), payload.view_of())
+    }
+    }
+}
+
+test "v0.2.0 share engine guardrails (HF snapshot, Ollama blob, LM Studio .part, mutable alias, symlink replace)" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_guard_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let ollama_dir = std.path.join(root, "ollama")
+    let hf_dir = std.path.join(root, "hf")
+    let lms_dir = std.path.join(root, "lms")
+    let custom_dir = std.path.join(root, "custom")
+    let idx_path = std.path.join(root, "state/index.json")
+
+    let payload = mig_valid_gguf(4096, 0x5A)
+    let ollama_blob = mig_build_ollama_blob_and_manifest(ollama_dir, "q4", payload)?
+    let (hf_blob, hf_snap) = mig_build_hf_snapshot(hf_dir, "models--org--demo", "demo.gguf", payload)?
+    let lms_file = std.path.join(lms_dir, "org/demo/demo.gguf")
+    mig_write_file(lms_file, payload)?
+    mig_write_text("${lms_file}.part", "downloading")?
+    let custom_file = std.path.join(custom_dir, "copy.gguf")
+    mig_write_file(custom_file, payload)?
+    let sym_file = std.path.join(custom_dir, "alias.gguf")
+    std.sys.Fs.symlink(custom_file, sym_file)?
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        let g = mig_empty_global(idx_path)
+        let _ = modelvault.ops.run_scan(
+            modelvault.ops.ScanOptions {
+                ollama_dir: .Some(ollama_dir.clone()),
+                hf_dir: .Some(hf_dir.clone()),
+                lmstudio_dir: .Some(lms_dir.clone()),
+                paths: [custom_dir.clone()],
+                hash: true,
+                rebuild: true,
+            },
+            g,
+        )?
+        // Scan all roots via config so Ollama/HF/LmStudio/Custom coexist in index.
+        let cfg_path = std.path.join(root, "cfg.json")
+        let cfg = modelvault.model.VaultConfig {
+            schema_version: 1,
+            ollama_dir: .Some(ollama_dir.clone()),
+            hf_cache_dir: .Some(hf_dir.clone()),
+            lmstudio_dir: .Some(lms_dir.clone()),
+            custom_dirs: [custom_dir.clone()],
+        }
+        std.sys.Fs.write_durable(cfg_path, std.bytes.of_str(std.json.encode_pretty(cfg)).view_of(), std.os.SyncMode.Ordered)?
+        let g_cfg = modelvault.ops.GlobalOptions {
+            json: false,
+            config: .Some(cfg_path),
+            index: .Some(idx_path),
+            quiet: true,
+            verbose: false,
+        }
+        let _ = modelvault.ops.run_scan(modelvault.ops.ScanOptions { hash: true, rebuild: true }, g_cfg)?
+
+        // Without --allow-mutable-alias and --allow-symlink-replace: ALL targets must be skipped safely!
+        let guarded = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, allow_symlink_replace: true },
+            g_cfg,
+        )?
+        assert guarded.applied_count == 0
+        assert guarded.failed_count == 0
+        assert guarded.skipped_count >= 3
+        // HF snapshot symlink must still be a symlink and Ollama/HF blobs must remain separate inodes.
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(hf_snap))?).kind is .Symlink
+        let ollama_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(ollama_blob))?)
+        let hf_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(hf_blob))?)
+        assert ollama_id != hf_id
+        // LM Studio file with .part sibling untouched.
+        let lms_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(lms_file))?)
+        assert lms_id != ollama_id
+
+        // With --allow-mutable-alias: writable Custom copy links to Ollama blob (with warning),
+        // while HF blob and LM Studio .part target stay untouched.
+        let opt_in = modelvault.migrate.run_share(
+            modelvault.migrate.ShareOptions { apply: true, allow_mutable_alias: true, keep_backup: true },
+            g_cfg,
+        )?
+        assert opt_in.applied_count == 1
+        assert !opt_in.warnings.is_empty()
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(custom_file))?) == ollama_id
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(hf_blob))?) == hf_id
+        assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(lms_file))?) == lms_id
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(hf_snap))?).kind is .Symlink
+    }
+    }
+}
+
+test "v0.2.0 share FaultFs EXDEV, EMLINK, NotPermitted, NoSpace WAL, Io rename, and MutateOnRead" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_shfault_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let data_dir = std.path.join(root, "models")
+    let idx_path = std.path.join(root, "state/index.json")
+    let m1 = std.path.join(data_dir, "a.gguf")
+    let m2 = std.path.join(data_dir, "b.gguf")
+    let payload = mig_valid_gguf(4096, 0x33)
+    mig_write_file(m1, payload)?
+    mig_write_file(m2, payload)?
+    let m2_orig_id = modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?)
+
+    provide { std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        mig_scan_paths([data_dir.clone()], idx_path)?
+    }
+    let g = mig_empty_global(idx_path)
+
+    // EXDEV, EMLINK, NotPermitted on staging temp link (.mv-link-)
+    let faults: Vec<modelvault.fs.FaultKind> = [
+        modelvault.fs.FaultKind.Exdev,
+        modelvault.fs.FaultKind.Emlink,
+        modelvault.fs.FaultKind.NotPermitted,
+    ]
+    for fk in move faults {
+        let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+            rules: [modelvault.fs.FaultRule {
+                match_prefix: "${m2}.mv-link-",
+                op: modelvault.fs.FaultOp.Link,
+                kind: fk,
+                after_calls: 0,
+                remaining: 1,
+            }],
+        })
+        let r_chk = try {
+            provide {
+                modelvault.fs.FaultFs(fstate.share()),
+                std.sys.Env.Empty,
+                std.sys.Clock.Fixed,
+                std.tasks.Tasks.Deterministic,
+            } {
+                let res = try modelvault.migrate.run_share(modelvault.migrate.ShareOptions { apply: true }, g)
+                match res {
+                    .Ok(sr) => {
+                        assert sr.failed_count == 1
+                        assert sr.applied_count == 0
+                    }
+                    .Err(_) => assert false
+                }
+                assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+            }
+        }
+        std.sync.Shared.release_mutex(move fstate)
+        r_chk?
+    }
+
+    // NoSpace on rollback WAL write cleans up backup and keeps m2 intact.
+    let wal_state = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: std.path.join(root, "state/rollback"),
+            op: modelvault.fs.FaultOp.Write,
+            kind: modelvault.fs.FaultKind.NoSpace,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let w_chk = try {
+        provide {
+            modelvault.fs.FaultFs(wal_state.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+        } {
+            let res = try modelvault.migrate.run_share(modelvault.migrate.ShareOptions { apply: true }, g)
+            match res {
+                .Ok(sr) => assert sr.failed_count == 1
+                .Err(_) => assert false
+            }
+            assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+        }
+    }
+    std.sync.Shared.release_mutex(move wal_state)
+    w_chk?
+
+    // Io fault on atomic rename_os cleans up temp & backup and keeps m2 intact.
+    let ren_state = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: m2.clone(),
+            op: modelvault.fs.FaultOp.Rename,
+            kind: modelvault.fs.FaultKind.Io,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let rn_chk = try {
+        provide {
+            modelvault.fs.FaultFs(ren_state.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+        } {
+            let res = try modelvault.migrate.run_share(modelvault.migrate.ShareOptions { apply: true }, g)
+            match res {
+                .Ok(sr) => assert sr.failed_count == 1
+                .Err(_) => assert false
+            }
+            assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+        }
+    }
+    std.sync.Shared.release_mutex(move ren_state)
+    rn_chk?
+
+    // MutateOnRead during pre-link hash verification aborts without touching m2.
+    let bad_bytes = mig_valid_gguf(4096, 0xEE)
+    let mut_state = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: m2.clone(),
+            op: modelvault.fs.FaultOp.Read,
+            kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: bad_bytes },
+            after_calls: 1,
+            remaining: 1,
+        }],
+    })
+    let mu_chk = try {
+        provide {
+            modelvault.fs.FaultFs(mut_state.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+        } {
+            let res = try modelvault.migrate.run_share(modelvault.migrate.ShareOptions { apply: true }, g)
+            match res {
+                .Ok(sr) => {
+                    assert sr.failed_count == 1
+                    assert sr.applied_count == 0
+                }
+                .Err(_) => assert false
+            }
+            assert modelvault.model.FileIdKey.from_stat(std.sys.Fs.stat_os(std.path.OsPath.from_str(m2))?) == m2_orig_id
+        }
+    }
+    std.sync.Shared.release_mutex(move mut_state)
+    mu_chk?
+    // Verify no leftover .mv-bak-* or .mv-link-* files remain in data_dir.
+    let entries = std.sys.Fs.list(data_dir)?
+    assert entries.len() == 2
+    }
+}
+
+test "v0.2.0 move same-FS non-clobbering, --force, symlink refusal, and EXDEV 2-phase protocol" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_move_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let src_dir = std.path.join(root, "src")
+    let dst_dir = std.path.join(root, "dst")
+    let idx_path = std.path.join(root, "state/index.json")
+    let src = std.path.join(src_dir, "model.gguf")
+    let dst = std.path.join(dst_dir, "model.gguf")
+    let sym = std.path.join(src_dir, "sym.gguf")
+    let hl = std.path.join(src_dir, "hl.gguf")
+    let payload = mig_valid_gguf(4096, 0x77)
+    mig_write_file(src, payload)?
+    std.sys.Fs.symlink(src, sym)?
+    let g = mig_empty_global(idx_path)
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        mig_scan_paths([src_dir.clone()], idx_path)?
+
+        // 1. Refuse symlink source.
+        let sym_res = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: sym, destination: dst.clone(), apply: true },
+            g,
+        )
+        assert sym_res is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+
+        // 2. Dry-run default performs zero mutations.
+        let dry = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone() },
+            g,
+        )?
+        assert dry.dry_run
+        assert std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+        assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(dst))?
+
+        // 3. Same-FS move with index update.
+        let moved = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+            g,
+        )?
+        assert moved.mode == "same_fs_link"
+        assert moved.index_updated
+        assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+        assert mig_bytes_eq(std.sys.Fs.read(dst)?.view_of(), payload.view_of())
+        let loaded = modelvault.index.load_index(idx_path)?
+        assert loaded.entries[0].path == dst
+
+        // 4. Non-clobbering refusal when destination exists; --force overwrites atomically.
+        mig_write_file(src, mig_valid_gguf(4096, 0x88))?
+        let noclob = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+            g,
+        )
+        assert noclob is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert mig_bytes_eq(std.sys.Fs.read(dst)?.view_of(), payload.view_of())
+
+        let forced = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true, force: true },
+            g,
+        )?
+        assert forced.mode == "same_fs_rename_force"
+        assert mig_bytes_eq(std.sys.Fs.read(dst)?.view_of(), mig_valid_gguf(4096, 0x88).view_of())
+    }
+
+    // 5. EXDEV 2-phase protocol: insufficient space gate, MutateOnRead abort, hardlink guard, and success.
+    mig_write_file(src, payload)?
+    std.sys.Fs.remove_os(std.path.OsPath.from_str(dst))?
+    let exdev_space = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: dst.clone(),
+            op: modelvault.fs.FaultOp.Link,
+            kind: modelvault.fs.FaultKind.Exdev,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let es_chk = try {
+        provide {
+            modelvault.fs.FaultFs(exdev_space.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(1024)),
+        } {
+            let sp_err = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+                g,
+            )
+            assert sp_err is .Err(modelvault.model.ModelVaultError.InsufficientSpace { .. })
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+            assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(dst))?
+        }
+    }
+    std.sync.Shared.release_mutex(move exdev_space)
+    es_chk?
+
+    let exdev_mut = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [
+            modelvault.fs.FaultRule {
+                match_prefix: dst.clone(),
+                op: modelvault.fs.FaultOp.Link,
+                kind: modelvault.fs.FaultKind.Exdev,
+                after_calls: 0,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: src.clone(),
+                op: modelvault.fs.FaultOp.Read,
+                kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: mig_valid_gguf(2048, 0xFF) },
+                after_calls: 0,
+                remaining: 1,
+            },
+        ],
+    })
+    let em_chk = try {
+        provide {
+            modelvault.fs.FaultFs(exdev_mut.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let m_err = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+                g,
+            )
+            assert m_err is .Err(modelvault.model.ModelVaultError.FileChangedMidScan { .. })
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+            assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(dst))?
+            assert (std.sys.Fs.list(dst_dir)?).is_empty()
+        }
+    }
+    std.sync.Shared.release_mutex(move exdev_mut)
+    em_chk?
+
+    // Destination corruption caught by mandatory on-disk re-read BLAKE3 verification.
+    let exdev_dst_corrupt = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [
+            modelvault.fs.FaultRule {
+                match_prefix: dst.clone(),
+                op: modelvault.fs.FaultOp.Link,
+                kind: modelvault.fs.FaultKind.Exdev,
+                after_calls: 0,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: "${dst}.mv-tmp-",
+                op: modelvault.fs.FaultOp.Read,
+                kind: modelvault.fs.FaultKind.MutateOnRead { new_bytes: mig_valid_gguf(4096, 0xEE) },
+                after_calls: 0,
+                remaining: 1,
+            },
+        ],
+    })
+    let dc_chk = try {
+        provide {
+            modelvault.fs.FaultFs(exdev_dst_corrupt.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let d_err = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+                g,
+            )
+            assert d_err is .Err(modelvault.model.ModelVaultError.HashMismatch { .. })
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+            assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(dst))?
+            assert (std.sys.Fs.list(dst_dir)?).is_empty()
+        }
+    }
+    std.sync.Shared.release_mutex(move exdev_dst_corrupt)
+    dc_chk?
+
+    // Hard-linked source requires --break-hardlink on EXDEV.
+    std.sys.Fs.link_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(hl))?
+    let exdev_hl = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: dst.clone(),
+            op: modelvault.fs.FaultOp.Link,
+            kind: modelvault.fs.FaultKind.Exdev,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let hl_err = provide {
+        modelvault.fs.FaultFs(exdev_hl.share()),
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true },
+            g,
+        )
+    }
+    std.sync.Shared.release_mutex(move exdev_hl)
+    assert hl_err is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+
+    let exdev_ok = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: dst.clone(),
+            op: modelvault.fs.FaultOp.Link,
+            kind: modelvault.fs.FaultKind.Exdev,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let eo_chk = try {
+        provide {
+            modelvault.fs.FaultFs(exdev_ok.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let ok_res = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: src.clone(), destination: dst.clone(), apply: true, break_hardlink: true },
+                g,
+            )
+            let .Ok(ok) = ok_res else {
+                assert false
+                return
+            }
+            assert ok.mode == "cross_fs_copy"
+            assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(src))?
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(hl))?
+            assert mig_bytes_eq(std.sys.Fs.read(dst)?.view_of(), payload.view_of())
+        }
+    }
+    std.sync.Shared.release_mutex(move exdev_ok)
+    eo_chk?
+    }
+}
+
+test "v0.2.0 move llama.cpp split-shard group atomicity (incomplete, Phase C Exists rollback, EXDEV success)" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_shard_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let src_dir = std.path.join(root, "src")
+    let dst_dir = std.path.join(root, "dst")
+    let idx_path = std.path.join(root, "state/index.json")
+    let s1 = std.path.join(src_dir, "split-00001-of-00002.gguf")
+    let s2 = std.path.join(src_dir, "split-00002-of-00002.gguf")
+    let d1 = std.path.join(dst_dir, "split-00001-of-00002.gguf")
+    let d2 = std.path.join(dst_dir, "split-00002-of-00002.gguf")
+    let p1 = mig_valid_gguf(2048, 0x11)
+    let p2 = mig_valid_gguf(2048, 0x22)
+    mig_write_file(s1, p1)?
+    let g = mig_empty_global(idx_path)
+
+    provide {
+        std.sys.Env.Empty,
+        std.sys.Clock.Fixed,
+        std.tasks.Tasks.Deterministic,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+    } {
+        // Incomplete shard group refused without --allow-partial-shard.
+        let inc = try modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions { source: s1.clone(), destination: dst_dir.clone(), apply: true },
+            g,
+        )
+        assert inc is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+    }
+
+    mig_write_file(s2, p2)?
+    std.sys.Fs.make_dir_all(dst_dir)?
+
+    // Phase C Exists fault on shard 2 during EXDEV rolls back shard 1 commit and preserves both sources.
+    let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [
+            modelvault.fs.FaultRule {
+                match_prefix: d1.clone(),
+                op: modelvault.fs.FaultOp.Link,
+                kind: modelvault.fs.FaultKind.Exdev,
+                after_calls: 0,
+                remaining: 1,
+            },
+            modelvault.fs.FaultRule {
+                match_prefix: d2.clone(),
+                op: modelvault.fs.FaultOp.Link,
+                kind: modelvault.fs.FaultKind.Exists,
+                after_calls: 0,
+                remaining: 1,
+            },
+        ],
+    })
+    let shard_chk = try {
+        provide {
+            modelvault.fs.FaultFs(fstate.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let err = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: s1.clone(), destination: dst_dir.clone(), apply: true },
+                g,
+            )
+            assert err is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(s1))?
+            assert std.sys.Fs.exists_os(std.path.OsPath.from_str(s2))?
+            assert (std.sys.Fs.list(dst_dir)?).is_empty()
+        }
+    }
+    std.sync.Shared.release_mutex(move fstate)
+    shard_chk?
+
+    // EXDEV success moves both shards together and leaves zero temp files.
+    let ok_state = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+        rules: [modelvault.fs.FaultRule {
+            match_prefix: d1.clone(),
+            op: modelvault.fs.FaultOp.Link,
+            kind: modelvault.fs.FaultKind.Exdev,
+            after_calls: 0,
+            remaining: 1,
+        }],
+    })
+    let ok_chk = try {
+        provide {
+            modelvault.fs.FaultFs(ok_state.share()),
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.tasks.Tasks.Deterministic,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let mv_res = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions { source: s1, destination: dst_dir.clone(), apply: true },
+                g,
+            )
+            let .Ok(mv) = mv_res else {
+                assert false
+                return
+            }
+            assert mv.shard_count == 2
+            assert mv.mode == "cross_fs_copy"
+            assert !std.sys.Fs.exists_os(std.path.OsPath.from_str(s2))?
+            assert mig_bytes_eq(std.sys.Fs.read(d1)?.view_of(), p1.view_of())
+            assert mig_bytes_eq(std.sys.Fs.read(d2)?.view_of(), p2.view_of())
+            assert (std.sys.Fs.list(dst_dir)?).len() == 2
+        }
+    }
+    std.sync.Shared.release_mutex(move ok_state)
+    ok_chk?
+    }
+}
+
+priv layer ShareCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs, std.tasks.Tasks } {
+    fn setup() fails { std.sys.IoError } {
+        let data = mig_valid_gguf(64, 0x61)
+        mig_write_file("/sim_share/m/a.gguf", data)?
+        mig_write_file("/sim_share/m/b.gguf", data)?
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            mig_scan_paths(["/sim_share/m"], "/sim_share/state/index.json") catch {
+                _ => fail std.sys.io_of(std.os.EIO, "/sim_share/state/index.json")
+            }
+        }
+    }
+
+    fn run() fails { std.sys.IoError } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            let g = mig_empty_global("/sim_share/state/index.json")
+            let _ = modelvault.migrate.run_share(
+                modelvault.migrate.ShareOptions { apply: true, keep_backup: true, concurrency: 1 },
+                g,
+            ) catch {
+                _ => fail std.sys.io_of(std.os.EIO, "/sim_share/m/b.gguf")
+            }
+        }
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let want = mig_valid_gguf(64, 0x61)
+        let a_ok = match try std.sys.Fs.read("/sim_share/m/a.gguf") {
+            .Ok(ba) => mig_bytes_eq(ba.view_of(), want.view_of())
+            .Err(std.sys.IoError { .. }) => false
+        }
+        let b_ok = match try std.sys.Fs.read("/sim_share/m/b.gguf") {
+            .Ok(bb) => mig_bytes_eq(bb.view_of(), want.view_of())
+            .Err(std.sys.IoError { .. }) => false
+        }
+        a_ok && b_ok
+    }
+}
+
+priv layer MoveCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        mig_write_file("/sim_move/src/model.gguf", mig_valid_gguf(64, 0x62))?
+        std.sys.Fs.make_dir_all("/sim_move/dst")?
+    }
+
+    fn run() fails { std.sys.IoError } {
+        provide {
+            std.sys.Env.Empty,
+            std.sys.Clock.Fixed,
+            std.sys.Random.Fixed,
+            modelvault.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)),
+        } {
+            let g = mig_empty_global("/sim_move/state/index.json")
+            let _ = modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions {
+                    source: "/sim_move/src/model.gguf",
+                    destination: "/sim_move/dst/model.gguf",
+                    apply: true,
+                },
+                g,
+            ) catch {
+                _ => fail std.sys.io_of(std.os.EIO, "/sim_move/dst/model.gguf")
+            }
+        }
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let want = mig_valid_gguf(64, 0x62)
+        let s_ok = match try std.sys.Fs.read("/sim_move/src/model.gguf") {
+            .Ok(bs) => mig_bytes_eq(bs.view_of(), want.view_of())
+            .Err(std.sys.IoError { .. }) => false
+        }
+        let d_ok = match try std.sys.Fs.read("/sim_move/dst/model.gguf") {
+            .Ok(bd) => mig_bytes_eq(bd.view_of(), want.view_of())
+            .Err(std.sys.IoError { .. }) => false
+        }
+        // Invariant: at EVERY power-loss cut edge, at least one verified copy survives intact.
+        s_ok || d_ok
+    }
+}
+
+test "v0.2.0 SimFs sim_fs_cut_sweep crash consistency for share and move" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.tasks.PoolTasks, ShareCutTarget } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline()
+        assert sweep.passed()
+        assert sweep.edges() > 0
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, MoveCutTarget } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline()
+        assert sweep.passed()
+        assert sweep.edges() > 0
+    }
+}
+
+test "v0.2.0 CLI E2E share, rollback, move JSON output and exit codes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    let td = std.r#test.TempDir.with_prefix("mv_v02_cli_")?
+    defer mig_close_td(move td)
+    let root = td.path().clone()
+    let data_dir = std.path.join(root, "models")
+    let out_dir = std.path.join(root, "moved")
+    let idx_path = std.path.join(root, "state/index.json")
+    let m1 = std.path.join(data_dir, "one.gguf")
+    let m2 = std.path.join(data_dir, "two.gguf")
+    mig_write_file(m1, mig_valid_gguf(4096, 0x91))?
+    mig_write_file(m2, mig_valid_gguf(4096, 0x91))?
+    let sp = mig_fixed_space(100_000_000)
+
+    provide { std.sys.Env.Empty, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic } {
+        let (sc_rc, _, _) = mig_run_cli(["--index", idx_path.clone(), "scan", "--path", data_dir.clone(), "--hash", "--json"], sp)?
+        assert sc_rc == 0
+
+        let (sh_dry_rc, sh_dry_out, _) = mig_run_cli(["--index", idx_path.clone(), "share", "--json"], sp)?
+        assert sh_dry_rc == 0
+        let sh_dry = std.json.decode<modelvault.model.ShareResult>(sh_dry_out)?
+        assert sh_dry.dry_run
+        assert sh_dry.planned_count == 1
+
+        let (sh_rc, sh_out, _) = mig_run_cli(["--index", idx_path.clone(), "share", "--apply", "--keep-backup", "--json"], sp)?
+        assert sh_rc == 0
+        let sh = std.json.decode<modelvault.model.ShareResult>(sh_out)?
+        assert sh.applied_count == 1
+        assert sh.tx_ids.len() == 1
+
+        let (rb_rc, rb_out, _) = mig_run_cli(["--index", idx_path.clone(), "rollback", sh.tx_ids[0].clone(), "--json"], sp)?
+        assert rb_rc == 0
+        let rb = std.json.decode<modelvault.model.RollbackResult>(rb_out)?
+        assert rb.mode == "backup_inode_swap"
+
+        let (mv_rc, mv_out, _) = mig_run_cli(["--index", idx_path.clone(), "move", m2.clone(), std.path.join(out_dir, "two.gguf"), "--apply", "--json"], sp)?
+        assert mv_rc == 0
+        let mv = std.json.decode<modelvault.model.MoveResult>(mv_out)?
+        assert !mv.dry_run
+        assert mv.index_updated
+
+        let (bad_rc, _, _) = mig_run_cli(["--index", idx_path, "rollback", "../bad"], sp)?
+        assert bad_rc == 1
+    }
+    }
+}

@@ -2,7 +2,7 @@
 
 **Branch:** `agent/dev`  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) + `v0.1.x` QA Follow-Up Remediation (`e928b0d` -> `5115065`)
 
 ---
 
@@ -141,3 +141,72 @@ Follow-up closure of the remaining non-blocking items from `540e24a`:
 - **Nit 3 (`src/gguf.blood`):** Checked `r.pos - meta_end > MAX_TENSOR_TABLE_BYTES` after each tensor entry (as well as loop top) to prevent final-entry overshoot.
 - **Verification (`QA-029` + nits):** `blood check` (`ok: check`), `blood lint` (`0` errors, `0` warnings, `7` pre-existing `advice`), `blood test` (`36 passed, 0 failed`), `blood test --engine vm -k "(VM)"` (`3 passed`, `cases=8` each), `blood build modelvault.main --release --opt 3 -o target/modelvault` (`ok: built`).
 - **Remaining External Item:** One macOS Sequoia smoke check of `agent/dev` against real Ollama `0.40.17` (`QA-023`). Mutating `v0.2.0` (`share`/`move`) remains gated on user approval / macOS check confirmation.
+
+---
+
+## 8. `v0.1.x` QA Follow-Up Remediation & Discovery Performance (`e928b0d` -> `5115065`)
+
+**Reviewed QA Commit:** `origin/agent/qa` @ `e928b0d` (`e928b0d74528e236c73646aece8da5fec02677da`, reviewing `63a14b2`)  
+**Remediation Date (UTC):** `2026-12-29`  
+**`agent/dev` Commits:**
+- `6e468d8`: `fix(discover): preserve structured names, hardlink extra_engines, and cache parent dir resolve` (`src/discover.blood`, `tests/discover_tests.blood` — `QA-031`, `QA-033`, `PERF-1`)
+- `21927a8`: `fix(ops): unify scan --hash inode counts, preserve legacy diagnostics, and dedup doctor disk_space` (`src/ops.blood`, `tests/cli_e2e_tests.blood` — `QA-030`, `QA-032`, `OBS-1`)
+- `70761ec`: `docs(roadmap): audit full spec gaps and record v0.1.x through v0.3.0+ milestones` (`docs/ROADMAP.md`)
+- `5115065`: `docs(decisions,requirements,readme,agents): add ADR-007 and sync v0.1.x traceability and test map` (`docs/DECISIONS.md`, `docs/REQUIREMENTS.md`, `README.md`, `AGENTS.md`)
+
+### Resolved `v0.1.x` Items & Regression Coverage (`42 -> 54` Workspace Tests)
+
+All 6 `origin/agent/qa` (`e928b0d`) follow-up items were resolved with 12 new focused regression tests (2 per item, expanding the root suite from `42` to `54` tests: `50` `native` + `4` `vm`):
+
+1. **`QA-030` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Added `record_hashed_entry` and `counted_inodes` (`std.SecureMap<FileIdKey, bool>`) in `run_scan_body` so `hashed_count` and `unique_inodes_hashed` remain consistent across cold, warm/cached, and both partial-hit runs (`0 <= unique_inodes_hashed <= hashed_count <= models_found`). Verified by 2 new tests covering cold/warm/partial-hit hardlink & distinct-file runs, `--hash` reset, `FaultFs MutateOnRead` exclusion, and symlink+hardlink inode counting.
+2. **`QA-031` (`src/discover.blood`, `tests/discover_tests.blood`):** Added `has_structured_model_name` (`Ollama | LmStudio | HuggingFace`) so `promote_regular_over_symlink` preserves structured `model_name` values when promoted over by `Custom` or `LlamaCpp`, while preserving filename-stem promotion from `LlamaCpp` symlinks to `Custom` regular files. Verified by 2 new tests across all three structured engines, `merge_entry`, `LlamaCpp` promotion, and 3-way promotion chains.
+3. **`QA-032` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Updated incremental `scan --path` merge to preserve non-covered `prev_idx.diagnostics` (including legacy pre-`5c9976a` v1 `malformed_gguf` diagnostics and `gguf_invalid` backfill on retained `gguf.is_none()` entries) via `diag_covered_by_roots` / `diag_dedup_key`, and removed the dead `malformed_paths` / `gguf_invalid` backfill loop from `run_duplicates`. Verified by 2 new tests writing raw JSON v1 `index.json` omitting `"gguf_invalid"`, running incremental `scan --path`, repeated incremental deduplication, and covered rescan replacement.
+4. **`QA-033` (`src/discover.blood`, `tests/discover_tests.blood`):** Removed `by_symlink_inode` from `EntryRegistry` so consolidation operates strictly by `(by_path, by_canon)`, preserving `extra_engines` on both `hl1` and `hl2` for double-symlink-to-hardlinks (`s1 -> hl1`, `s2 -> hl2`) and chained symlinks while `dedup.find_duplicates` still collapses shared physical inodes into 1 `HardLinkedGroup` (`0` recoverable bytes). Verified by 2 new tests.
+5. **`PERF-1` (`src/discover.blood`, `tests/discover_tests.blood`):** Added scan-scoped `dir_resolve_cache: std.SecureMap<str, str>` in `EntryRegistry` (`resolve_dir_cached`, `resolve_regular_path_cached`) and reused `resolve_dir_cached` for `<repo>/blobs` in `extract_hf_blob_sha256` (`ADR-007`). Preserves direct `Fs.resolve(path)` fallback for `".."` / empty / `"/"` / `.` / `..` leaves, avoids double `Fs.resolve` on `ENOTSUP`/`ENOSYS` (`MemFs`), and never caches transient errors. Verified by 2 new tests including a `ResolveCountFs` layer over `Host` (`TempDir`) proving `O(dirs)` (`<= 4` `resolve` calls across `40` regular files in `2` dirs, including symlinked parent dirs).
+6. **`OBS-1` (`src/ops.blood`, `tests/cli_e2e_tests.blood`):** Updated `run_doctor` section 5 (`disk_space`) to deduplicate volumes by `st.dev` via `push_unique_disk_target` and `stat_dev_with_notfound_fallback` (walking up existing ancestors up to `256` steps only on `IoKind.NotFound`, while preserving `MemFs` `st.dev == 0` path-based fallback). Verified by 2 new tests covering existing/non-existing index parents on `TempDir`, `FaultFs Denied` parent-walk termination, and `MemFs` `dev == 0`.
+
+### `v0.1.x` Verification Gate Results (`2026-12-29T07:11:45Z`)
+
+- `blood check` -> PASS (`ok: check`, exit `0`)
+- `blood lint` -> PASS (exit `0`; `0` findings in `tests/*.blood`; `7` pre-existing non-blocking `advice` items in `src/*.blood`, `0` errors, `0` warnings)
+- `blood test` -> PASS (`picked=54 executed=46 passed=54 failed=0 skipped=0 refused=0 cached=8`, `15s`; `blood test --list` -> `54` tests: `50` `native` + `4` `vm`)
+- `blood test --engine vm -k "(VM)"` -> PASS (`picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`, `cases=8` each)
+- `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`ok: built modelvault.main.main -> target/modelvault`, `--version` -> `0.1.0`, `2,115,976` bytes / `2.02 MiB`)
+- `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `ok listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3`, `18` native + `1` vm)
+
+### Updated `v0.1.x` Microbenchmarks (`blood bench`, `-O3`)
+
+| Benchmark | Median (ns/iter) | p95 (ns/iter) | Throughput (MB/s) | Peak RSS |
+|---|---:|---:|---:|---:|
+| `modelvault.tests.bench_blake3_1mb` | `556948` | `708613` | `1882.7` | `2.9 MiB` |
+| `modelvault.tests.bench_gguf_parse_header` | `18026` | `18803` | `546.8` | `2.2 MiB` |
+| `modelvault.tests.bench_index_json_100` | `1077058` | `1767360` | `210.3` | `2.9 MiB` |
+| `modelvault.tests.bench_index_json_1000` | `11207070` | `13401332` | `202.2` | `10.8 MiB` |
+| `modelvault.tests.bench_sha256_1mb` | `614405` | `617068` | `1706.7` | `2.8 MiB` |
+| `modelvault.tests.bench_xxh64_1mb` | `84462` | `123218` | `12414.8` | `2.8 MiB` |
+
+### Updated `v0.1.x` End-to-End Benchmarks (`./scripts/bench.sh`, `2026-12-29T07:10:37Z`)
+
+Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duration `55s`, `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, AMD Ryzen 5 3500U):
+
+| Metric | Measurement |
+|---|---|
+| **Metric 1: Directory Scan (1,000 files)** | Cold/first-pass: `25.06 ms` (`39906.3 files/s`) \| Warm/cached: `21.12 ms` (`47337.9 files/s`) |
+| **Metric 1: Directory Scan (5,000 files)** | Cold/first-pass: `87.88 ms` (`56898.9 files/s`) \| Warm/cached: `106.17 ms` (`47095.3 files/s`) \| Max RSS: `15148 KiB` (`14.79 MiB`) |
+| **Metric 2: Streaming Hashing (256 MiB)** | `scan --hash --no-index (256 MiB)`: `305.68 ms` (`837.48 MiB/s`) \| `duplicates --live (2x128 MiB = 256 MiB)`: `357.91 ms` (`715.26 MiB/s`) |
+| **Metric 3: Peak Memory (Max RSS)** | Streaming hash `512 MiB` file: `630.04 ms` (`812.65 MiB/s`), Max RSS `4628 KiB` (`4.52 MiB`) \| Scan `5,000` files (no hash): `92.06 ms`, Max RSS `15960 KiB` (`15.59 MiB`) |
+| **Metric 4: Indexing (`write_durable` + load)** | `100` entries: `9.45 ms` / `3.78 ms` (`116,222 B`) \| `1,000` entries: `29.27 ms` / `16.99 ms` (`1,159,807 B`) \| `5,000` entries: `111.53 ms` / `75.84 ms` (`5,805,029 B`) |
+| **Metric 5: Sparse `2 GiB` GGUF `inspect --json`** | `3.49 ms`, Max RSS `3776 KiB` (`3.69 MiB`), header `1120 B` vs file size `2,147,483,648 B` |
+| **Metric 6: Sequential vs Concurrent (`16 x 32 MiB`)** | `--concurrency 1`: `630.76 ms` (`811.72 MiB/s`, `1.00x`) \| `--concurrency 4`: `302.15 ms` (`1694.52 MiB/s`, `2.09x`) \| `--concurrency auto`: `222.56 ms` (`2300.47 MiB/s`, `2.83x`) |
+| **Metric 7: Binary Size (`modelvault.main`)** | `--dev`: `6,084,576 B` (`5.80 MiB`) \| `--release`: `2,115,976 B` (`2.02 MiB`) \| `--release --opt 3`: `2,115,976 B` (`2.02 MiB`) \| stripped: `2,115,976 B` (`2.02 MiB`) |
+| **Metric 8: Startup Time (`20` runs each)** | `--version`: `min=1.32 ms`, `median=1.48 ms`, `IQR=0.32 ms`, `max=2.37 ms` \| `list --json` (`10` entries): `min=1.57 ms`, `median=1.88 ms`, `IQR=0.49 ms`, `max=2.46 ms` |
+
+#### Honest `PERF-1` Before (`5c3a6e5` / `63a14b2`) vs. After (`6e468d8`) Comparison
+- **Verified syscall reduction (`ResolveCountFs`):** Direct instrumentation in `tests/discover_tests.blood` confirms `Fs.resolve` calls on regular-file discovery dropped from `O(files)` to `O(dirs)` (`<= 4` calls across `40` files in `2` directories).
+- **Measured end-to-end `scripts/bench.sh` wall-clock comparison:** Compared with the earlier `v0.1.0` baseline (`2026-12-28T09:37:45Z`: 1,000-file cold `22.44 ms` / warm `16.39 ms`, 5,000-file cold `72.41 ms` / warm `77.99 ms`, RSS `13.66 MiB`), the `2026-12-29T07:10:37Z` run measured 1,000-file cold `25.06 ms` / warm `21.12 ms` and 5,000-file cold `87.88 ms` / warm `106.17 ms` (`14.79 MiB` RSS). On WSL2 `tmpfs` (where `realpath` is purely in-memory and cold vs. warm runs have no `drop_caches`), wall-clock time is dominated by `walk_tree`, `stat_follow_os`, JSON/string/SecureMap work added between `5c9976a`–`63a14b2`, and host scheduling variance — so `PERF-1` eliminates `O(files)` `realpath` syscalls without claiming a fixed wall-clock speedup factor on `tmpfs`.
+
+### Known Limitations & Pending External Verification
+
+1. **Pending External Gate (`QA-023`):** Smoke verification of `agent/dev` on **macOS Sequoia (`aarch64-apple-darwin`)** against real **Ollama `0.40.17+` (`manifests-v2/`)** remains pending (`ready_for_QA` != release-approved).
+2. **Platform Coverage:** Built and tested exclusively on `x86_64-unknown-linux-gnu` (WSL2); `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `x86_64-apple-darwin` were neither built nor tested in this environment.
+3. **Scope & Runtime Disclaimers:** Blood `0.0.25` pre-alpha and unaudited `std.hash.Blake3` / `std.crypto.Sha256` disclaimers remain in effect; mutating `v0.2.0+` commands (`share`, `rollback`, `move`, downloads, inference benchmarks) remain gated behind `v0.1.x` QA sign-off and `QA-023`.

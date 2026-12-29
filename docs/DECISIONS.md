@@ -146,3 +146,39 @@ Model weights are multi-gigabyte user assets often managed by external runtimes 
 ### Consequences
 - **Positive:** Zero risk of `v0.1.0` corrupting or deleting user model files; simpler security audit surface for initial release.
 - **Negative:** Storage reclamation (`duplicates`) is advisory-only in `v0.1.0` until `v0.2.0` ships.
+
+---
+
+## ADR-007: Per-Scan Directory `Fs.resolve` Caching and Canonical-Path Consolidation (`v0.1.x`)
+
+**Status:** Accepted  
+**Date:** 2026-12-29
+
+### Context
+During `v0.1.x` QA follow-up and performance analysis on `agent/dev` (`63a14b2` / `origin/agent/qa` `e928b0d`), three related defects and bottlenecks surfaced in `src/discover.blood`:
+1. **`PERF-1` (`realpath` syscall overhead):** `add_consolidated_entry` called `std.sys.Fs.resolve(entry.path)` for every regular file (`resolved_path: .None`), and `extract_hf_blob_sha256` called `std.sys.Fs.resolve(raw_blobs_dir)` for every Hugging Face snapshot symlink, causing `O(files)` `realpath` syscalls during multi-thousand-file scans.
+2. **`QA-033` (Double-symlink-to-hardlinks consolidation loss):** `EntryRegistry.by_symlink_inode` collapsed distinct symlinks `s1 -> hl1` and `s2 -> hl2` (where `hl1` and `hl2` are distinct hard-linked paths sharing an inode) into `s1` before `hl2` was registered, dropping `extra_engines` (e.g., `["LlamaCpp"]`) when `hl2` was later discovered under a regular root.
+3. **`QA-031` (Structured `model_name` clobbering):** `promote_regular_over_symlink` unconditionally overwrote `existing.model_name` whenever `incoming.model_name` was non-empty, replacing structured `Ollama` (`ns/model`), `LmStudio` (`publisher/repo`), and `HuggingFace` (`org/repo`) names with a raw filename stem when `Custom` or `LlamaCpp` later discovered the regular backing file.
+
+### Decision
+In `src/discover.blood`:
+1. **Per-scan directory `Fs.resolve` caching (`PERF-1`):**
+   - Add `dir_resolve_cache: std.SecureMap<str, str>` to `EntryRegistry`, strictly scoped to a single `discover_models` invocation (never persisted globally or reused across scans).
+   - `resolve_dir_cached(mut reg, dir_path)` returns cached resolutions from `reg.dir_resolve_cache` and inserts **only** `.Ok(resolved)` outcomes (never caching transient `Fs.resolve` errors).
+   - `resolve_regular_path_cached(mut reg, path)` falls back directly to `std.sys.Fs.resolve(path)` when `path` is empty, `"/"`, contains `".."`, or has an empty/`"."`/`".."` leaf (preserving exact POSIX `symlink/..` semantics). Otherwise it resolves `parent` via `resolve_dir_cached` and joins `leaf`. When `resolve_dir_cached` fails with `ENOTSUP` or `ENOSYS` (`is_resolve_unsupported`, e.g., `MemFs`), it returns `path.clone()` directly rather than issuing a redundant second `Fs.resolve(path)` per file; on other errors it falls back to `std.sys.Fs.resolve(path)`.
+   - `extract_hf_blob_sha256` calls `resolve_dir_cached(mut reg, raw_blobs_dir)` so `<repo>/blobs` is resolved at most once per Hugging Face repository instead of once per snapshot symlink.
+2. **Strict `(by_path, by_canon)` consolidation (`QA-033`):**
+   - Remove `by_symlink_inode` from `EntryRegistry` and `add_consolidated_entry`.
+   - Consolidate entries strictly by normalized path (`by_path`) and canonical resolved path (`by_canon`). Symlinks reaching the same canonical target (including through symlinked directories) still consolidate via `by_canon`, while symlinks targeting distinct hard-linked regular files (`s1 -> hl1`, `s2 -> hl2`) register separate `by_canon` entries and preserve `extra_engines` on both `hl1` and `hl2`. Physical inode deduplication remains the responsibility of `dedup.find_duplicates` (`HardLinkedGroup`, `0` recoverable bytes).
+3. **Structured `model_name` preservation (`QA-031`):**
+   - Add `has_structured_model_name(eng)` (`Ollama | LmStudio | HuggingFace`).
+   - In `promote_regular_over_symlink`, preserve `existing.model_name` when `!existing.model_name.is_empty() && has_structured_model_name(old_engine) && !has_structured_model_name(incoming.engine)`, while keeping regular filename-stem promotion when a `LlamaCpp` symlink is promoted over by a `Custom` regular file.
+
+### Alternatives Considered
+- *Global or cross-scan `Fs.resolve` cache:* Rejected because directory symlinks can change between scans, creating stale canonicalization hazards.
+- *Skipping `Fs.resolve` completely for regular files:* Rejected because regular files inside a symlinked parent directory must still resolve to the same `norm_canon` as symlinks or direct scans of the canonical directory.
+- *Retaining `by_symlink_inode` with multi-index lists:* Unnecessary complexity; canonical path consolidation `(by_path, by_canon)` matches actual symlink target identity directly and keeps hard-link accounting in `dedup.find_duplicates`.
+
+### Consequences
+- **Positive:** Reduces regular-file canonicalization from `O(files)` to `O(dirs)` `Fs.resolve` calls without sacrificing symlinked-parent correctness or cross-scan freshness; preserves structured engine names and `extra_engines` across double-symlink-to-hardlink topologies.
+- **Negative:** Within a single `discover_models` call, mid-scan external replacement of a directory symlink already resolved in `dir_resolve_cache` uses the scan-start directory resolution; `..` paths intentionally bypass the cache to preserve POSIX traversal semantics.

@@ -5,13 +5,13 @@
 ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons, servers, or external runtime dependencies.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
-> - ModelVault `v0.1.0` is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
+> - ModelVault (`v0.1.x` read-only core) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. ModelVault uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Read-Only Initial Release (`v0.1.0`):** ModelVault `v0.1.0` never deletes, moves, links, or modifies your model files. It writes only its own atomic JSON index (`index.json`) and sibling lock (`index.json.lock`) when persisting scan results (unless `--no-index` is passed). Destructive/mutating `share` and `move` commands are designed and roadmapped (`docs/ARCHITECTURE.md`, `docs/ROADMAP.md`) but deferred until after external QA review.
+> - **Read-Only `v0.1.x` Release Boundary:** ModelVault `v0.1.x` never deletes, moves, links, or modifies your model files. It writes only its own atomic JSON index (`index.json`) and sibling lock (`index.json.lock`) when persisting scan results (unless `--no-index` is passed). Mutating deduplication (`share`, `rollback`) and migration (`move`) commands are architected (`docs/ARCHITECTURE.md`, `docs/ROADMAP.md`) and strictly gated on `v0.1.x` QA sign-off and external macOS/Ollama verification.
 
 ---
 
-## Features (`v0.1.0` Read-Only Core)
+## Features (`v0.1.x` Read-Only Core)
 
 - **Multi-Engine Model Discovery (`scan`, `list`):**
   - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
@@ -241,8 +241,8 @@ Example `config.json` (`schema_version: 1`):
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and deferred `share`/`move` design |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan: `v0.1.0` Read-Only Core, post-QA `v0.2.0` (`share`/`move`), and `v0.3.0+` |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-006`) |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0` Read-Only Core, active `v0.1.x` QA remediation, gated `v0.2.0` (`share`/`rollback`/`move`), and `v0.3.0+` |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-007`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in ModelVault's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |

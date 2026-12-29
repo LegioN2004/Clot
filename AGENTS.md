@@ -77,7 +77,7 @@ blood bench
 ## 4. Branch & Commit Conventions
 
 - **Branch:** Work strictly on `agent/dev` in `/workspace/modelvault`. Never modify `main`, QA branches, or rewrite published history (no force-push).
-- **Per-file commits:** Commit each verified deliverable file in a small, logically scoped commit using this structured message format:
+- **Logical cohesive commits:** Prefer small, logically cohesive commits (for example, pairing a fix with its regression tests, or cohesive documentation updates) using this structured message format:
   ```text
   <type>(<scope>): <concise summary>
 
@@ -87,7 +87,7 @@ blood bench
   Affected: <file/module>
   Verified: <exact command run and pass result>
   ```
-- **Push policy:** Push per-file commits to `origin agent/dev` if the remote is reachable; otherwise keep clean local commits on `agent/dev`. Never commit build artifacts (`target/`, `*.o`, `*.ll`) or credentials.
+- **Push policy:** Push verified commits to `origin agent/dev` if the remote is reachable; otherwise keep clean local commits on `agent/dev`. Never commit build artifacts (`target/`, `*.o`, `*.ll`) or credentials.
 
 ---
 
@@ -107,12 +107,12 @@ blood bench
 | `src/ops.blood` | `modelvault.ops`: Implementations & formatters for all 7 CLI commands | `run_scan`, `run_list`, `run_duplicates`, `run_inspect`, `run_storage`, `run_verify`, `run_doctor`, `verify_exit_code`, `doctor_exit_code` |
 | `src/cli.blood` | `modelvault.cli`: `@derive(cli.Command)` parser & dispatcher | `RootCli`, `SubCmd`, `run_args` |
 | `src/main.blood` | `modelvault.main`: Native entrypoint providing `Host`, `PoolTasks`, `StorageInfo.Host` | `main` |
-| `tests/hash_dedup_tests.blood` | `modelvault.tests`: M1 traversal, symlinks/loops/DAGs, `FaultFs`, hashing, dedup, `Tape` tests | 9 tests (`M1 ...`) |
-| `tests/gguf_tests.blood` | `modelvault.tests`: M2 GGUF v1/v2/v3, adversarial bounds, sparse 2 GiB, memory estimator, `Tape` tests | 7 tests (`M2 ...`) |
-| `tests/discover_tests.blood` | `modelvault.tests`: M2 Ollama, LM Studio, HF cache, llama.cpp, custom, overlap consolidation tests | 5 tests (`M2 discover ...`) |
-| `tests/index_crash_tests.blood` | `modelvault.tests`: M3 index paths, corruption, stale temps, `FaultFs`, `SimFsFaults`, `sim_fs_cut_sweep`, `Tape` tests | 7 tests (`M3 ...`, `VaultIndexCutTarget`) |
-| `tests/cli_e2e_tests.blood` | `modelvault.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | 2 tests (`M3 CLI ...`) |
-| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `bench_*` kernels |
+| `tests/hash_dedup_tests.blood` | `modelvault.tests`: M1 traversal, symlinks/loops/DAGs, `FaultFs`, hashing, dedup, `Tape` tests | `12` tests (`M1 ...`, QA) |
+| `tests/gguf_tests.blood` | `modelvault.tests`: M2 GGUF v1/v2/v3, adversarial bounds, sparse 2 GiB, memory estimator, `Tape` tests | `8` tests (`M2 ...`, QA) |
+| `tests/discover_tests.blood` | `modelvault.tests`: M2 Ollama, LM Studio, HF cache, llama.cpp, custom, overlap consolidation tests | `14` tests (M2 + QA + `v0.1.x` `QA-031`/`QA-033`/`PERF-1` tests) |
+| `tests/index_crash_tests.blood` | `modelvault.tests`: M3 index paths, corruption, stale temps, `FaultFs`, `SimFsFaults`, `sim_fs_cut_sweep`, `Tape` tests | `8` tests (`M3 ...`, `VaultIndexCutTarget`, QA) |
+| `tests/cli_e2e_tests.blood` | `modelvault.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | `11` tests (M3 + QA + `v0.1.x` `QA-030`/`QA-032`/`OBS-1` tests) |
+| `tests/bench_tests.blood` | `modelvault.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`54` root tests total) |
 | `scripts/bench.sh` | End-to-end I/O, RSS, large-file, concurrency, binary-size, and startup benchmarks | Release CLI harness |
 | `phase0/` | `phase0`: Self-contained 19-topic feasibility probe package | `phase0/src/{main,fs_ops,parse_hash,effects_faults}.blood`, `phase0/tests/phase0_tests.blood` |
 | `docs/BLOOD-RESEARCH.md` | Phase 0 empirical findings across all 19 topics + cross-arch targets | — |

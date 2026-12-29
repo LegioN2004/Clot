@@ -282,3 +282,28 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `0` lint findings, **`19/19` passed**
   - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `0.2.0` (`2,382,216` B / `2.27 MiB`)
 - **QA Verdict (`origin/agent/qa` @ `b4970fa`, `docs/QA-REPORT.md` §15):** **`PASS` on `x86_64-unknown-linux-gnu`** for `v0.2.0` (`116079ebfcb88f473a2cdfed095f2fd46d61f477`): `69/69` tests, `3/3` VM, `19/19` `phase0`, `0` lint err/warn, all 7 findings (`QA-035`–`QA-041`) verified fixed via live adversarial CLI battery. macOS Sequoia APFS `v0.2.0` and other architectures remain `NOT TESTED` (required before tagging a `v0.2.0` release).
+- **Post-PASS Hardening (`2e219a3`):** Closed both §15.4 notes in `commit_multi_shard_force_with_backups` (`src/migrate.blood`), strengthened `bad_ts` with non-same-path + symlink-to-file cases and added asymmetric `restore_src` `FaultFs` test (`tests/migrate_tests.blood`, `11/11` passing).
+
+---
+
+## `v0.3.0` — Extended Formats & Workflow Ergonomics (`ready_for_QA`, 2026-12-29)
+
+- **Scope Delivered (`ADR-009`, 100% pure Blood `0.0.25` `std`, zero external deps, zero FFI):**
+  - `src/model.blood`: Added `ModelVaultError.MalformedFormat`.
+  - `src/formats.blood`: New bounded inspectors for **Safetensors** (`<= 64 MiB` JSON header via zero-copy `std.json.Cursor`, zero-alloc Keiser-Lemire `std.bytes.validate_utf8`, overflow-checked `shape * dtype` validation, overlapping span rejection, `<= 64 KiB` fast path via `parse_safetensors_bytes`), **ONNX** (bounded iterative protobuf wire header decoder over `OnnxSource` with `64 KiB` `read_at` windows + offset skipping, `<= 64 KiB` fast path via `parse_onnx_bytes`), and **MLX / Safetensors package directories** (`config.json`, `model.safetensors.index.json` with traversal guard, missing-shard reporting, `gguf.estimate_memory_with_file_size` reuse, explicit `mlx_qualified` rule), plus `ShardGroupSummary`.
+  - `src/index.blood`: Added `save_config` (atomic `write_durable(..., SyncMode.Ordered)` + sibling advisory lock, `schema_version = 1`) and `MalformedFormat` match arm.
+  - `src/ops.blood`: Added split-shard GGUF aggregation (`shard_group` optional `@std.Json(omit_empty)` field preserving backward-compatible `InspectResult.gguf`), `run_inspect_any` dispatch + human formatters, `modelvault config` (`init`, `show`, `add-dir`, `validate`), bounded cross-platform polling `run_scan_watch` & `run_verify_watch` (`std.sys.Signals` `SIGINT`/`SIGTERM`, 10 ms early-wakeup/non-blocking mock safeguard in `wait_watch_interval`, metadata fingerprinting), and bumped `doctor` version string to `0.3.0`.
+  - `src/cli.blood` & `package.blood`: Bumped version to `0.3.0`, added `ConfigSubCmd`, wired `run_inspect_any`, and added `--watch`/`--interval-ms`/`--max-cycles` to `scan` and `verify`.
+  - `tests/formats_tests.blood` (`5` new tests; `69 -> 74` root tests total), `tests/cli_e2e_tests.blood` (`0.3.0` + `Signals.Test`), and `tests/migrate_tests.blood` (`Signals.Test`).
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `blood check` -> `ok: check`
+  - `blood lint` -> exit `0` (**`0` errors, `0` warnings, `0` new advice**; only the `7` pre-existing `src/` advice items)
+  - `blood test` -> **`74/74` passed** (`executed=66 cached=8 failed=0 skipped=0 refused=0`)
+  - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
+  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> **`2,709,896` B (`2.58 MiB`)**, `--version` -> **`0.3.0`**
+  - `blood bench` (`-O3`, prior run `task-941` before lint-only cleanup): `bench_blake3_1mb` `571,401 ns` (`1,835.1 MB/s`, `2.9 MiB`), `bench_gguf_parse_header` `19,584 ns` (`503.3 MB/s`, `2.3 MiB`), `bench_index_json_100` `1,101,712 ns` (`205.6 MB/s`, `2.8 MiB`), `bench_index_json_1000` `11,682,553 ns` (`194.0 MB/s`, `8.7 MiB`), `bench_sha256_1mb` `612,604 ns` (`1,711.7 MB/s`, `2.9 MiB`), `bench_xxh64_1mb` `83,487 ns` (`12,559.8 MB/s`, `2.9 MiB`)
+  - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, **`19/19` passed**
+- **Known Limitations & Deferred Scope:**
+  - `v0.2.0` mutating commands and `v0.3.0` features remain `NOT TESTED` on macOS Sequoia (`aarch64-apple-darwin`, APFS), `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, and Windows.
+  - Resumable verified HTTP/TLS downloads (raw `std.sys.Net` + unaudited `std.crypto`) and user-facing inference benchmarking remain deferred pending dedicated ADRs (`ADR-009`).
+  - `QA-024` (`logical_upper_bound`) and Blood `0.0.25` pre-alpha / unaudited hash disclaimers remain in effect.

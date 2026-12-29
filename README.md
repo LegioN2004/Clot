@@ -5,9 +5,9 @@
 ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons, servers, or external runtime dependencies.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
-> - ModelVault (`v0.1.x` read-only core) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
+> - ModelVault (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. ModelVault uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Read-Only `v0.1.x` Release Boundary:** ModelVault `v0.1.x` never deletes, moves, links, or modifies your model files. It writes only its own atomic JSON index (`index.json`) and sibling lock (`index.json.lock`) when persisting scan results (unless `--no-index` is passed). Mutating deduplication (`share`, `rollback`) and migration (`move`) commands are architected (`docs/ARCHITECTURE.md`, `docs/ROADMAP.md`) and strictly gated on `v0.1.x` QA sign-off and external macOS/Ollama verification.
+> - **Mutation Safety:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` (`116079e`) passed Linux `x86_64` QA (macOS APFS smoke check pending before tagging `v0.2.0`); `v0.3.0` is `ready_for_QA` on Linux `x86_64`.
 
 ---
 
@@ -108,7 +108,7 @@ modelvault scan --path /path/to/models --no-index --json
 modelvault scan --rebuild
 ```
 
-Flags: `-p, --path DIR` (repeatable), `--ollama-dir DIR`, `--lmstudio-dir DIR`, `--hf-dir DIR`, `--llamacpp-dir DIR`, `--hash`, `--sha256`, `--no-index`, `--rebuild`, `--concurrency N`.
+Flags: `-p, --path DIR` (repeatable), `--ollama-dir DIR`, `--lmstudio-dir DIR`, `--hf-dir DIR`, `--llamacpp-dir DIR`, `--hash`, `--sha256`, `--no-index`, `--rebuild`, `--concurrency N`, `--watch`, `--interval-ms MS`, `--max-cycles N`.
 
 ---
 
@@ -147,14 +147,19 @@ Flags: `-p, --path DIR`, `--live`, `--concurrency N`.
 
 ### `modelvault inspect <PATH_OR_ID>`
 
-Inspect a GGUF v1/v2/v3 model by file path (works without an index) or `blake3:<hex>` ID (resolved via index), reporting metadata, quantization breakdown, optional tensor table, and explicit-assumption memory requirements.
+Inspect a GGUF v1/v2/v3 file (single or split-shard `*-NNNNN-of-MMMMM.gguf` group), `.safetensors` file, `.onnx` file, or MLX/Safetensors package directory (or `config.json` / `model.safetensors.index.json`), or a `blake3:<hex>` ID resolved via index. Reports metadata, quantization/dtype breakdown, missing shards, optional tensor/initializer table, and explicit-assumption memory requirements.
 
 ```sh
-# Inspect a GGUF file with default assumptions (metadata ctx or 4096, F16 KV, batch 512)
+# Inspect a GGUF file (or split-shard group) with default assumptions (metadata ctx or 4096, F16 KV, batch 512)
 modelvault inspect /path/to/model.gguf
 
 # Override context length, KV precision (8-bit Q8_0 KV), batch size, and include tensors
 modelvault inspect /path/to/model.gguf --ctx 8192 --kv-bits 8 --batch 256 --tensors --json
+
+# Inspect Safetensors, ONNX, or an MLX/Safetensors package directory
+modelvault inspect /path/to/model.safetensors --tensors
+modelvault inspect /path/to/model.onnx
+modelvault inspect /path/to/mlx-model-dir --json
 
 # Inspect an indexed model by BLAKE3 ID
 modelvault inspect blake3:<64-hex>
@@ -193,7 +198,20 @@ modelvault verify --quick
 modelvault verify /path/to/model.gguf --json
 ```
 
-Flags: `--all`, `--quick`.
+Flags: `--all`, `--quick`, `--watch`, `--interval-ms MS`, `--max-cycles N`.
+
+---
+
+### `modelvault config <init|show|add-dir|validate>`
+
+Manage the `schema_version: 1` configuration file atomically via sibling advisory locking and `write_durable`.
+
+```sh
+modelvault config init              # create default config (refuses overwrite without --force)
+modelvault config show --json       # print resolved config path and active settings
+modelvault config add-dir /models   # normalize and append a custom directory (deduplicated)
+modelvault config validate --json   # validate JSON, schema_version, and directory existence
+```
 
 ---
 
@@ -242,7 +260,7 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and deferred `share`/`move` design |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0` Read-Only Core, active `v0.1.x` QA remediation, gated `v0.2.0` (`share`/`rollback`/`move`), and `v0.3.0+` |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-007`) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in ModelVault's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |

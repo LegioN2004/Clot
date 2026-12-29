@@ -207,3 +207,30 @@ With `v0.1.x` approved for release (`agent/dev` `3951b94`, `origin/agent/qa` `2f
 ### Consequences
 - **Positive:** Zero FFI or `Libc` escape hatches; deterministic `FaultFs` + `SimFs` cut-sweep coverage for every mutating path; safe retries after transient `EXDEV`/`EMLINK`/`EPERM`/`EIO` failures without rescanning.
 - **Negative:** ModelVault warns rather than `chmod`-locking writable Ollama/HF blobs on `--allow-mutable-alias`, and `logical_upper_bound` remains an upper bound on CoW filesystems (APFS/Btrfs/ZFS).
+
+---
+
+## ADR-009: `v0.3.0` Pure-Blood Format Inspectors, `config` Subcommand, Bounded Polling `--watch`, and Deferred Downloads / Inference Runner
+
+**Status:** Accepted  
+**Date:** 2026-12-29
+
+### Context
+With `v0.2.0` (`share`, `rollback`, `move`) passing independent QA on `x86_64-unknown-linux-gnu` (`origin/agent/qa` @ `b4970fa`, `QA-035`–`QA-041` closed; macOS Sequoia APFS smoke test still pending before tagging `v0.2.0`), Phase 3 (`v0.3.0`) expands format inspection and workflow ergonomics strictly within Blood `0.0.25` `std` (zero external `pkg/*` deps, zero FFI).
+
+### Decision
+1. **Bounded zero-copy format inspectors (`src/formats.blood`):**
+   - **Safetensors:** Read only the 8-byte LE prefix and JSON header (`<= 64 MiB`), validate strict UTF-8 and RFC 8259 via `std.json.Cursor` (no HashDoS `Map`), check `shape * dtype` byte sizes with overflow-checked math, reject overlapping tensor spans, and report dtype breakdown + params + memory estimate.
+   - **ONNX:** Implement a bounded iterative protobuf wire decoder over an `OnnxSource` service (`FileOnnxSource` using `64 KiB` `read_at` windows + offset skipping; `DummyOnnxSource` for pure slice `parse_onnx_bytes`), extracting IR/model version, producer, opsets, graph counts, and initializer metadata without loading tensor payloads into RAM.
+   - **MLX / Safetensors package directories:** Parse `config.json` and `model.safetensors.index.json` (rejecting traversal filenames in `weight_map` with `SafetyRefused`), detect missing shards, reuse `gguf.estimate_memory_with_file_size` for exact GQA KV cache when architecture metadata is present, and set `mlx_qualified = true` **only** when `.mlx` files, `quantization.bits`, or explicit MLX metadata are present (never from `.safetensors` alone).
+   - **Backward-compatible `inspect` dispatch:** Keep `InspectResult.gguf` non-optional for existing callers/QA scripts (adding optional `@std.Json(omit_empty) shard_group` for split-shard GGUF aggregation), while `run_inspect_any` in `src/ops.blood` dispatches `.safetensors`, `.onnx`, and package directories to their own clean JSON structs.
+2. **Atomic `modelvault config` (`init`, `show`, `add-dir`, `validate`):** Reuse `acquire_index_lock` and `Fs.write_durable(..., SyncMode.Ordered)` via `index.save_config`, enforcing `schema_version = 1`, overwrite refusal without `--force`, normalized path deduplication, and explicit validation warnings/errors.
+3. **Cross-platform bounded polling `--watch` (`scan --watch`, `verify --watch`):** Use `std.sys.Signals` (`SIGINT`/`SIGTERM` via `Signals.open` + `Signals.wait`) with configurable `--interval-ms` and `--max-cycles` instead of platform-specific `std.sys.pal_watch_*` bindings. `scan --watch` compares a lightweight metadata fingerprint before re-scanning/rewriting `index.json`, keeping unmodified inodes un-hashed and avoiding lock churn.
+4. **Honest deferral of downloads, inference runner, and cross-arch CI:**
+   - **Resumable verified HTTP/TLS downloads:** Although `std.sys.Net.Live`, `std.sys.Dns.Live`, and `std.sys.TlsRoots.Live` exist inside `std.sys.Host`, building an audited HTTP/1.1 + TLS 1.3 client over raw sockets with unaudited `std.crypto` exceeds the pure-`std` `v0.3.0` scope and requires a dedicated ADR. Remains deferred.
+   - **User-facing inference benchmarks:** Requires a dedicated runtime-adapter ADR (`llama.cpp` / Ollama process runner boundary). Dev microbenchmarks (`blood bench`, `scripts/bench.sh`) remain active.
+   - **Cross-arch CI:** `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, and Windows runners / Apple SDK sysroots remain external dependencies.
+
+### Consequences
+- **Positive:** Broad format inspection (GGUF single & split-shard, Safetensors, ONNX, MLX packages), atomic config management, and signal-safe watch mode — all 100% pure Blood `0.0.25` `std`, testable under `MemFs`, `FaultFs`, and `Signals.Test`.
+- **Negative:** Polling `--watch` uses bounded interval wakeups rather than kernel push notifications (`inotify`/`FSEvents`); HTTP/TLS downloads and inference benchmarking remain deferred to a future ADR.

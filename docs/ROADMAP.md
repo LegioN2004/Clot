@@ -6,8 +6,8 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Core
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.2.0` — Safe Interoperability & Migration (`ready_for_QA`)**  
-> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`, including external macOS Sequoia `15.8.3` + real Ollama `0.40.17` `QA-023` PASS). `v0.2.0` (`share`, `rollback`, `move`) is implemented and verified on Linux `x86_64`, and marked `ready_for_QA`.
+> **Active Milestone:** **`v0.3.0` — Extended Formats & Workflow Ergonomics (`ready_for_QA` pending gate verification)**  
+> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` (`share`, `rollback`, `move`) passed QA on Linux `x86_64` (`116079e`, `origin/agent/qa` @ `b4970fa`, `QA-035`–`QA-041` closed) and received non-blocking hardening (`2e219a3`); macOS Sequoia APFS `v0.2.0` smoke verification remains pending before tagging `v0.2.0`.
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Passing all automated Linux `x86_64` checks moves `v0.1.x` to `ready_for_QA`.
@@ -32,9 +32,9 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 | **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Investigated: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP (`ADR-008`); retains `logical_upper_bound` | **Phase 2: `v0.2.0`** | Deferred until upstream `std` or approved FFI ADR |
 | **Mutating deduplication** | `modelvault share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `modelvault rollback <tx_id>` | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + macOS/APFS re-test |
 | **Model migration** | `modelvault move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + cross-FS / macOS re-test |
-| **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Extension-only inventory in `discover`/`list`; `inspect` supports single-file GGUF only | **Phase 3: `v0.3.0+`** | Post-`v0.2.0` (pure-Blood bounded parsers) |
-| **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Manual JSON editing only; no watch mode | **Phase 3: `v0.3.0+`** | `watch` depends on Blood `std` FS-watch or bounded polling |
-| **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (dev perf benchmarks in `tests/bench_tests.blood` and `scripts/bench.sh` remain active) | **Phase 3: `v0.3.0+`** | Downloads depend on Blood `std` HTTP/TLS + crypto status; inference depends on runner interface |
+| **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Implemented (`src/formats.blood`, `src/ops.blood`, `tests/formats_tests.blood`) | **Phase 3: `v0.3.0`** | External QA |
+| **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Implemented via `index.save_config` + bounded polling with `std.sys.Signals` (`ADR-009`) | **Phase 3: `v0.3.0`** | External QA |
+| **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (HTTP/TLS client over raw `std.sys.Net` + unaudited `std.crypto` and inference runner boundary require dedicated ADRs; dev benchmarks remain active) | **Phase 3: `v0.3.0+`** | Dedicated ADRs + audited crypto |
 | **Cross-arch CI & Blood `1.0`** | Automated CI for `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` (`BLOOD_CPU=generic`), `x86_64-apple-darwin`, optional `wasm32-wasip1`/Windows; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | Linux `x86_64` verified; cross-links blocked locally without target sysroots / Apple SDK | **Phase 3: `v0.3.0+`** | External runners / target SDKs + upstream Blood `1.0` milestones |
 
 ---
@@ -143,7 +143,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 ---
 
-## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`ready_for_QA` on Linux `x86_64`)
+## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`PASS` on Linux `x86_64` @ `116079e`; Hardened @ `2e219a3`; macOS APFS Pending)
 
 **Entry Criteria / Dependencies:**
 - `v0.1.x` passes external QA re-verification **and** external `QA-023` macOS Sequoia + real Ollama `0.40.17` sign-off.
@@ -165,24 +165,20 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 ---
 
-## Phase 3: `v0.3.0+` — Extended Formats, Workflow Ergonomics, Downloads, Inference Benchmarks & Cross-Arch CI (`Planned`)
+## Phase 3: `v0.3.0+` — Extended Formats, Workflow Ergonomics, Downloads, Inference Benchmarks & Cross-Arch CI (`In Progress — Items 1–2 Implemented`)
 
-**Entry Criteria / Dependencies:** Phase 2 (`v0.2.0`) stability, plus explicit Blood `std` / compiler / CI runner capabilities noted per workstream below.  
+**Entry Criteria / Dependencies:** Phase 2 (`v0.2.0`) Linux QA PASS (`origin/agent/qa` @ `b4970fa`), plus explicit Blood `std` / compiler / CI runner capabilities noted per workstream below.  
 **Goal:** Broaden model format inspection, add interactive config and watch workflows, evaluate verified downloads and inference benchmarking, and establish multi-architecture CI as Blood progresses toward `1.0`.
 
-1. **Extended Read-Only Format Inspectors (`inspect`):**
-   - **Dependencies:** Streaming `StreamReader` patterns (`src/gguf.blood`), `ModelFormat` (`src/model.blood`).
-   - **Acceptance Criteria:**
-     - **Safetensors:** Bounded JSON header length & UTF-8 check (`64 KiB` / bounded cap), tensor count, dtype breakdown (`BF16`/`FP16`/`FP8`/`F32`), parameter count, and weight/memory estimation with adversarial truncation/JSON-depth tests.
-     - **ONNX:** Bounded protobuf wire header parser extracting IR version, opset imports, producer metadata, and tensor/initializer summary without loading full weights into RAM.
-     - **MLX:** Directory/config (`config.json`, `tokenizer_config.json`, `model.safetensors.index.json` / `.mlx`) inspection reporting architecture, quantization bits/group size, and total shard weight size.
-     - **Split-Shard GGUF Aggregation:** `modelvault inspect` detects `*-NNNNN-of-MMMMM.gguf` shard sets, validates consistent architecture/shard completeness, aggregates parameter counts, tensor counts, and total weight bytes, and computes combined memory estimates (verified by multi-shard synthetic tests).
-2. **Workflow Ergonomics (`config` & `--watch`):**
-   - **Dependencies:** `VaultConfig` + `write_durable` (`src/index.blood`); `--watch` additionally depends on Blood `std` filesystem-event APIs (or an ADR-approved bounded incremental polling fallback).
-   - **Acceptance Criteria:**
-     - **`modelvault config` (`init`, `show`, `add-dir`, `validate`):** Atomic `write_durable` config updates with `--json` output, schema validation (`schema_version: 1`), and path normalization, covered by `FaultFs` and CLI E2E tests.
-     - **`scan --watch` / `verify --watch`:** Incrementally updates `VaultIndex` on filesystem changes without re-hashing unmodified inodes, preserving advisory locking and clean signal shutdown.
-3. **Resumable Verified Model Downloads:**
+1. [x] **Extended Read-Only Format Inspectors (`inspect` — `src/formats.blood`, `src/ops.blood`):**
+   - **Safetensors:** Bounded JSON header (`<= 64 MiB`) via `std.json.Cursor`, dtype breakdown, param count, overflow-checked `shape * dtype` validation, overlapping span rejection, streaming sparse-file support, and memory estimation.
+   - **ONNX:** Bounded iterative protobuf wire header decoder (`OnnxSource` `64 KiB` window + offset skipping) extracting IR/model version, producer, opsets, graph counts, and initializer summaries without loading raw weights into RAM.
+   - **MLX / Safetensors Package Directories:** Parses `config.json` and `model.safetensors.index.json` (with traversal protection), reports missing shards, reuses `gguf.estimate_memory_with_file_size` for exact GQA KV cache when architecture metadata is present, and qualifies `mlx_qualified` strictly on `.mlx` files / `quantization.bits` / explicit MLX metadata.
+   - **Split-Shard GGUF Aggregation:** `modelvault inspect` detects `*-NNNNN-of-MMMMM.gguf` groups, flags missing shard indices and architecture mismatches, sums tensors/params/bytes, and computes combined memory estimates (preserving backward-compatible `InspectResult.gguf`).
+2. [x] **Workflow Ergonomics (`config` & `--watch` — `src/index.blood`, `src/ops.blood`, `src/cli.blood`):**
+   - **`modelvault config` (`init`, `show`, `add-dir`, `validate`):** Atomic `write_durable` updates under sibling advisory lock, `--force` overwrite gate, path normalization/dedup, missing-dir warnings, and `FaultFs` regression coverage.
+   - **`scan --watch` / `verify --watch`:** Cross-platform bounded polling using `std.sys.Signals` (`SIGINT`/`SIGTERM`), `--interval-ms`, `--max-cycles`, and lightweight metadata fingerprinting to skip redundant index writes/hashes (`ADR-009`).
+3. [ ] **Resumable Verified Model Downloads (`Deferred — ADR Required`):**
    - **Dependencies:** Blood `std` HTTP/TLS networking support (absent in `0.0.25` offline `std`) + audited digest verification status (or explicit ADR).
    - **Acceptance Criteria:**
      - Supports resumable partial staging (`.mv-part`), `write_durable` finalization, mandatory streaming SHA-256 / BLAKE3 verification before promoting to target directory, `StorageInfo.disk_space` pre-flight check, and `FaultFs`/simulated transport interruption tests.

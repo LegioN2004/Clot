@@ -2,13 +2,37 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`; docs-only sync @ `8d686ad`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§20)  
+**Reviewed Target:** `agent/dev` @ `031eabcd3359393f6ac65c36ef692bdae0daf7ce` (`031eabc`; source commit `5f0adfc`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§21)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Cross-Platform Update (`agent/dev` @ `563efee`) — **Linux `x86_64`/`arm64` & macOS `arm64` `PASS` | Windows `x86_64` `FAIL` (Release Hold)**
+## 0. Linux Re-QA of `QA-049`–`QA-056` (`agent/dev` @ `031eabc` / `5f0adfc`) — **`FAIL` (`QA-057` + `QA-058`) | Windows Release Hold Remains**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Platform Decisions (`031eabc`, see `docs/QA-REPORT.md` §21 — independent Linux `x86_64` verification in detached `/tmp/mv-qa-031eabc`, `blood 0.0.25`):**
+  - **`x86_64-unknown-linux-gnu` (`overlay` `/tmp`):** **`FAIL`** (`blood load`/`check`/`lint` pass, VM **`3/3`**, `phase0` **`19/19`**, release **`2,718,112` B / `0.3.0`**, **`blood test` `76/77`** due to `QA-058`, plus live `QA-057` `\\?\` extended-length bypass).
+  - **`x86_64-pc-windows-msvc`:** **`FAIL` / Release Hold (unchanged)** — native Windows re-test of `031eabc` (`DriveInfo`, NTFS open-handle `remove_os` rollback, `QA-056` unit tests) is `NOT TESTED` on Linux, and `QA-057` directly hits Windows `\\?\` paths.
+  - **`aarch64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`:** `NOT TESTED` at `031eabc` (prior `PASS` at `563efee` remains below).
+- **Verified Fixed on Linux (`031eabc`):** **`QA-051`**, **`QA-053`**, **`QA-054`**, **`QA-055`** (both same-FS & `/tmp -> /dev/shm` `EXDEV`), **§18.4 Info** (symlinked `OLLAMA_MODELS`), and **`QA-049`** for all `24/24` standard backslash/drive-relative/UNC/`..`/case probes (`rc=1`, `refused unsafe operation`). **`QA-052`**, **`QA-050`** (`strings` confirms `$d=[System.IO.DriveInfo]::new('`), **`QA-056`**, and the `overlayfs` `src_parent`/`dst_parent` check are code-audited (`NOT TESTED` natively on Windows). **`QA-048`** (binary trailing bytes) remains open/deferred (`rc=0`).
+
+### Required Builder Fixes (2 Small Items Before Windows Re-Test)
+
+1. **`QA-057` (MEDIUM — Windows Release Blocker — `src/migrate.blood:134-150`, `src/fs.blood:1019-1032`, `phase0/src/fs_ops.blood:231-246`):**
+   - `move src.gguf '\\?\C:\custom_ol\manifests-v3\x.gguf' --apply --force` bypassed `cfg.ollama_dir = "C:\\custom_ol"` and returned **`rc=0`** (`src_exists=False, moved_exists=True`); `//?/C:/custom_ol/manifests-v3/y.gguf` bypassed `SafetyRefused` (failing `Denied` at `/?/C:/...`).
+   - **Fix:** Strip an optional leading `\\?\` / `//?/` (and `/?/` post-normalize) when followed by `X:/` or `X:\` in `with_leading_slash`, `win_drive_letter`, and `phase0/src/fs_ops.blood:231`. Also iterate lines in `phase0/src/fs_ops.blood:246` (matching `src/fs.blood:1071`). Add regression tests for `\\?\C:\custom_ol\manifests-v3\x.gguf` and `win_drive_letter("\\\\?\\C:\\...")`.
+2. **`QA-058` (LOW — Test Bug — `tests/migrate_tests.blood:1330-1336`):**
+   - `remove_os(bak41)` followed immediately by `mig_write_file(bak41, payload)` reuses the exact same `st_ino` on Linux `overlayfs` **`10/10` times** (`orig_ino=657276 == new_ino=657276`), causing `blood test` to fail (`76/77`). Distinct-inode CLI swap (`copy` → `unlink` → `rename`) properly fails `rollback` (`rc=1`).
+   - **Fix:** Write the replacement file to a sibling temp path *before* removing `bak41`, then `rename_os` it over `bak41`.
+3. **Optional Minor Notes (`docs/QA-REPORT.md` §21.5):** Drop stale `malformed_gguf` diagnostic for overwritten destination in `refresh_index_paths_inner` (`src/migrate.blood:738`); use `normalize_slashes` in `root_in_list` (`src/ops.blood:722-740`) & `refresh_index_paths_inner` (`src/migrate.blood:654-675`); fold drive-letter case in `config add-dir` (`src/ops.blood:2733-2743`); update `"ends with '/'"` message at `src/migrate.blood:2430`.
+
+- **Builder Next Action:** Fix `QA-057` and `QA-058` on `agent/dev`, push a new `ready_for_QA` commit SHA for quick Linux re-QA + native Windows `x86_64` verification (required to lift the Windows Release Hold).
+
+---
+
+### 0.0 Prior Verdict: Cross-Platform Update (`agent/dev` @ `563efee`) — **Linux `x86_64`/`arm64` & macOS `arm64` `PASS` | Windows `x86_64` `FAIL` (Release Hold)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

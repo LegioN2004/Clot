@@ -185,6 +185,20 @@ pub struct ConfigValidateResult {
 }
 
 @derive(Eq, Show)
+pub struct ConfigRemoveDirOptions {
+    pub path: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigRemoveDirResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub removed_dir: str
+    pub removed: bool
+    pub config: clot.model.VaultConfig
+}
+
+@derive(Eq, Show)
 pub struct StorageOptions {
     pub paths: Vec<str> = []
     pub live: bool = false
@@ -2778,6 +2792,63 @@ pub fn run_config_add_dir(
         path: config_path,
         added_dir: norm_dir,
         added: !already,
+        config: cfg,
+    }
+}
+
+/// Returns true for filesystem or Windows drive roots (`/`, `C:`, `C:/`, `C:\`, `\\?\C:\`).
+pub fn is_whole_drive_root(path: str) -> bool {
+    let trimmed = path.trim()
+    if trimmed.is_empty() { return false }
+    let norm = clot.model.normalize_slashes(clot.model.strip_win_extended_prefix(trimmed))
+    let stripped = clot.model.strip_trailing_slashes(norm)
+    if stripped == "/" { return true }
+    if stripped.len() == 2 && stripped.byte(1) == ':' {
+        let c = stripped.byte(0)
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+    }
+    if stripped.len() == 3 && stripped.byte(1) == ':' && stripped.byte(2) == '/' {
+        let c = stripped.byte(0)
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+    }
+    false
+}
+
+/// Remove a custom directory entry from config.json atomically without deleting files on disk.
+pub fn run_config_remove_dir(
+    options: ConfigRemoveDirOptions,
+    global: GlobalOptions,
+) -> ConfigRemoveDirResult needs { std.sys.Fs, std.sys.Env } fails { clot.model.ClotError } {
+    validate_non_empty_global(global)?
+    if options.path.trim_view().is_empty() {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "directory path must not be empty",
+        }
+    }
+    let config_path = clot.index.resolve_config_path(global.config)
+    let norm_dir = clot.model.strip_trailing_slashes(std.path.normalize(options.path))
+    let cmp_dir = canonical_dir_cmp(options.path)
+    let lock_opt = clot.index.acquire_index_lock(config_path)?
+    defer clot.index.release_index_lock(move lock_opt)
+    let cfg = clot.index.load_config_or_default(config_path)?
+    let next_dirs: Vec<str> = []
+    let removed = false
+    for i in 0..cfg.custom_dirs.len() {
+        if canonical_dir_cmp(cfg.custom_dirs[i]) == cmp_dir {
+            removed = true
+        } else {
+            next_dirs.push(cfg.custom_dirs[i].clone())
+        }
+    }
+    if removed {
+        cfg.custom_dirs = next_dirs
+        clot.index.save_config(config_path, cfg, false)?
+    }
+    ConfigRemoveDirResult {
+        schema_version: clot.index.SCHEMA_VERSION,
+        path: config_path,
+        removed_dir: norm_dir,
+        removed,
         config: cfg,
     }
 }

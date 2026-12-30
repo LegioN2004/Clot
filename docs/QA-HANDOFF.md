@@ -2,13 +2,32 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `fe36b1e49b70a6ddd21f5a17704c2787d65c6f64` (`fe36b1e`; CI green @ `63b264d`; source identical to `afa89c2`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–25)  
+**Reviewed Target:** `agent/dev` @ `a238f7c3e486810a587d205b4ac854cb1fb6c0f2` (`a238f7c`; CI `52699703921`; source identical to `afa89c2`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–26)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Pre-Release Reconciliation (`agent/dev` @ `fe36b1e`) — **`CONDITIONAL PASS` | Hold `v0.3.0` Tag Pending `QA-059`–`QA-061`**
+## 0. Final `v0.3.0` Release Sign-Off (`agent/dev` @ `a238f7c`) — **`PASS` | Approved to Tag `v0.3.0`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Zero Source Drift:** `fe36b1e..a238f7c` modifies only `.github/workflows/ci.yml`, `README.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` (zero `src/`, `phase0/`, or `tests/` changes since `afa89c2`).
+- **All 3 Pre-Tag Items Verified Closed:**
+  - **`QA-059` (Option A):** `ADR-001` (`docs/DECISIONS.md`), `README.md:3`, `docs/ROADMAP.md:3`, and `docs/HANDOFF.md` document *"zero FFI; OS subprocesses used only for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows)"* and link **[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)**.
+  - **`QA-060` (Strict Allowlist CI):** `continue-on-error: true` removed; `Assert-SymlinkOnlyFailures` enforces valid summary, `executed == picked`, `skipped == 0`, `refused == 0`, exact `std.sys.IoError (tag 1)` signature, and exact `26` root / `2` `phase0` allowlist.
+  - **`QA-061` (Docs Reconciled):** Consistent status (`QA-001`–`QA-047`, `QA-049`–`QA-061` closed; `QA-048` open/deferred Low/Info), historical `QA-023` archived as `PASS`, `README.md:267` fixed, Win32 symlink limit labeled accurately. *(Tiny non-blocking note: `README.md:5` still mentions `"or external runtime dependencies"`.)*
+- **4-Platform CI Green ([run `52699703921`](https://github.com/LegioN2004/ModelVault/actions/runs/52699703921) @ `a238f7c`, `1m59s`, \$0.00):**
+  - **Linux `x86_64` (`ubuntu-24.04`, `52s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **Linux `arm64` (`ubuntu-24.04-arm`, `52s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **macOS `arm64` (`macos-15` APFS, `1m30s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **Windows `x86_64` (`windows-latest` NTFS, `1m55s`):** **`PASS`** (VM `3/3`, `QA-050`, `DriveInfo`, guardrail CLI smoke, strict allowlist `51/77` `26` symlink `ENOSYS` & `17/19` `2` symlink `ENOSYS`)
+- **Open / Deferred (Non-Blocking):** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), `QA-024` CoW extent accounting (`logical_upper_bound`), native disk-space API / scoped FFI (**[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)**), Windows symlink tests (Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test`.
+- **Builder Next Action:** **Approved to tag/publish `v0.3.0` at `a238f7c3e486810a587d205b4ac854cb1fb6c0f2`** once the user gives explicit approval.
+
+---
+
+### 0.0 Prior Verdict (Superseded by Section 0 Above): Pre-Release Reconciliation (`agent/dev` @ `fe36b1e`) — **`CONDITIONAL PASS`**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

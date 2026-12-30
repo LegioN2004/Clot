@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `031eabcd3359393f6ac65c36ef692bdae0daf7ce` (`031eabc`; source commit `5f0adfc`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§21)  
+**Reviewed Target:** `agent/dev` @ `afa89c25852a0bf20391b661d5bf28804b72f8eb` (`afa89c2`; source commit `7cb68f9`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§22)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Linux Re-QA of `QA-049`–`QA-056` (`agent/dev` @ `031eabc` / `5f0adfc`) — **`FAIL` (`QA-057` + `QA-058`) | Windows Release Hold Remains**
+## 0. Linux Re-QA of `QA-057`, `QA-058` & §21.5 (`agent/dev` @ `afa89c2` / `7cb68f9`) — **`PASS` on Linux `x86_64` | Windows Native Re-Test `GO`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Platform Decisions (`afa89c2`, see `docs/QA-REPORT.md` §22 — independent Linux `x86_64` verification in detached `/tmp/mv-qa-afa89c2`, `blood 0.0.25`):**
+  - **`x86_64-unknown-linux-gnu` (`overlay` `/tmp`):** **`PASS`** — `blood load`/`check`/`lint` (`0` err/warn, `7` pre-existing `src/` advice), **`blood test` `77/77`**, VM **`3/3`**, `phase0` **`19/19`**, release **`2,722,208` B / `0.3.0`**, **`40/40`** live adversarial CLI probes.
+  - **`x86_64-pc-windows-msvc`:** **`GO` for Native Windows Re-Test** *(Release Hold stays active until native Windows confirms `QA-050`, `QA-052`, `QA-056`, and `QA-049`/`QA-057` on real NTFS/PowerShell).*
+  - **`aarch64-apple-darwin` (APFS) / `aarch64-unknown-linux-gnu` / `x86_64-apple-darwin`:** `NOT TESTED` at `afa89c2` (prior `PASS` at `563efee` remains in §19–§20; optional quick smoke before tagging).
+- **All Linux-Reproducible Findings Closed (`QA-049`, `QA-051`, `QA-053`–`QA-055`, `QA-057`, `QA-058`, `§18.4`, `§21.5 #1–#4`):**
+  - **`QA-057` (Medium):** Closed (`strip_win_extended_prefix` blocks `\\?\C:\...`, `//?/C:/...`, `\\?\c:\...`, `\\?\UNC\...` in both `move` and `win_drive_letter`; `phase0` iterates lines).
+  - **`QA-058` (Low):** Closed (`bak41_swap` allocated before unlinking `bak41`, `77/77` on `overlay`).
+  - **`§21.5 #1–#4`:** Closed (`QA-055` drops stale `malformed_gguf` diagnostic on same-FS & `EXDEV`; `normalize_slashes` applied in `root_in_list` & `refresh_index_paths_inner`; `config add-dir` folds drive-letter case; `QA-051` wording mentions `'/' or '\'`).
+  - **`QA-048` (Low/Info):** Still deferred (`trailing.safetensors` 16B binary tail returns `rc=0`).
+- **Next Action:** Run native Windows `x86_64` verification against exact SHA **`afa89c25852a0bf20391b661d5bf28804b72f8eb`** (`QA-049`/`QA-057` `\\?\` & backslash guardrails, `QA-050` `DriveInfo` on `C:\` & `D:\` + `phase0 T5`, `QA-051` trailing `\`, `QA-052` open-handle `remove_os` rollback, `QA-053` `add-dir`, `QA-054` `C:`/`:` shards, `QA-056` non-symlink unit tests).
+
+---
+
+### 0.0 Prior Verdict: Linux Re-QA of `QA-049`–`QA-056` (`agent/dev` @ `031eabc` / `5f0adfc`) — **`FAIL` (`QA-057` + `QA-058`) | Windows Release Hold Remains**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

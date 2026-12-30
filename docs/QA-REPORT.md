@@ -2162,6 +2162,63 @@ All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **veri
 - **Unchanged Deferrals:** [Issue #3](https://github.com/LegioN2004/Clot/issues/3) (native disk-space API / scoped FFI), `ADR-009` HTTP/TLS downloads & user-facing inference benchmarking, `QA-024` CoW extent accounting (`logical_upper_bound`), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
 - **Cross-Platform Manual Check Status:** **`SKIP`** — no manual hardware runs needed for `f33d291` (only version strings, comment, workflow checkout version, and docs changed).
 
+---
+
+## 31. `v0.4.0` Milestone Baseline — "Native Desktop GUI — Blood UI" (`NO CANDIDATE AVAILABLE`)
+
+- **Date:** `2026-12-30`
+- **Role / Constraint Check:** Independent QA on `agent/qa` only (`src/`, `agent/dev`, `feature/desktop-gui`, and `main` untouched; no background polling per Section 12).
+- **Status:** **`NO CANDIDATE AVAILABLE`** — no `feature/desktop-gui` branch, GUI PR, or Blood UI prototype/checkpoint commit exists yet.
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` (and upstream `v0.0.28`) are pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib modules used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+### 31.1 Verified Repository & Release Baseline
+
+| Ref / Artifact | Exact SHA / Value | Status |
+|---|---|---|
+| `refs/heads/agent/dev` | `e69bea5533fa5dc7e3240780894a0f38e5882f11` (`docs(adr): draft ADR-010 for Issue #3 and record released v0.3.2`) | CI run `52790955249` queued/in progress at check time (not polled) |
+| `refs/tags/v0.3.2` | `60a53fd4d89392344025ca13d807059ea9dbac1f` -> `f33d29110f2677e721d0a46986aa1c93d6441af7` | Released (`Clot v0.3.2`, Latest); CI run `52790512101` **`success`** (`1m57s`) |
+| `refs/tags/v0.3.1` | `62fc3bd01364a1236e5beddacbf6df3a8cecd1a8` -> `b27d13b4857c73607539076349f080ab04f4b1f3` | Immutable (`Clot v0.3.1`) |
+| `refs/tags/v0.3.0` | `fefd55b2d3b73da28e78b81060d33bde410ca0a0` -> `a238f7c3e486810a587d205b4ac854cb1fb6c0f2` | Immutable (`ModelVault v0.3.0`) |
+| `refs/heads/feature/desktop-gui` | **Absent** | Awaiting builder Phase A checkpoint |
+| `refs/tags/v0.4.0` | **Absent (available)** | Recommended version for **"Native Desktop GUI — Blood UI"** |
+| Open Issues / PRs | Issue `#3` open (`enhancement`); `0` open PRs | `ADR-010` (`e69bea5`) proposes Issue `#3` C11 shim — now **deferred behind GUI** (preserve, do not delete) |
+
+### 31.2 Upstream `anomalyco/blood` `pkg/ui` Compatibility Snapshot (Read-Only)
+
+- **Local pinned toolchain:** `blood 0.0.25 (store vintage #e480e909)`.
+- **Upstream latest release:** `v0.0.28` (`2026-12-30T09:29:24Z`); upstream HEAD `3739253c4e24476e3cc0126ac0bd5be2f3865176` (`feat(ui): add SharedDocument read getters (#12928)`).
+- **`pkg/ui` availability:** Present in `v0.0.25`, `v0.0.28`, and HEAD (`3739253`). Note `v0.0.28`/HEAD added `blood_android_*` to `ffi.symbols` vs `v0.0.25`.
+- **Required manifest grant (`v0.0.25` `pkg/ui/README.md`):** `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }` (plus first-party companions `abi`, `color`, `gpu`, `motion`, `ui.authority`, `ui.doc`, `ui.handoff`, `ui.render_plan`, `ui.tokens`).
+- **Documented platform prerequisites (`v0.0.25` `pkg/ui/README.md`):**
+  - **macOS:** Xcode Command Line Tools `16.3+` (AppKit, Metal, CoreText, UTType, etc.).
+  - **Linux:** Clang `19+`, Vulkan driver, `wgpu-native` v29 (official builds reserve ~128 MiB device + ~64 MiB host blocks), Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig (`dbus-1` optional in `package.blood`). Headless tests work without dev libs; `ui.run` returns `2` without the renderer.
+  - **Windows:** Marked **Experimental** (Win32, Direct3D 12, DirectWrite, DirectComposition, IMM32, UIA — zero external DLLs).
+- **Current QA Linux `x86_64` VM environment gaps (upfront honesty):**
+  - Present: `DISPLAY=:99`, `/usr/bin/Xvfb`, `/usr/bin/xdotool`, `xcb/xcb.h`, `freetype2/ft2build.h`, `fontconfig/fontconfig.h`.
+  - Missing / below spec: `wayland-client.h`, `xkbcommon/xkbcommon.h`, `harfbuzz/hb.h`, `dbus-1`, `wgpu.h` / `libwgpu_native.so`, and local `clang` is `18.1.3` (< `19` listed in `pkg/ui/README.md`).
+
+### 31.3 Independent QA Acceptance Matrix (Ready for First Fixed `feature/desktop-gui` Checkpoint)
+
+When a fixed `feature/desktop-gui` SHA is delivered, QA will verify independently (separate fixtures, zero edits to production code):
+1. **Baseline & dependency policy:** Exact SHA, `feature/desktop-gui` branch origin, narrowly scoped `AGENTS.md` + ADR dependency exception (`pkg/ui` + companions + required FFI/callbacks only), pinned compiler & package versions (no floating `HEAD` ref), `ADR-010` / Issue `#3` / `ADR-009` / `QA-024` preserved in backlog.
+2. **Standalone CLI preservation:** `clot` builds and runs cleanly without GUI packages, graphics libs, or a display server; `clot` and `clot-desktop` share one core (no duplicated algorithms, no scraping human-readable CLI output); existing core/CLI gates (`load`/`check`/`lint`/`test`/VM/`phase0`) pass.
+3. **Phase A (Feasibility):** Native window creation & clean shutdown, layout/buttons/text input/scrollable list, folder picker, non-blocking background scan of disposable synthetic fixtures, worker result/error delivery, safe cancellation/stop boundary, `docs/BLOOD-RESEARCH.md` notes.
+4. **Phase B (Read-Only):** Models (roots, add/select dir, scan progress, search/filter/sort, logical/shard/physical distinction, empty/loading/partial/failure states), Model Details (GGUF/Safetensors/ONNX/MLX/shards, missing/malformed/verify, memory assumptions, copyable paths), Duplicates (verified groups, hard-link vs copy, canonical/copies, `logical_upper_bound`, no name/quant conflation), Storage & Health (`storage`/`doctor`/`verify`, honest unavailable values vs `0`, copyable diagnostics), Settings (validated atomic edits, add/remove dirs without deleting files, whole-drive scan warning), visible refresh.
+5. **Phase C (Mutating & Lifecycle):** Dry-run-first `share`/`move` preview with exact paths/shards/overwrite/backup/limitations, explicit confirm required (no mutation on row select or preview open), execution-time revalidation (stale preview invalidated when file/dest changes), Ollama/HF/hard-link/symlink/`EXDEV`/overwrite guardrails intact, `rollback` list/status/confirm/failure recovery, safe cancel/window-close (never kills worker mid-transaction).
+6. **Usability, A11y & Adversarial:** Keyboard nav, visible focus, accessible labels, contrast/scaling, resizable layout, long paths, duplicate-submit guard, large-list/long-scan responsiveness, concurrent CLI+GUI index/config locks, Unicode/spaces/symlinks/hard links/external drive, failure injection & crash recovery, packaging & runtime dep declarations.
+7. **Per-Platform Reporting Fields (recorded separately, never inferred across OSes or from headless renders):**
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| Linux `x86_64` | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Awaiting candidate; note `clang 18.1.3` + missing `wgpu-native`/Wayland/xkbcommon/HarfBuzz in current VM |
+| Linux `arm64` | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Awaiting candidate |
+| macOS `arm64` | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Awaiting candidate (requires Xcode CLT `16.3+` + real desktop run) |
+| Windows `x86_64` | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Awaiting candidate (`pkg/ui` marked Experimental; requires real Win32/D3D12 run) |
+| macOS `x86_64` | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+### 31.4 Cross-Platform Manual Check & Stop Condition
+- **Status:** **`WAIT`** — no `feature/desktop-gui` checkpoint available yet. Ending this QA run cleanly without polling per Section 12.
+
 
 
 

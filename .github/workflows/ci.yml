@@ -257,16 +257,16 @@ jobs:
             }
             Write-Host "QA-050 $($st.disks[0].path) available_bytes=$($st.disks[0].space.available_bytes)"
 
-            # Verify QA-053: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, c:\dir
+            # Verify QA-053 & QA-064: config add-dir deduplicates slashes, drive case, \\?\ prefix, and uppercase
             $cfg2 = Join-Path $work "dedup.json"
             & $bin --config $cfg2 --json config add-dir "C:\dir" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "add-dir 1 failed" }
-            foreach ($dup in @("C:\dir\", "C:/dir/", "c:\dir")) {
+            foreach ($dup in @("C:\dir\", "C:/dir/", "c:\dir", "\\?\C:\dir", "C:\DIR")) {
               $r = (& $bin --config $cfg2 --json config add-dir $dup) | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $r.added -ne $false) { throw "QA-053 expected added=false for $dup" }
+              if ($LASTEXITCODE -ne 0 -or $r.added -ne $false) { throw "QA-053/QA-064 expected added=false for $dup" }
             }
 
-            # Verify QA-049 & QA-057: backslash and extended-length guardrail refusals
+            # Verify QA-049, QA-057 & QA-062: backslash, extended-length, and NTFS trailing dot/space guardrail refusals
             $src = Join-Path $work "src.gguf"
             $bytes = [byte[]]::new(72)
             [System.Text.Encoding]::ASCII.GetBytes("GGUF").CopyTo($bytes, 0)
@@ -278,7 +278,11 @@ jobs:
               "\\?\C:\custom_ol\manifests-v3\x.gguf",
               "//?/C:/custom_ol/manifests-v3/y.gguf",
               "\\?\UNC\srv\share\ollama\metadata\m.json",
-              "Blobs\rel_x.gguf"
+              "Blobs\rel_x.gguf",
+              "C:\custom_ol\blobs.\tdot.gguf",
+              "C:\custom_ol\Manifests .\tdot",
+              "C:\custom_ol\blobs \tspace.gguf",
+              "\\?\C:\custom_ol\manifests-v3.\x.gguf"
             )
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
@@ -290,13 +294,65 @@ jobs:
                 }
               }
 
-              # Verify QA-054: drive-relative and ADS shard rejection
-              $pkg = Join-Path $work "pkg_ads"
-              New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-              '{"weight_map":{"x":"C:rel.safetensors"}}' | Set-Content -Path (Join-Path $pkg "model.safetensors.index.json") -Encoding utf8
-              $outAds = (& $bin --config $cfg --index $idx --json inspect $pkg 2>&1) | Out-String
-              if ($LASTEXITCODE -ne 1 -or $outAds -notmatch "refused unsafe operation") {
-                throw "Expected QA-054 refusal for C:rel.safetensors, got rc=$LASTEXITCODE out=$outAds"
+              # Verify QA-062 against a real NTFS directory with blobs\ and confirm no file leaks in
+              $olReal = Join-Path $work "real_ol"
+              $olBlobs = Join-Path $olReal "blobs"
+              New-Item -ItemType Directory -Force -Path $olBlobs | Out-Null
+              $cfgReal = Join-Path $work "real_cfg.json"
+              @{ schema_version = 1; ollama_dir = $olReal; custom_dirs = @() } | ConvertTo-Json | Set-Content -Path $cfgReal -Encoding utf8
+              $tdotTarget = (Join-Path $olReal "blobs.") + "\tdot.gguf"
+              $outReal = (& $bin --config $cfgReal --index $idx --json move $src $tdotTarget --apply --force 2>&1) | Out-String
+              if ($LASTEXITCODE -ne 1 -or $outReal -notmatch "refused unsafe operation" -or (Test-Path (Join-Path $olBlobs "tdot.gguf"))) {
+                throw "QA-062 real NTFS trailing-dot bypass detected: rc=$LASTEXITCODE out=$outReal"
+              }
+
+              # Verify QA-054 & QA-066: drive-relative, trailing dot/space, and Win32 reserved device shard rejection
+              $badIdx = 0
+              foreach ($badShard in @("C:rel.safetensors", "model.safetensors.", "CON.safetensors")) {
+                $badIdx += 1
+                $pkg = Join-Path $work "pkg_bad_$badIdx"
+                New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+                ('{"weight_map":{"x":"' + $badShard + '"}}') | Set-Content -Path (Join-Path $pkg "model.safetensors.index.json") -Encoding utf8
+                $outBad = (& $bin --config $cfg --index $idx --json inspect $pkg 2>&1) | Out-String
+                if ($LASTEXITCODE -ne 1 -or $outBad -notmatch "refused unsafe operation") {
+                  throw "Expected QA-054/QA-066 refusal for $badShard, got rc=$LASTEXITCODE out=$outBad"
+                }
+              }
+
+              # Verify QA-065: empty --index rejected by doctor
+              $outEmp = (& $bin -i "" doctor 2>&1) | Out-String
+              if ($LASTEXITCODE -ne 1 -or $outEmp -notmatch "invalid config") {
+                throw "QA-065 expected invalid config for empty -i on doctor, got rc=$LASTEXITCODE out=$outEmp"
+              }
+
+              # Verify QA-063: USERPROFILE-only fallback when HOME, XDG_*, APPDATA, and LOCALAPPDATA are unset
+              $savedEnv = @{}
+              foreach ($k in @("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "OLLAMA_MODELS")) {
+                $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+                [Environment]::SetEnvironmentVariable($k, $null, "Process")
+              }
+              try {
+                $upOnly = Join-Path $work "up_only"
+                New-Item -ItemType Directory -Force -Path $upOnly | Out-Null
+                [Environment]::SetEnvironmentVariable("USERPROFILE", $upOnly, "Process")
+                $docRaw = (& $bin --json doctor 2>&1) | Out-String
+                $docRc = $LASTEXITCODE
+                if ($docRc -ne 0) { throw "QA-063 doctor failed under USERPROFILE-only: rc=$docRc out=$docRaw" }
+                $docObj = $docRaw | ConvertFrom-Json
+                $cfgChk = ($docObj.checks | Where-Object { $_.name -eq "config" }).path
+                $idxChk = ($docObj.checks | Where-Object { $_.name -eq "index" }).path
+                if ($cfgChk -notmatch "up_only" -or $cfgChk -notmatch "config\.json" -or $idxChk -notmatch "up_only" -or $idxChk -notmatch "index\.json") {
+                  throw "QA-063 unexpected USERPROFILE-only paths: config=$cfgChk index=$idxChk"
+                }
+                $upOl = Join-Path $upOnly ".ollama\models\blobs\x.gguf"
+                $outUp = (& $bin --json move $src $upOl --apply --force 2>&1) | Out-String
+                if ($LASTEXITCODE -ne 1 -or $outUp -notmatch "refused unsafe operation") {
+                  throw "QA-063 expected USERPROFILE .ollama guardrail refusal, got rc=$LASTEXITCODE out=$outUp"
+                }
+              } finally {
+                foreach ($k in $savedEnv.Keys) {
+                  [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
+                }
               }
             } finally {
               $ErrorActionPreference = $prevEap

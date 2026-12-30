@@ -1875,5 +1875,44 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 ### 22.4 Cleanup
 Detached worktree `/tmp/mv-qa-afa89c2` and all temporary probe directories removed after verification.
 
+---
+
+## 23. External Native Windows `x86_64` Gate (`afa89c2`) — **`PASS` (Windows Release Hold Lifted)**
+
+**Tested Target Commit:** `afa89c25852a0bf20391b661d5bf28804b72f8eb` (`afa89c2`, `agent/dev`; includes `5f0adfc` and `7cb68f9`)  
+**Evidence Provenance:** User-supplied native Windows (`x86_64-pc-windows-msvc`, NTFS) gate summary *(not independently executed on Windows hardware by this Linux `x86_64` QA VM; note that the pasted `Before vs After` markdown table was empty in transit, so only explicitly reported numbers are recorded here).*  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 23.1 Verdict: **`PASS` (with documented Windows symlink `BLOCKED` platform limits)**
+
+- **Windows Release Hold:** **LIFTED** at `afa89c25852a0bf20391b661d5bf28804b72f8eb`. All non-symlink ModelVault defects from `563efee` (`QA-049`–`QA-056`) and `031eabc` (`QA-057`, `QA-058`) are closed across Linux `x86_64` (§22) and Windows `x86_64` (§23).
+- **Remaining Windows Failures (Platform / Toolchain Limit Only):** `26/77` root `blood test` failures (`std.sys.IoError (tag 1)`), `2/19` `phase0` failures (`T6/T7`, `T9`), and `2` `BLOCKED` smoke checks (`HF cache symlink discovery`, `QA-041 symlink backup rejected`) are all symlink-only tests blocked by Windows Developer Mode off (`SYMLINK_ALLOWED=False`) and Blood `0.0.25` returning `ENOSYS` for `Fs.symlink` on Windows.
+
+### 23.2 Supplied Native Windows (`afa89c2`) Gate & Benchmark Summary
+
+| Gate / Check | Result (`563efee` → `afa89c2`) | Details |
+|---|---|---|
+| **`blood load .`** | **`PASS`** | `EXIT=0` |
+| **`blood check`** | **`PASS`** | `EXIT=0` |
+| **`blood lint`** | **`PASS`** | `EXIT=0`, `0` errors, `0` warnings, `7` pre-existing `src/` `advice` items |
+| **`blood test --engine vm -k "(VM)"`** | **`PASS`** | `3/3` (`cases=8` each, `EXIT=0`) |
+| **Release Build (`--release --opt 3`)** | **`PASS`** | `2,732,544` B (`--version` → `0.3.0`, `EXIT=0`) |
+| **`blood test`** | **`51/77` pass** *(was `46/75`)* | All `26` failures are `std.sys.IoError (tag 1)` symlink tests; **`0` non-symlink failures** (`QA-056`, `QA-058` closed) |
+| **`phase0`** | **`17/19` pass** *(was `16/19`)* | `check` `PASS`, `lint` `0` findings; **`T5` closed**; only `T6/T7` and `T9` symlink tests failed |
+| **§4 NTFS Smoke & Adversarial Battery** | **`88 PASS`, `0 FAIL`, `2 BLOCKED`** | Zero failures across all runnable checks; `2` symlink checks `BLOCKED` (Developer Mode off) |
+| **`blood bench` (`-O3`)** | **`PASS`** (`EXIT=0`) | `BLAKE3` `1791.5 MB/s` (`4.8 MiB`), `SHA-256` `1730.4 MB/s` (`4.7 MiB`), `XXH64` `12934.4 MB/s` (`4.7 MiB`), `GGUF parse` `544.5 MB/s` (`3.9 MiB`), `index 100` `172.3 MB/s` (`4.8 MiB`), `index 1000` `162.1 MB/s` (`9.7 MiB`) |
+
+### 23.3 Safety & Cleanup (Supplied)
+- Real host directories unchanged: `C:\Users\milin\.ollama` (`2026-12-28T04:00:36.5070065Z`); `.lmstudio`, `.lmstudio\models`, `.cache\huggingface\hub` (`MISSING`).
+- Temp worktree `mv-win-qa-777bbecf612644f58173640863f1fd8b` removed (`WORK_EXISTS=False`); persistent tiny synthetic fixture intact at `D:\modelvault-test-models`.
+
+### 23.4 Cross-Platform Release Status (`v0.3.0`)
+- **`x86_64-unknown-linux-gnu`:** **`PASS`** at `afa89c2` (§22, independent QA).
+- **`x86_64-pc-windows-msvc`:** **`PASS`** *(with documented Windows symlink `BLOCKED` limit)* at `afa89c2` (§23, external native).
+- **`aarch64-apple-darwin` (APFS) / `aarch64-unknown-linux-gnu` / `x86_64-apple-darwin`:** Prior **`PASS`** at `563efee` (§19–§20); `NOT TESTED` at `afa89c2` (optional final batched smoke check on macOS `arm64` / Linux `arm64` — or via the new free GitHub Actions workflow `.github/workflows/ci.yml` committed on `agent/qa` @ `8a17610` once cherry-picked onto `agent/dev`).
+- **Deferred (unchanged):** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`).
+
+
 
 

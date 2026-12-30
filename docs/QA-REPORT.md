@@ -2127,6 +2127,41 @@ All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **veri
 - **Unchanged Deferrals:** `QA-048` (Safetensors binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
 - **Cross-Platform Manual Check Status:** No further manual hardware runs needed for `v0.3.1`; batch next manual runs for a future milestone (`v0.4.0` / Issue #3).
 
+---
+
+## 30. Post-`v0.3.1` Hygiene & `0.3.2` Alignment (`agent/dev` @ `f33d291`) — **`PASS`**
+
+- **Date:** `2026-12-30`
+- **Target:** `agent/dev` @ `f33d29110f2677e721d0a46986aa1c93d6441af7` (`b27d13b..f33d291`, 1 commit, 10 files, `+60/-66`). No new git tag yet (`v0.3.1` remains at `b27d13b`; `v0.3.0` remains at `a238f7c`).
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 30.1 Checklist Audit (`b27d13b..f33d291`)
+
+| Item | Status | Evidence |
+|---|---|---|
+| **Version metadata aligned to `0.3.2`** | **`PASS`** | Updated `package.blood:3`, `src/model.blood:4` (`CLOT_VERSION`), `src/cli.blood:8` (`@cli.Command`), and `tests/cli_e2e_tests.blood:193`; `git grep` confirmed zero stale `0.3.0`/`0.3.1` version literals in `package.blood`/`src/`/`tests/` (only historical `v0.3.0` test titles). Both `cli.parse_versioned` (`src/cli.blood:250`) and `doctor` (`src/ops.blood:2592`) consume `CLOT_VERSION`. |
+| **`actions/checkout@v7` CI upgrade** | **`PASS`** | `.github/workflows/ci.yml:48,147` bumped `v4` -> `v7` (verified latest official release `actions/checkout` `v7.0.1`). Zero Node.js 20 deprecation annotations remain in CI run `52785099378`. |
+| **`QA-048` formally resolved (accepted/ignored)** | **`PASS`** | Comment in `src/formats.blood:821-823` matches actual parser code (`!root.at_end()` at lines `785-792` still strictly rejects trailing garbage in header JSON, while binary payload bytes past the highest tensor `data_offsets` end are intentionally accepted/ignored for padded/sparse files). Documented in `docs/DECISIONS.md` (`ADR-009`), `docs/ROADMAP.md`, and `README.md`. |
+| **Docs & disclaimer sync** | **`PASS`** | `README.md:11` clearly states zero FFI does not mean zero OS tools (citing `df -Pk --` / PowerShell `[System.IO.DriveInfo]`, `ADR-001`, and [Issue #3](https://github.com/LegioN2004/Clot/issues/3)); `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` now accurately reflect shipped `v0.3.1` (`b27d13b`, Section 29 **`PASS`**) and `agent/dev` `0.3.2` polish. |
+
+### 30.2 Independent Verification Gates (`f33d291`)
+
+- **Local Linux `x86_64` (detached `/tmp/clot-qa-f33d291`, removed cleanly):**
+  - `blood check`: **`PASS`** (`ok: check`)
+  - `blood lint`: **`PASS`** (`0` errors, `0` warnings, `7` pre-existing `src/` advice items)
+  - `blood test --timeout 120`: **`PASS`** (`77/77`, `executed=77 passed=77 failed=0 skipped=0 refused=0`)
+  - `blood test --engine vm -k "(VM)"`: **`PASS`** (`3/3`, `cases=8` each)
+  - `blood build clot.main --release --opt 3`: **`PASS`**; `./target/clot --version` -> **`0.3.2`**
+  - *(Note: `phase0` was untouched by `f33d291` and passed in CI run `52785099378`; `doctor` JSON jq selector used wrong check name `"runtime"` in the ad-hoc probe, so `doctor`'s `CLOT_VERSION` usage was verified via source inspection at `src/ops.blood:2592`.)*
+- **4-Platform CI ([run `52785099378`](https://github.com/LegioN2004/Clot/actions/runs/52785099378), `2m16s`):** **`success`** across `ubuntu-24.04` (`43s`), `ubuntu-24.04-arm` (`39s`), `macos-15` APFS (`1m19s`), and `windows-latest` NTFS (`2m11s`, strict symlink allowlist + live `QA-062`–`QA-066` probes). Zero Node.js 20 deprecation warnings.
+
+### 30.3 Verdict & Remaining Items
+
+- **Verdict (`f33d291`):** **`PASS`** — clean polish commit, ready to tag **`v0.3.2`** anytime (optional) or hold as the clean base for **`v0.4.0`** ([Issue #3](https://github.com/LegioN2004/Clot/issues/3) / `ADR-009` workstreams).
+- **Finding status:** `QA-001`–`QA-047`, `QA-049`–`QA-068` **verified fixed**; `QA-048` **formally resolved (accepted/ignored per `ADR-009`)**.
+- **Unchanged Deferrals:** [Issue #3](https://github.com/LegioN2004/Clot/issues/3) (native disk-space API / scoped FFI), `ADR-009` HTTP/TLS downloads & user-facing inference benchmarking, `QA-024` CoW extent accounting (`logical_upper_bound`), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
+- **Cross-Platform Manual Check Status:** **`SKIP`** — no manual hardware runs needed for `f33d291` (only version strings, comment, workflow checkout version, and docs changed).
+
 
 
 

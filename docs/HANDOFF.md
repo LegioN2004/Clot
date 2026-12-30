@@ -1,41 +1,47 @@
 # Clot External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Latest Release:** **Clot `v0.3.2`** (`f33d291`, **`PASS`** across all 4 platforms — `origin/agent/qa` @ `65fcaea` §30)  
-**Active Branch State:** **`agent/dev` — `v0.4.0` planning** (`ADR-010` **Proposed** for [Issue #3](https://github.com/LegioN2004/Clot/issues/3); awaiting approval before any FFI/`package.blood` edits)  
+**Active Branch / Milestone:** **`feature/desktop-gui`** — **`v0.4.0` "Native Desktop GUI — Blood UI"** (branched from `agent/dev` @ `e69bea5`, **`ready_for_QA`** pending per-platform desktop launches)  
+**Latest Released CLI Tag:** **Clot `v0.3.2`** (`f33d291`, **`PASS`** across all 4 CLI CI platforms — `origin/agent/qa` @ `65fcaea` §30)  
 **Date:** 2026-12-30
 
 ---
 
-## 1. Git Identity & Released Baselines
+## 1. Git Identity & Technology Exception
 
-- **Repository:** `LegioN2004/Clot` (`agent/dev`; `agent/qa` and `main` untouched)
-- **Published Release Tags (immutable):**
-  - **`v0.3.2`** (Latest) → `f33d29110f2677e721d0a46986aa1c93d6441af7` ([Release `v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2); `clot --version` → `0.3.2`, `actions/checkout@v7`, `QA-048` resolved accepted/ignored).
-  - **`v0.3.1`** → `b27d13b4857c73607539076349f080ab04f4b1f3` ([Release `v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1); native Windows NTFS `101 PASS / 0 FAIL / 2 BLOCKED`).
-  - **`v0.3.0`** → `a238f7c3e486810a587d205b4ac854cb1fb6c0f2` (pre-rename baseline; [Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0); superseded by `v0.3.1`/`v0.3.2`).
-- **Latest QA Report:** `origin/agent/qa` @ `65fcaea` (§30 on `f33d291`):
-  - **4-Platform CI:** [`52785099378`](https://github.com/LegioN2004/Clot/actions/runs/52785099378) (`agent/dev` `f33d291`, **`success`**, `2m16s`: `ubuntu-24.04` `43s`, `ubuntu-24.04-arm` `39s`, `macos-15` `1m19s`, `windows-latest` `2m11s`; zero Node.js 20 deprecation warnings).
-  - **Verdict:** **`PASS`** — `QA-001`–`QA-047` and `QA-049`–`QA-068` **verified fixed**; **`QA-048`** formally resolved (**accepted/ignored** per `ADR-009`). Manual hardware check: `SKIP` (no runtime changes since `v0.3.1` §29 NTFS `PASS`).
-- **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees. Currently zero FFI; OS subprocesses are used only for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001`; replacement evaluated in proposed `ADR-010`).
+- **Branches:** `feature/desktop-gui` (active GUI work; `agent/dev`, `main`, `agent/qa`, and tags `v0.3.0`/`v0.3.1`/`v0.3.2` untouched).
+- **Blood UI Stack (`ADR-011`, `AGENTS.md` §1.3):**
+  - Pinned compiler: `blood 0.0.25 (store vintage #e480e909)` in root `workspace.blood`.
+  - Locked first-party UI packages (`package.lock`, rev `427981f4d5a5`, `12` deps): `ui` (`allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]`), `ui.app`, `ui.desktop`, `ui.tokens`, `motion`.
+  - Root `package.blood` (`clot` CLI) stays **zero `pkg/*`, zero FFI, zero GUI linkage** (`ldd target/clot` shows only `libc.so.6`).
+- **Deferred Backlog (`v0.5.0+`):** `ADR-010` / [Issue #3](https://github.com/LegioN2004/Clot/issues/3) disk-space subprocess replacement, `ADR-009` downloads & inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), and Blood `v0.0.28+` evaluation.
+- **Disclaimers:** Blood `0.0.25` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees. Zero foreign-language GUI frameworks; OS subprocesses remain limited to `StorageInfo.Host` disk-space queries (`ADR-001`).
 
 ---
 
-## 2. `v0.3.1`–`v0.3.2` Closed Summary
+## 2. Verification Gates & Per-Platform Status Matrix
 
-| ID | Severity | Resolution |
+| Gate / Platform | Command / Env | Status |
 |---|---|---|
-| **`QA-062`–`QA-068`** | CRITICAL–LOW | Fixed in `25f9119`, verified in QA §28–§29 (`v0.3.1`). |
-| **`QA-048`** | Low / Info | Formally resolved as accepted/ignored in `f33d291` (`src/formats.blood:821-823`, `ADR-009`), verified in QA §30 (`v0.3.2`). |
-| **`0.3.2` polish** | Hygiene | Version metadata aligned (`0.3.2`), `actions/checkout@v7` (`node24`), docs synced (`f33d291`, QA §30 **`PASS`**). |
+| Workspace type/effect check | `BLOOD_CC=clang-19 blood check` | **`PASS`** (`ok: check`) |
+| Desktop lint (`{"lexicon": true}`) | `BLOOD_CC=clang-19 blood lint clot_desktop` | **`PASS`** (`ok: 0 lint findings`) |
+| Core lint (`{"lexicon": true}`) | `BLOOD_CC=clang-19 blood lint clot` | **`PASS`** (`0` err/warn, `7` pre-existing advice) |
+| Full workspace tests | `BLOOD_CC=clang-19 blood test --timeout 120` | **`PASS`** (`82/82`: `77` core + `5` desktop) |
+| VM property tests | `BLOOD_CC=clang-19 blood test --engine vm -k "(VM)"` | **`PASS`** (`3/3`, `cases=8` each) |
+| Standalone CLI build | `blood build clot.main --release --opt 3 -o target/clot` | **`PASS`** (`2,726,304` B, `0.3.2`, `ldd`: `libc.so.6` only) |
+| Phase 0 suite | `(cd phase0 && blood check && blood lint && blood test)` | **`PASS`** (`19/19`, `0` lint findings) |
+| **Linux `x86_64` GUI (this VM)** | `BLOOD_CC=clang-19 blood build clot_desktop.main` | **`BUILD PASS`** (`3,430,088` B, without `wgpu-native`); **`LAUNCH`/`INTERACTIVE`: `BLOCKED`** (`rc=2`; Blood `0.0.25` refuses `-I$HOME/.local/wgpu-native/include` outside external `ui` package root — `docs/BLOOD-RESEARCH.md` §5.2) |
+| **Linux GUI (with `/usr/local` `wgpu-native` v29)** | Install `wgpu-native` `v29.0.1.1` to `/usr/local/{include,lib}` | **`NOT TESTED`** (external QA) |
+| **macOS `arm64` GUI** | Xcode CLT 16.3+ (AppKit/Metal/CoreText) | **`NOT TESTED`** (external QA) |
+| **Windows `x86_64` GUI** | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite) | **`NOT TESTED`** (external QA) |
 
 ---
 
-## 3. Active `v0.4.0+` Design Work (`agent/dev`)
+## 3. Independent QA Checklist (`feature/desktop-gui`)
 
-- **`ADR-010` (`Proposed`, [docs/DECISIONS.md](DECISIONS.md)):** Evaluates [Issue #3](https://github.com/LegioN2004/Clot/issues/3) — confirms Blood `v0.0.26`–`v0.0.28` still lacks native disk-space APIs and `std.sys.Process` is used exclusively by `StorageInfo.Host`. Recommends Option C (single-symbol C11 shim `native/clot_fs_space.c` wrapping `statvfs` / `GetDiskFreeSpaceExW`, compiled via `Ffi.common.c_sources`, **dropping `.Process`** from `package.blood` `caps`). **No code or manifest changes made yet** — awaits explicit approval.
-- **Other Deferred Workstreams:**
-  - Blood compiler upgrades beyond `0.0.25` (upstream `v0.0.28` adds `Ffi.archives`, `std.ffi` origin checks, `std.cli.report` exit `1`, stricter `banned_knob_name` lint — evaluate on a separate spike branch).
-  - `ADR-009` resumable verified HTTP/TLS downloads and optional user-facing inference benchmarking (each requires a dedicated ADR).
-  - `QA-024` CoW extent accounting (`logical_upper_bound`).
-  - Win32 `Fs.symlink` `ENOSYS` / Developer Mode (`26` root + `2` `phase0` CI allowlist) and native Intel `x86_64-apple-darwin` `blood test`.
+- [ ] **Linux (root `/usr/local` `wgpu-native` v29), macOS `arm64`, Windows `x86_64`:** Build `clot-desktop`, launch with isolated `--config <tmp>/config.json --index <tmp>/index.json`, verify window resize, keyboard navigation (`Tab`, `Cmd/Ctrl+R`, `Escape`), dark/light toggle, folder picker (native on macOS/Windows, graceful path-input fallback on Linux), and clean shutdown.
+- [ ] **CLI/GUI equivalence:** Scan synthetic Ollama/LM Studio/HF/llama.cpp/custom fixtures via both `clot` and `clot-desktop`; verify matching model counts, duplicate groups, hard-linked groups, `logical_upper_bound` wording, verification counters, and doctor checks.
+- [ ] **Large lists & non-blocking workers:** Verify scrolling/filtering/sorting remains responsive during scans/hashing, repeated clicks do not submit duplicate jobs, and cooperative cancel works on read-only jobs.
+- [ ] **Phase C safety & stale previews:** Verify dry-run preview is required before Apply Share/Apply Move, modifying a previewed file aborts Apply as stale, Ollama/HF protected paths are refused, Rollback confirmation dialog works, closing during a running mutation stays blocked until atomic completion, and concurrent CLI/GUI lock access behaves safely.
+- [ ] **Edge cases & packaging:** Test Unicode, spaces, long paths, symlinks/hard links, malformed GGUF/Safetensors, empty/missing dirs, permission errors, and confirm `clot` CLI still builds/runs independently without GUI packages or display server.
+

@@ -337,3 +337,34 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - **Non-blocking queued notes:** `QA-048` (Low/Info — optional strict trailing binary payload byte check in `src/formats.blood`) and §18.4 (`Fs.resolve(...)` for symlinked non-`ollama`-named `OLLAMA_MODELS`/`cfg.ollama_dir` roots in `src/migrate.blood`).
   - **Still `NOT TESTED`:** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and real cross-volume macOS `EXDEV` `move`.
   - **`aarch64-unknown-linux-gnu` cross-compile probe (`origin/agent/qa` @ `80e1e7c`):** `blood build clot.main --release --opt 3 --target aarch64-unknown-linux-gnu` completed compilation/codegen cleanly with zero Clot/Blood errors, stopping only at link (`ld.bfd: unrecognised emulation mode: aarch64linux`; no `aarch64` cross-linker or `qemu-aarch64` on the `x86_64` WSL2 host). Native `arm64` Linux build + execution remains `BLOCKED` / `NOT TESTED`.
+
+---
+
+## `v0.4.0` — Native Desktop GUI — Blood UI (`feature/desktop-gui`, 2026-12-30)
+
+- **Starting Baseline:** `agent/dev` @ `e69bea5` (`v0.3.2` released at `f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`**; CI run `52785099378` & tag CI `52790512101`).
+- **Scope Delivered (`ADR-011`, pinned `blood 0.0.25 #e480e909` + locked UI rev `427981f4d5a5`):**
+  - **Workspace & CLI Isolation:** Added root `workspace.blood` (`members: [".", "desktop"]`, `toolchain: "0.0.25"`) and `package.lock` (`12` verified deps). Root `package.blood` (`clot` CLI) remains zero-`pkg/*` / zero-FFI (`ldd target/clot` links only `libc.so.6`, `2,726,304` B).
+  - **Shared-Core Additions (`src/ops.blood`, `src/migrate.blood`):** Added `ConfigRemoveDirOptions` / `ConfigRemoveDirResult` / `run_config_remove_dir` (atomic lock, never deletes files), `is_whole_drive_root`, and `RollbackListEntry` / `list_rollback_txs` (newest-first, surfaces corrupt WAL files gracefully).
+  - **Desktop App (`desktop/` -> `clot-desktop`, `3,430,088` B):**
+    - `desktop/package.blood` & `desktop/blood-lint.json` (`{"lexicon": true}`).
+    - `desktop/src/state.blood`: Pure `AppState`, `NavTab` (6 tabs), `EngineFilter`, `ModelSort`, `PreviewFingerprint` stale-preview check, `entry_kind_badge` (`shard`/`symlink`/`physical`), `apply_pure_msg` reducer, duplicate-submit prevention, mutation preview invalidation, rollback confirmation, and safe close/quit guards.
+    - `desktop/src/worker.blood`: Typed `execute_job` invoking `clot.*` directly (`quiet: true`, zero CLI stdout parsing), `WorkerSlot` request + `std.sys.Env.snapshot()` -> `std.sys.Env.Fixed` handoff for thread-safe `fork` workers, cooperative read-only cancellation, stale-preview refusal, and `apply_worker_outcome`. Included `MalformedGguf` alongside `MalformedFormat`/`UnsupportedGguf` in `inspect_is_malformed` (caught by our own test!).
+    - `desktop/src/views.blood`: Restrained dark/light native Blood UI covering Models, Model Details, Duplicates (`logical_upper_bound`), Storage & Health (honest unavailable capacity + `doctor`/`verify` + copyable text field), Share/Move/Rollback (dry-run preview first, explicit apply, rollback confirm dialog), and Settings (validated config add/remove/overrides/ignore patterns, whole-drive root warning, Linux `ui.desktop` folder-picker fallback note), keyboard shortcuts (`Cmd/Ctrl+R`, `Escape`), and accessible field/control labels.
+    - `desktop/src/main.blood`: `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.on_quit`, `Shell.every` worker poll only while busy), linear `Vec<Task>` structured concurrency inside `scope { ... }` drained with `std.Vec.drain_with`, `--config` / `--index` CLI flags, and `ui.desktop.open_files` with graceful `Error.Unsupported` handling.
+    - `desktop/tests/desktop_tests.blood`: `5` tests covering headless `ui.Scene` + `FakeShell` + `OutlineText` rendering across all 6 tabs at `1140x760` and `780x520`, theme-button click activation, search/filter/sort, duplicate-submit/preview/rollback/close guards, CLI/GUI `TempDir` equivalence, malformed/missing/permission-denied (`FaultFs`) states, cooperative cancel, `PoolTasks` + `Env.Fixed` background worker delivery, stale-preview rejection, fresh `share` + `rollback` restore, protected Ollama `move` refusal, and valid `move` relocation.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `BLOOD_CC=clang-19 blood check` -> **`ok: check`**
+  - `BLOOD_CC=clang-19 blood lint clot_desktop` -> **`ok: 0 lint findings`** (`0` err, `0` warn, `0` advice)
+  - `BLOOD_CC=clang-19 blood lint clot` -> exit `0` (`0` err, `0` warn, `0` new advice; `7` pre-existing items)
+  - `BLOOD_CC=clang-19 blood test --timeout 120` -> **`82/82` passed** (`77` core + `5` desktop; `executed=73 cached=9 failed=0 skipped=0 refused=0`)
+  - `BLOOD_CC=clang-19 blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
+  - `BLOOD_CC=clang-19 blood build clot_desktop.main -o target/clot-desktop` -> **`ok`** (`3,430,088` B)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`ok`** (`2,726,304` B, `--version` -> `0.3.2`, `ldd`: `libc.so.6` only)
+  - `(cd phase0 && blood check && blood lint && blood test)` -> **`ok: check`, `ok: 0 lint findings`, `19/19` passed**
+- **Per-Platform GUI Verification Matrix:**
+  - **Linux `x86_64` (this VM, no `/usr/local` write):** **`BUILD PASS`** (without `wgpu-native` v29 renderer); **`LAUNCH` / `INTERACTIVE`: `BLOCKED`** (`rc=2`; Blood `0.0.25` refuses `-I$HOME/.local/wgpu-native/include` outside external `ui` package root — see `docs/BLOOD-RESEARCH.md` §5.2).
+  - **Linux `x86_64`/`arm64` (with `/usr/local` `wgpu-native` v29):** **`NOT TESTED`**.
+  - **macOS `arm64` (AppKit/Metal/CoreText):** **`NOT TESTED`**.
+  - **Windows `x86_64` (Win32/DComp/D3D12/DirectWrite):** **`NOT TESTED`**.
+

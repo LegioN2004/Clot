@@ -84,4 +84,19 @@
 | `R4.7` | Phase 0 Blood research report | `docs/BLOOD-RESEARCH.md` | Complete |
 | `R4.8` | Educational Blood & systems guide | `docs/LEARNING.md` | Complete |
 | `R4.9` | Structured progress/benchmark log & final QA handoff (`v0.1.x` `PERF-1` bench + `ready_for_QA` + pending `QA-023`) | `docs/PROGRESS.md`, `docs/HANDOFF.md` | Updated for `v0.1.x` remediation & re-verification |
-| `R4.10` | Cohesive logical commits (fix + regression test) on `agent/dev` | `git log` on `agent/dev` | Enforced per logical deliverable |
+| `R4.10` | Cohesive logical commits (fix + regression test) on `agent/dev` / `feature/desktop-gui` | `git log` | Enforced per logical deliverable |
+
+---
+
+## 5. `R5` — Native Desktop GUI — Blood UI (`v0.4.0`, `feature/desktop-gui`)
+
+| Req ID | Requirement | Target Artifact | Verification |
+|---|---|---|---|
+| `R5.1` | First-party Blood UI stack (`pkg/ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), pinned exact versions; no Electron/Tauri/web/TUI | `desktop/package.blood`, `desktop/package.lock`, `ADR-011`, `AGENTS.md` | `blood check`, `blood load .` |
+| `R5.2` | Standalone `clot` CLI stays independently buildable and runnable with zero GUI deps, graphics libs, or display server | root `package.blood` untouched (zero GUI/FFI deps) | `blood build clot.main --release --opt 3` |
+| `R5.3` | Shared Blood core for discovery, config/index, hashing, dedup, format parsing, memory estimates, storage, verify, doctor, share, move, rollback | `desktop/` depends on `clot` via `.Path { path: ".." }` | Shared-core + CLI/GUI equivalence tests |
+| `R5.4` | Phase A prototype: window creation/close, buttons, text input, scrollable list, folder selection (graceful `Unsupported` fallback on Linux), background scan + progress + error delivery + safe cancel | `desktop/src/main.blood`, `docs/BLOOD-RESEARCH.md` | `ui.Scene` headless tests + Linux native/render probe |
+| `R5.5` | Phase B read-only views: Models (search/filter/sort/logical vs shard vs physical/states), Model Details (GGUF/Safetensors/ONNX/MLX/shards/memory assumptions/copy paths), Duplicates (dup vs hardlink/logical upper bound), Storage & Health (`doctor`/`verify`/honest unavailable), Settings (validated config add/remove, atomic writes, whole-drive warning), Refresh action | `desktop/src/app.blood`, `desktop/src/views.blood`, `desktop/src/worker.blood` | `desktop/tests/*_tests.blood` (`ui.Scene` + `FakeShell` + `OutlineText` + real `TempDir` worker tests) |
+| `R5.6` | Phase C mutating views: `share`/`move` dry-run preview first, explicit apply, execution-time revalidation, engine guardrails, `rollback` list + confirm + recovery guidance, safe cancel & close-during-mutation guard (`ClosePolicy.Ask` / `Shell.on_close`) | `desktop/src/app.blood`, `desktop/src/worker.blood`, `src/migrate.blood` | Mutation confirmation, stale-preview, rollback, cancel, and close-guard tests |
+| `R5.7` | Accessibility & usability: keyboard focus/navigation, meaningful labels, readable contrast, resizable layout, long-path handling, duplicate-submit prevention | `desktop/src/views.blood` | `ui.lint_layout` + keyboard/focus tests |
+| `R5.8` | Honest per-platform status matrix (`BUILD PASS` / `LAUNCH PASS` / `INTERACTIVE TEST PASS` / `BLOCKED` / `NOT TESTED`); no cross-OS inference | `docs/PROGRESS.md`, `docs/HANDOFF.md` | Independent QA on exact commit |

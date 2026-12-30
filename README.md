@@ -76,6 +76,31 @@ blood build clot.main --release --opt 3 -o target/clot
 
 *(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)*
 
+### Native Desktop GUI (`v0.4.0` — `feature/desktop-gui`, Blood UI)
+
+`desktop/` (`clot_desktop` -> `clot-desktop`) uses Blood's first-party UI library (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`, locked in `package.lock` under `ADR-011`) and shares the exact same Blood core (`clot`) via root `workspace.blood`. The `clot` CLI stays **100% zero-FFI and zero-GUI** (`ldd target/clot` links only `libc.so.6`).
+
+```sh
+# Build the native desktop binary (requires platform GUI deps below)
+# Linux (with clang-19 and wgpu-native v29 installed in /usr/local/{include,lib}):
+BLOOD_CC=clang-19 blood build clot_desktop.main -o target/clot-desktop
+
+# Run isolated against synthetic or custom config/index paths:
+./target/clot-desktop --config /path/to/config.json --index /path/to/index.json
+
+# Run full workspace checks & headless GUI + core tests (no display/GPU required)
+BLOOD_CC=clang-19 blood check
+BLOOD_CC=clang-19 blood lint clot_desktop
+BLOOD_CC=clang-19 blood test --timeout 120
+```
+
+| Platform | Runtime / Build Deps | Status (`feature/desktop-gui`) |
+|---|---|---|
+| Linux `x86_64` (this VM, no `/usr/local` write) | `clang-19+`, Vulkan driver, `wgpu-native` v29 (in `/usr/local/{include,lib}`), Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided). | **`BUILD PASS`** (without `wgpu-native`, `rc=2` on launch), **`LAUNCH`/`INTERACTIVE`: `BLOCKED`** (Blood `0.0.25` refuses custom `-I` outside external `ui` package root; see `docs/BLOOD-RESEARCH.md` §5.2) |
+| Linux `x86_64`/`arm64` (with `/usr/local` `wgpu-native` v29) | Same as above + `libwgpu_native.so` on rpath/linker path | **`NOT TESTED`** (external QA) |
+| macOS `arm64` | Xcode CLT 16.3+ (AppKit/Metal/CoreText; native folder picker supported) | **`NOT TESTED`** (external QA) |
+| Windows `x86_64` | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported) | **`NOT TESTED`** (external QA) |
+
 ---
 
 ## CLI Command Reference

@@ -258,3 +258,41 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
 3. **Linear resource hygiene:** `std.os.Fd`, `std.ReadMap`, `std.sys.AtomicFile`, `std.r#test.TempDir`, `std.tasks.Task`, and `std.sync.Shared<Mutex<T>>` must be consumed once on every branch (including error `?` exits) using `defer` / `errdefer` or explicit `try` + `match`.
 4. **Concurrency & `fork`:** Borrow `Shared<Mutex<T>>` into `fork { ... }` and call `.share()` inside the `fork`, releasing with `defer std.sync.Shared.release_mutex(move c)`. Avoid `return` inside `with_mutex` closures; bind a local flag and `break`.
 5. **Non-`Copy` `match move`:** Even with `match move`, some enum payloads behave as borrows (`view_escapes`); `.clone()` owned payloads like `Vec<u8>` when returning out of `match`.
+
+---
+
+## 5. Phase A (`v0.4.0`) — Native Desktop GUI Feasibility (`pkg/ui` @ `blood 0.0.25`)
+
+**Date:** `2026-12-30` | **Branch:** `feature/desktop-gui` (from `e69bea5`) | **Locked UI Rev:** `427981f4d5a5` (`package.lock`, `12` verified deps)
+
+### 5.1 Workspace & CLI Isolation Experiment
+- `blood pkg add clot --path ..` fails (`invalid --path '..'`), so live shared source uses root `workspace.blood` (`members: [".", "desktop"]`, `toolchain: "0.0.25"`). Moving `toolchain` out of root `package.blood` is required by Blood (`field 'toolchain' is root-only`).
+- `ui` must be a **direct** dependency of `desktop/package.blood` (`allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]`), not solely transitive via `ui.app`, so `clot_desktop.main()` can `provide { ui.WindowHost }`.
+- **Verified CLI isolation:** `blood build clot.main --release --opt 3 -o target/clot` succeeds with **no** `BLOOD_CC` wrapper and `ldd target/clot` links **only** `libc.so.6` (`linux-vdso`, `libc.so.6`, `ld-linux-x86-64.so.2`) — zero GUI, Wayland, X11, HarfBuzz, FreeType, DBus, or `wgpu` dependencies.
+
+### 5.2 Linux Build & `wgpu-native` v29 Discovery (`x86_64-unknown-linux-gnu`, Ubuntu 24.04)
+- Installed build deps via `apt-get`: `clang-19` (`19.1.1`), `libwayland-dev`, `libxkbcommon-dev`, `libxcb1-dev`, `libxcb-randr0-dev`, `libharfbuzz-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libdbus-1-dev`, `mesa-vulkan-drivers` (`lvp_icd.json`), `vulkan-tools`.
+- Downloaded `wgpu-native` `v29.0.1.1` (`wgpu-linux-x86_64-release.zip`, SHA-256 `95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a`) to `$HOME/.local/wgpu-native`.
+- **Reproducible Blood `0.0.25` external-package gap found:** Passing `-I"$HOME/.local/wgpu-native/include"` via `BLOOD_CC` wrapper (`pkg/ui/README.md`'s documented recipe) is **refused** by Blood `0.0.25`'s external-package C include checker:
+  ```text
+  error: native link failed for clot_desktop.main -> target/clot-desktop
+  refused external package `ui` (.../linux/wayland_stubs.c):
+  `/home/antigravity/.local/wgpu-native/include/webgpu/webgpu.h` is outside package root `...`: errno 1
+  ```
+- **Plain `BLOOD_CC=clang-19` build succeeds:** `ok: built clot_desktop.main -> target/clot-desktop` (`ldd` links `libwayland-client`, `libxkbcommon`, `libxcb`, `libxcb-randr`, `libharfbuzz`, `libfontconfig`, `libfreetype`).
+- **Runtime launch without `wgpu-native`:** `./target/clot-desktop` and `--headless-render` both exit `rc=2` with:
+  `ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h and webgpu/wgpu.h on the include path.`
+- **Resolution note:** On Linux workstations/CI with root access to `/usr/local`, installing `wgpu-native` `v29.0.1.1` into `/usr/local/{include,lib}` matches `pkg/ui/package.blood`'s allowlisted `-I/usr/local/include` and `-L/usr/local/lib -Wl,-rpath,/usr/local/lib`. On this remote VM (`antigravity` has `sudo apt-get` only), Linux PNG rendering / interactive window launch is accurately recorded as **`BLOCKED`** rather than bypassed.
+
+### 5.3 Companion Package & Platform Matrix (`pkg/ui` @ `v0.0.25`)
+| Capability | Linux | macOS | Windows |
+|---|---|---|---|
+| Rendering & shell | Wayland/XCB + `wgpu-native` v29 (Vulkan) + HarfBuzz/FreeType/Fontconfig (`clang-19+`) | AppKit + Metal + CoreText (Xcode CLT 16.3+) | Experimental: Win32/DComp + D3D12 + DirectWrite |
+| Native folder picker (`ui.desktop.open_files`) | **`Error.Unsupported`** (`desktop_stub.c`) — fallback path input | Supported (`desktop_mac.m`) | Supported (`desktop_win.c`) |
+| Screen reader / IME / horizontal scroll | No screen reader, no Wayland IME, no horizontal scroll (`pkg/ui/README.md`) | Supported | UIA / IMM32 |
+| Clipboard | Field-level copy/cut/paste handled by single-line fields (`ui.desktop` file clipboard `Unsupported` on Linux) | Supported | Supported (no notifications/credentials) |
+| Headless UI testing | **`ui.Scene.open` + `ui.FakeShell` + `ui.OutlineText` works 100% natively without GPU/display** | Supported | Supported |
+| Safe close & worker wakes | `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.every`, `Shell.fd`) | Supported | Supported |
+| Long lists | Virtualized `v.list` (`ui.VList`, 1/64-pt units via `ui.engine.units(pt)`) + `v.scroll` | Supported | Supported |
+| Packaging / runtime deps | Ship or declare `libwgpu_native.so` + system Wayland/XCB/xkb/HarfBuzz/FT/FC + Vulkan ICD | System frameworks only | System Win32/D3D12/DWrite DLLs only |
+

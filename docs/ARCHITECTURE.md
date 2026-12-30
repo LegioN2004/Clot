@@ -257,3 +257,32 @@ Phase 0 Topic 10 (`phase0/src/fs_ops.blood` `move_with_exdev_fallback`) verified
    - **Phase B — Source stability gate BEFORE any destination rename:** Re-check `post_stat[i] = Fs.stat_fd(src_fd[i])` and `Fs.stat_follow_os(src_path[i])` against `pre_stat[i]` for **all** $N$ files. If ANY source changed mid-transfer (`FileChangedMidScan`), remove all `tmp_dst[i]` staging files, preserve all sources and any existing `final_dst[i]` untouched, and fail cleanly.
    - **Phase C — Commit renames:** Only after Phases A and B pass for all $N$ files, atomically commit each `tmp_dst[i]` -> `final_dst[i]` via `Fs.link_os` (non-`--force`) or `Fs.rename_os` (`--force`), then `Fs.sync_dir_os(dest_parent)`.
    - **Phase D — Final unlink & index update:** Only after Phase C succeeds, unlink each `src_path[i]` (`Fs.remove_os`), sync each source parent dir, and atomically update `VaultIndex` via `save_index`.
+
+---
+
+## 8. Native Desktop GUI Architecture (`v0.4.0`, `desktop/` -> `clot-desktop`, `ADR-011`)
+
+```text
+workspace.blood (toolchain: "0.0.25")
+  ├── package.blood (clot core + clot CLI — zero pkg/* deps, zero FFI)
+  │     └── src/{model,fs,hash,dedup,gguf,formats,discover,index,ops,migrate,cli,main}.blood
+  └── desktop/package.blood (clot_desktop -> clot-desktop — Blood UI packages only)
+        ├── dep: clot (workspace sibling — direct typed Blood calls, zero stdout parsing)
+        ├── deps: ui, ui.app, ui.desktop, ui.tokens, motion (pinned in package.lock)
+        └── desktop/src/{main,state,worker,views}.blood
+```
+
+### Key Architectural Invariants
+1. **CLI independence:** `blood build clot.main --release --opt 3 -o target/clot` links zero GUI or graphics libraries (`libc.so.6` only on Linux) and runs with no display server.
+2. **One shared core:** Both `clot` and `clot-desktop` call `clot.{index,discover,dedup,gguf,formats,ops,migrate}` directly and share the exact same config/index paths, sibling advisory locks, Ollama/HF guardrails, rollback WALs, and `logical_upper_bound` reporting.
+3. **Non-blocking worker thread (`desktop/src/worker.blood`):**
+   - Long operations (scan, verify, duplicates, inspect, share, move, rollback) run on a `std.tasks.PoolTasks` background task holding a `Shared<Mutex<JobChannel>>`.
+   - The UI thread polls via `Shell.every("worker_poll", ...)` only while a job is active (zero busy-wait when idle), never blocking frame rendering or interaction.
+   - Read-only jobs check a cooperative `cancel_requested` flag between roots/files/chunks; mutating jobs (`share`, `move`, `rollback`) never abort mid-atomic-step or kill a worker thread, instead showing "cancellation pending / finishing safe step".
+4. **Mutation safety & stale-preview defense:**
+   - Every `share` and `move` starts with a dry-run preview (`dry_run: true`) recording the exact source/destination paths and `FileIdentity` snapshots shown to the user.
+   - Applying requires an explicit button click (never row selection or preview open), re-validates paths, file identities, and hashes at execution time through `clot.migrate`, and refuses stale previews when source/destination state changed.
+5. **Safe shutdown (`ClosePolicy.Ask` + `Shell.on_close`):**
+   - Under `ui.app.Runner` with `QuitPolicy.Ask`, closing the window while idle exits cleanly; closing while a read-only scan runs cancels cooperatively and exits; closing while a mutation is in flight keeps the window open with an explicit warning until the atomic step completes.
+6. **Headless testability:** `desktop/tests/*_tests.blood` exercises `draw`/`update` through `ui.Scene` + `ui.FakeShell` + `ui.OutlineText`, plus isolated `TempDir` worker tests, without requiring a display server or touching host model directories.
+

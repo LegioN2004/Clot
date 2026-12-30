@@ -2,13 +2,46 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `v0.4.0` GUI milestone baseline — **`NO CANDIDATE AVAILABLE`** (`agent/dev` @ `e69bea5`, `v0.3.2` @ `f33d291`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–31)  
+**Reviewed Target:** `feature/desktop-gui` @ `9e302e99f683d31a660738b90408649608e8e222` (`v0.4.0` Native Desktop GUI — Blood UI)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–32)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. `v0.4.0` "Native Desktop GUI — Blood UI" Baseline — **`NO CANDIDATE AVAILABLE`**
+## 0. `v0.4.0` "Native Desktop GUI — Blood UI" (`feature/desktop-gui` @ `9e302e9`) — **`FAIL`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`9e302e9`, see `docs/QA-REPORT.md` Section 32):** **`FAIL`** — standalone `clot` CLI (`2,726,304` B, `libc.so.6` only) and workspace unit/VM/`phase0` gates all **passed** (`82/82`, `3/3`, `19/19`, `blood lint clot_desktop`: `0` findings), **but `clot-desktop` failed launch (infinite spin-loop) and code audit found `QA-069` (CRITICAL) through `QA-081`.**
+- **Per-Platform Matrix:**
+  - **Linux `x86_64` (this VM, `clang 18.1.3`, missing `wgpu-native`/Wayland/xkbcommon/HarfBuzz):** **`BUILD PASS`** (`3,344,840` B), **`LAUNCH FAIL` (`QA-070`)**, **`INTERACTIVE BLOCKED`**.
+  - **Linux `x86_64`/`arm64` (with `clang-19` + `/usr/local` `wgpu-native` v29):** `NOT TESTED`.
+  - **macOS `arm64` (Xcode CLT `16.3+`):** `NOT TESTED`.
+  - **Windows `x86_64` (Experimental Blood UI):** `NOT TESTED`.
+  - **macOS `x86_64`:** `NOT TESTED` (no `macos-x86_64` Blood `0.0.25` tarball).
+
+### Prioritized Builder Fix Checklist (`QA-069`–`QA-081`)
+
+1. **`QA-069` (CRITICAL — `desktop/src/state.blood:476-482`, `desktop/src/worker.blood:80-105`):** Clear `s.move_preview` inside `SelectModel` when changing `s.move_src_input`, and execute `sp.options`/`mp.options` directly for `ApplyShare`/`ApplyMove` instead of rebuilding from live UI inputs. Add regression test (preview `A -> dst`, select `B`, Apply must refuse/clear).
+2. **`QA-070` (HIGH — `desktop/src/main.blood:239-339`):** Exit cleanly with `rc=2` on the first `runner.open_error_count() > 0` instead of spinning infinitely printing `ui linux: built without Wayland/XCB/xkbcommon headers; native window host unavailable` (`48,677` truncated lines in `5s`).
+3. **`QA-071` (HIGH — `desktop/src/worker.blood:167-176`, `desktop/src/state.blood:693-731`):** Fingerprint `m.dest_path` (including absent-file state) in `PreviewMove` so a destination created or modified between Preview and Apply invalidates the preview.
+4. **`QA-072` (HIGH — `desktop/src/state.blood:476-482`, `desktop/src/main.blood:304`):** Check `is_busy(s)` inside `SelectModel` and avoid blocking the UI thread with synchronous `join_active_tasks` while a scan/hash/move is running.
+5. **`QA-073` (MEDIUM — `desktop/src/main.blood:265-274`):** Do **not** auto-quit inside `.PollWorker` when `s.job_status is .Failed`; clear `close_blocked_msg` so error details and rollback recovery instructions stay visible.
+6. **`QA-074` (MEDIUM — `desktop/src/main.blood:117-146`):** Replace `handle_save_settings` read-modify-write on stale `s.config.custom_dirs` with a locked reload-merge-save helper in `src/ops.blood` (also validate non-empty global config override).
+7. **`QA-075` (MEDIUM — `desktop/src/views.blood:204`):** Add `Msg.SetInspectTarget(str)` so typing into `inspect_path` does not dispatch `.InspectPath` on every keystroke.
+8. **`QA-076` (MEDIUM — `desktop/src/main.blood:287-292`, `desktop/src/worker.blood:185-200`):** Poll cancel cooperatively inside long `Scan`/`Duplicates`/`Verify` loops, or honestly label Cancel as pending the next safe boundary.
+9. **`QA-077` (MEDIUM — `desktop/src/views.blood:422-429, 450-456`):** Render `sp.plan.warnings` and `mp.plan.warnings` lines in the dry-run preview cards, not just the warning count.
+10. **`QA-078` (LOW — `desktop/src/worker.blood:235-246, 269-276, 313-316, 380-381, 456-457`):** Surface errors from `run_doctor`, `run_storage`, and `list_rollback_txs` instead of swallowing them (`if ... is .Ok(...)`).
+11. **`QA-079` (LOW — `desktop/src/main.blood:7-24`, `desktop/src/state.blood:679-686`, `desktop/src/views.blood:39`):** Handle `--help`/`--version`/empty/dangling/unknown args in `parse_desktop_args`, make `QuitRequested` cancel/wait on active read-only jobs like `CloseRequested`, and align header version badge (`v0.3.2` vs `desktop/package.blood` `0.4.0`).
+12. **`QA-080` (LOW — `desktop/src/views.blood:6, 91-96, 163-189`):** Replace the 250-row `v.scroll` cap with virtualized `ui.VList` (`v.list`) and use OS clipboard where supported (`macOS`/`Windows`).
+13. **`QA-081` (LOW — `README.md`, `docs/REQUIREMENTS.md`, `docs/DECISIONS.md`, `.github/workflows/ci.yml`):** Document `blood pkg fetch` before build/check/test in `README.md`; align `REQUIREMENTS.md` R5 / `ADR-011` filenames and claims (`package.lock`, `desktop/src/{state,main}.blood`, `Shared<Mutex<WorkerSlot>>`, `ui.lint_layout`); add `feature/desktop-gui` / `clot_desktop` CI coverage.
+
+- **Also verified:** `agent/dev` @ `e69bea5` CI run `52790955249` **`success`** (`2m6s`), `v0.3.2` CI run `52790512101` **`success`** (`1m57s`, matches `README.md` benchmark table totals). Open Issue `#4` (local benchmarks TODO) remains non-blocking.
+- **Cross-Platform Manual Check:** **`WAIT`** — fix `QA-069`–`QA-081` first before asking the user for macOS/Windows/Linux-desktop interactive testing.
+
+---
+
+### 0.0 Prior Baseline (Superseded by Section 0 Above): `v0.4.0` GUI Baseline (`NO CANDIDATE AVAILABLE`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` (and upstream `v0.0.28`) are pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 
@@ -30,7 +63,7 @@
 
 ---
 
-### 0.0 Prior Verdict (Superseded as Active Focus by Section 0 Above): Post-`v0.3.1` Hygiene & `0.3.2` Alignment (`agent/dev` @ `f33d291`)
+### 0.1 Prior Verdict (Superseded as Active Focus by Section 0 Above): Post-`v0.3.1` Hygiene & `0.3.2` Alignment (`agent/dev` @ `f33d291`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -46,7 +79,7 @@
 
 ---
 
-### 0.1 Prior Verdict (Superseded by Section 0 Above): `Clot` `v0.3.1` (`b27d13b`) Final Sign-Off
+### 0.2 Prior Verdict (Superseded by Section 0 Above): `Clot` `v0.3.1` (`b27d13b`) Final Sign-Off
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

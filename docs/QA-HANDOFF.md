@@ -3,12 +3,32 @@
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
 **Reviewed Target:** `agent/dev` @ `afa89c25852a0bf20391b661d5bf28804b72f8eb` (`afa89c2`; source commit `7cb68f9`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§22)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§23)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Linux Re-QA of `QA-057`, `QA-058` & §21.5 (`agent/dev` @ `afa89c2` / `7cb68f9`) — **`PASS` on Linux `x86_64` | Windows Native Re-Test `GO`**
+## 0. Final Cross-Platform Sign-Off (`agent/dev` @ `afa89c2`) — **Linux `x86_64` & Windows `x86_64` `PASS` | Windows Release Hold LIFTED**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Platform Verdict Matrix (`afa89c2`, see `docs/QA-REPORT.md` §22–§23):**
+  - **`x86_64-unknown-linux-gnu` (`overlay` `/tmp`, §22 independent QA):** **`PASS`** (`load`/`check`/`lint` pass, **`77/77`** unit, **`3/3`** VM, **`19/19`** `phase0`, release **`2,722,208` B / `0.3.0`**, **`40/40`** live CLI probes).
+  - **`x86_64-pc-windows-msvc` (NTFS, §23 external native — Release Hold LIFTED):** **`PASS`** *(with documented Windows symlink `BLOCKED` limit: Developer Mode off / Blood `0.0.25` `ENOSYS`)* — `load`/`check`/`lint` pass, **`3/3`** VM, release **`2,732,544` B / `0.3.0`**, **`51/77`** unit (`0` non-symlink failures; `26` symlink `IoError`), **`17/19`** `phase0` (`T5` closed; `T6/T7` & `T9` symlinks), **`88 PASS / 0 FAIL / 2 BLOCKED`** §4 NTFS battery, **`blood bench` `PASS`**.
+  - **`aarch64-apple-darwin` (APFS) / `aarch64-unknown-linux-gnu` / `x86_64-apple-darwin`:** Prior **`PASS`** at `563efee` (§19–§20); `NOT TESTED` at `afa89c2`.
+- **Closed Findings:** **`QA-001`–`QA-058`**, **`REG-1`/`REG-2`**, **`OBS-1`–`OBS-3`**, **`PERF-1`**, **`§18.4`**, and **`§21.5 #1–#4`** are all closed.
+- **Deferred / Non-Blocking:** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
+- **Builder Next Actions:**
+  1. Cherry-pick the free public-repo GitHub Actions CI workflow from `agent/qa`:
+     ```sh
+     git fetch origin agent/qa && git cherry-pick 8a17610a1edc2e423aa72eef2bd42514c57381e5 && git push origin agent/dev
+     ```
+     That automatically covers **Linux `x86_64` + Linux `arm64` + macOS `arm64` + Windows `x86_64`** at `afa89c2+` for **\$0.00** (guarded by `if: github.event.repository.private == false`).
+  2. Ready to tag/finalize **`v0.3.0`** once CI goes green on `macos-15` and `ubuntu-24.04-arm` (or after one optional quick batched local Mac/real-Ollama read-only smoke check).
+
+---
+
+### 0.0 Prior Verdict: Linux Re-QA of `QA-057`, `QA-058` & §21.5 (`agent/dev` @ `afa89c2` / `7cb68f9`) — **`PASS` on Linux `x86_64` | Windows Native Re-Test `GO`**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

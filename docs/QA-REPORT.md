@@ -1828,4 +1828,52 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 4. **`QA-051` error wording (`src/migrate.blood:2430`):** Message reads `"destination ends with '/' but exists as a non-directory"` even when input ended with `\`.
 5. **Cleanup:** Detached worktree `/tmp/mv-qa-031eabc` and all temporary probe directories removed after verification.
 
+---
+
+## 22. Independent Linux Re-QA of `QA-057`, `QA-058` & §21.5 Fixes (`afa89c2` / `7cb68f9`) — **`PASS` on Linux `x86_64`** *(Windows Re-Test Ready)*
+
+**Reviewed Target Commit:** `afa89c25852a0bf20391b661d5bf28804b72f8eb` (`afa89c2`; source commit `7cb68f9`, range `031eabc..afa89c2`)  
+**Host / Environment:** `Linux devbox 6.18.65 x86_64` (`overlay` on `/`, `/tmp`, `/home/antigravity`; `tmpfs` on `/dev/shm`), `blood 0.0.25 (store vintage #e480e909)`, `Ubuntu clang version 18.1.3 (1ubuntu1)`  
+**Isolation:** Detached read-only worktree `/tmp/mv-qa-afa89c2` (removed after verification); synthetic temp fixtures only; real host model directories untouched.  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 22.1 Verdict Summary
+
+- **`x86_64-unknown-linux-gnu` (`afa89c2`):** **`PASS`** — zero Linux-reproducible blockers remain (`blood load`/`check`/`lint`, **`77/77`** unit tests on `overlay`, **`3/3`** VM, **`19/19`** `phase0`, release **`2,722,208` B / `0.3.0`**, **`40/40`** live adversarial CLI probes).
+- **`x86_64-pc-windows-msvc`:** **`GO` for Native Windows Re-Test (Release Hold Active Until Confirmed)** — `QA-049`–`QA-058` are all addressed in source and verified on Linux where runnable; native Windows execution is required to confirm `QA-050` (`DriveInfo`), `QA-052` (NTFS open-handle rollback), and `QA-056` (non-symlink tests) and lift the Windows Release Hold.
+- **`aarch64-apple-darwin` (APFS) / `aarch64-unknown-linux-gnu` / `x86_64-apple-darwin`:** `NOT TESTED` at `afa89c2` (prior `PASS` at `563efee` remains in §19–§20; optional quick smoke for `QA-055` stale diagnostic drop and §18.4 symlinked `OLLAMA_MODELS` before any release tag).
+
+### 22.2 Canonical Gate Results (`afa89c2`, `/tmp/mv-qa-afa89c2`)
+
+| Gate | Command | Result | Details |
+|---|---|---|---|
+| **Toolchain Pin** | `blood --version` | **PASS** | `blood 0.0.25 (store vintage #e480e909)` |
+| **Load & Check** | `blood load . && blood check` | **PASS** | `ok: load` \| `ok: check` |
+| **Linter** | `blood lint` | **PASS** | Exit `0`; `0` errors, `0` warnings, `7` pre-existing `src/` `advice` findings |
+| **Full Test Suite** | `blood test` | **PASS** | `ok listed=0 picked=77 executed=77 passed=77 failed=0 skipped=0 refused=0` (`QA-058` closed on `overlay`) |
+| **VM Property Suite** | `blood test --engine vm -k "(VM)"` | **PASS** | `ok listed=0 picked=3 executed=3 passed=3 failed=0` (`cases=8` each) |
+| **Phase 0 Suite** | `(cd phase0 && blood load . && blood check && blood lint && blood test)` | **PASS** | `ok: load` \| `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0` |
+| **Release Binary** | `blood build modelvault.main --release --opt 3 -o target/modelvault` | **PASS** | `2,722,208` B; `--version` → `0.3.0` |
+| **Adversarial CLI Battery** | Live Python probe harness (`40` assertions) | **PASS** | **`40/40` passed, `0` failed** |
+| **Microbenchmarks** | `blood bench` | **`NOT TESTED`** | No hashing/parsing/JSON hot-path changes in `7cb68f9` |
+
+### 22.3 Closure Matrix (`031eabc` → `afa89c2`)
+
+| Item | Status at `afa89c2` | Evidence |
+|---|---|---|
+| **`QA-057`** (Medium — `\\?\` / `//?/` / `\\?\UNC\`) | **Verified Fixed (Linux CLI + Audit)** | `src/model.blood:737-765` (`strip_win_extended_prefix`), `src/migrate.blood:135-136`, `src/fs.blood:1020-1031` (`win_drive_letter`), `phase0/src/fs_ops.blood:231-271` (also iterates `pout.stdout.lines()`). Live CLI refused `\\?\C:\custom_ol\manifests-v3\x.gguf`, `//?/C:/custom_ol/manifests-v3/y.gguf`, `\\?\c:\custom_ol\blobs\z.gguf`, `\\?\UNC\srv\share\ollama\metadata\m.json`, `\\?\UNC\srv\share\.ollama\models\blobs\b.gguf`, and extended-length protected source (`rc=1`, `refused unsafe operation`). |
+| **`QA-058`** (Low — `overlayfs` inode reuse test) | **Verified Fixed (`77/77`)** | `tests/migrate_tests.blood:1319-1346` allocates `bak41_swap` before removing `bak41`, asserts distinct `FileIdKey`, and renames it into place. |
+| **`§21.5 #1`** (`QA-055` stale diagnostic) | **Verified Fixed (Linux, same-FS & `EXDEV`)** | `src/migrate.blood:729-759`; overwriting an indexed malformed `FUGG` file via `move --apply --force` dropped both stale entry and stale `malformed_gguf` diagnostic (`before=1 stale=0 entries=1 verify_ok=1`) on both same-FS and `/tmp -> /dev/shm` `EXDEV`. |
+| **`§21.5 #2`** (`normalize_slashes` consistency) | **Verified by Audit** | `src/ops.blood:722-740` (`root_in_list`) and `src/migrate.blood:654-675` (`refresh_index_paths_inner`) now apply `normalize_slashes`. |
+| **`§21.5 #3`** (`config add-dir` drive-letter case) | **Verified Fixed (Linux CLI)** | `src/ops.blood:2725-2759` (`canonical_dir_cmp`); `C:\dir`, `C:\dir\`, `C:/dir/`, and `c:\dir` deduplicate to `['C:\\dir']`. |
+| **`§21.5 #4`** (`QA-051` error wording) | **Verified Fixed (Linux CLI)** | `src/migrate.blood:2451`; `existing_f\` emits `"destination ends with a path separator ('/' or '\\') but exists as a non-directory"`. |
+| **`QA-049` / `QA-051` / `QA-053` / `QA-054` / `QA-055` / `§18.4`** | **All Pass (`40/40` CLI)** | `30/30` target guardrail probes + protected source + `trailing \` + `add-dir` + `C:` / `:` shards + same-FS & `EXDEV` `move --force` all passed. |
+| **`QA-050` / `QA-052` / `QA-056`** | **Ready for Native Windows Check** | Audited and unit-tested where portable; runtime Windows NTFS/PowerShell behavior remains `NOT TESTED` on Linux. |
+| **`QA-048`** (Low/Info) | **Still Open / Deferred** | `trailing.safetensors` with 16 binary trailing bytes still returns `rc=0`. |
+
+### 22.4 Cleanup
+Detached worktree `/tmp/mv-qa-afa89c2` and all temporary probe directories removed after verification.
+
+
 

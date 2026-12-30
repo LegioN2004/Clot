@@ -2,13 +2,29 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `4cefe414174564c60a5565385eae9ad32392461f` (`4cefe41`; source commit `25f9119`; CI `52731952693`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–28)  
+**Reviewed Target:** `v0.3.1` (`62fc3bd0` -> `agent/dev` @ `b27d13b4857c73607539076349f080ab04f4b1f3`; CI runs `52737074727` & `52737574032`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–29)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. `Clot` `QA-062`–`QA-068` Re-QA (`agent/dev` @ `4cefe41` / `25f9119`) — **`PASS` | Ready to Bump & Tag `v0.3.1`**
+## 0. `Clot` `v0.3.1` (`b27d13b`) Final Sign-Off — **`PASS` Across All 4 Platforms (incl. Native Windows NTFS)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Verdict (`v0.3.1` / `b27d13b`, see `docs/QA-REPORT.md` Section 29):** **`PASS`** — **zero new bugs**, all `QA-001`–`QA-047` and `QA-049`–`QA-068` closed.
+  - **Independently checked via `git` / `gh`:** Annotated tag `v0.3.1` (`62fc3bd0`) -> `b27d13b` (`v0.3.0` immutable at `a238f7c`); `4cefe41..b27d13b` is CI-only (`.github/workflows/ci.yml` `+68/-12` adding live NTFS smoke probes for `QA-062`–`QA-066`); GitHub Release `Clot v0.3.1` (`Latest`) published.
+  - **CI Run [`52737074727`](https://github.com/LegioN2004/Clot/actions/runs/52737074727) (`agent/dev`, `1m56s`) & Run [`52737574032`](https://github.com/LegioN2004/Clot/actions/runs/52737574032) (`v0.3.1` tag, `2m12s`):** **All 4 platforms `success`:** `ubuntu-24.04` (`57s`/`55s`), `ubuntu-24.04-arm` (`53s`/`55s`), `macos-15` APFS (`1m38s`/`1m1s`), `windows-latest` NTFS (`1m51s`/`2m8s`, strict symlink allowlist + live `QA-062`–`QA-066` probes).
+  - **External user-supplied native Windows `x86_64-pc-windows-msvc` (NTFS) run at `b27d13b`:** **`101 PASS, 0 FAIL, 2 BLOCKED`** (Developer Mode off); `load`/`check`/`lint` `0` err/warn (`7` advice), VM `3/3`, release `clot.exe` `2,748,928` B (`--version` -> `0.3.0`), `blood test` `51/77` (`26` symlink-only `IoError`), `phase0` `17/19` (`T6/T7` & `T9`), `blood bench` `6/6` (RSS `3.9–9.6 MiB`). Verified `QA-062` real non-creation (`created=[]`), `QA-063` `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`, `QA-064` 8-variant dedup, `QA-065` empty `-i ""`/`-c ""`, `QA-066` 19 shard rejections, `QA-068` help warning, plus Round 3 8.3 short path (`OLLAMA~1\blobs\short83.gguf` refused `rc=1`), spaces in paths, and Unicode/CJK paths.
+- **Minor Non-Blocking Release-Hygiene Notes (for Next Release `v0.3.2` / `v0.4.0`):**
+  - `package.blood` (`version: "0.3.0"`) and `CLOT_VERSION` (`src/model.blood:4`, `"0.3.0"`) intentionally stayed at `0.3.0` on tag `v0.3.1` (do **not** rewrite tag `v0.3.1`; bump both to match the next release tag).
+  - GitHub Actions emits a non-blocking Node.js 20 deprecation annotation for `actions/checkout@v4` (forced onto Node.js 24).
+- **Unchanged Deferrals:** `QA-048` (Safetensors binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
+- **Cross-Platform Manual Check Status:** No further manual hardware runs needed for `v0.3.1`; defer next manual matrix until `v0.4.0` / Issue #3.
+
+---
+
+### 0.0 Prior Verdict (Superseded by Section 0 Above): `Clot` `QA-062`–`QA-068` Re-QA (`agent/dev` @ `4cefe41` / `25f9119`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -25,7 +41,7 @@
 
 ---
 
-### 0.0 Prior Verdict (Superseded by Section 0 Above): Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA
+### 0.1 Prior Verdict (Superseded by Section 0 Above): Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

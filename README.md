@@ -1,4 +1,12 @@
-# Clot
+# 🩸 Clot
+
+**Stop bleeding disk space on the same 47 GB llama wearing three different trench coats.**
+
+Somewhere on your SSD right now, Ollama, LM Studio, and Hugging Face are quietly hoarding *identical* copies of the exact same model weights — and your NVMe is footing the bill. **Clot** is the tiny, slightly dramatic cure. Written in **Blood**, of course. *(No, really.)*
+
+---
+
+### The Serious Part
 
 **Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`), zero FFI, and OS subprocesses solely for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3)).
 
@@ -7,7 +15,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 > **Pre-Alpha Language & Integrity Disclaimer:**
 > - Clot (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status (`v0.3.0`):** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` + `v0.3.0` (`afa89c2`, `fe36b1e`) closed **`QA-001`–`QA-047` and `QA-049`–`QA-058`** (**`QA-048`** remains open/deferred Low/Info) with **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; documented Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist). Automated 4-platform CI (`.github/workflows/ci.yml`) passed at `63b264d` (run `52696770825`) and `fe36b1e` (run `52697448295`); awaiting final `v0.3.0` reconciliation sign-off before tagging.
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). **`v0.3.0`** (pre-rename baseline) passed final 4-platform QA sign-off (`origin/agent/qa @ 94bb0fc`, §26; **`QA-001`–`QA-047` and `QA-049`–`QA-061` closed**, **`QA-048`** open/deferred Low/Info; Windows Release Hold lifted with Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist) and is tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0), CI runs `52699703921` & `52716552771`). The **`Clot` rename** (`10b4991`, `agent/dev`) passed all local gates and 4-platform CI ([run `52727207209`](https://github.com/LegioN2004/Clot/actions/runs/52727207209)).
 
 ---
 
@@ -38,7 +46,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 - **Extended Formats, Config & Watch Workflows (`v0.3.0`):**
   - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
-  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, and isolated CLI smoke checks (all green on run `52696770825` @ `63b264d`).
+  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI smoke checks (all green on `10b4991`, run `52727207209`).
 
 ---
 
@@ -235,6 +243,51 @@ Flags: `-p, --path DIR`, `--min-free-bytes BYTES` (default `1073741824` = 1 GiB)
 
 ---
 
+### `clot share`
+
+Safely deduplicate byte-identical models across directories via hard links (or `--symlink` across devices). **Defaults to `--dry-run`**; requires explicit `--apply` or `--yes`. Protects Ollama/HF blobs unless explicitly opted in, re-verifies BLAKE3/SHA-256 before linking, and records a pre-mutation rollback WAL.
+
+```sh
+# Preview planned deduplication links (dry-run default)
+clot share
+
+# Apply with retained .clot-bak-* backup link for instant inode-swap rollback
+clot share --apply --keep-backup
+
+# Share a single duplicate group using symlinks
+clot share --blake3 <64-hex> --symlink --apply
+```
+
+Flags: `-p, --path DIR`, `--live`, `--dry-run`, `--apply`, `--yes`, `--symlink`, `--keep-backup`, `--prune-backup`, `--allow-mutable-alias`, `--allow-symlink-replace`, `--blake3 DIGEST`, `--concurrency N`, `--watch`, `--interval-ms MS`, `--max-cycles N`.
+
+---
+
+### `clot rollback <TX_ID>`
+
+Restore a deduplicated file from a `clot share` rollback transaction (instant backup inode swap when `.clot-bak-*` is retained, or verified canonical copy fallback if pruned).
+
+```sh
+clot rollback <tx_id>
+```
+
+---
+
+### `clot move <SOURCE> <DESTINATION>`
+
+Safely relocate a model file or atomic llama.cpp split-shard group (same-FS `link_os` + `remove_os`, or cross-FS `EXDEV` 2-phase copy + on-disk BLAKE3 re-read verify + commit with capacity gating). **Defaults to `--dry-run`**; requires explicit `--apply` or `--yes`.
+
+```sh
+# Preview move plan (dry-run default)
+clot move /path/to/model.gguf /mnt/models/
+
+# Execute move (refuses overwrite unless --force)
+clot move /path/to/model.gguf /mnt/models/ --apply
+```
+
+Flags: `--dry-run`, `--apply`, `--yes`, `--force`, `--break-hardlink`, `--allow-partial-shard`, `--reserve-bytes BYTES`.
+
+---
+
 ## Configuration & Index Paths
 
 Precedence order:
@@ -270,4 +323,4 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.0` Windows hold lifted, 4-platform CI green) |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.0` tagged at `a238f7c`, `Clot` rename `10b4991` CI green) |

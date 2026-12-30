@@ -50,9 +50,35 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 
 ---
 
+## Fast Build & Run Times (Verified CI Benchmarks)
+
+Zero caches. Fresh runners. Toolchain downloaded from scratch. Clot still builds, lints, tests, and smoke-checks across **4 platforms** faster than most projects finish `npm install`.
+
+**Official `v0.3.2` tag CI run [`52790512101`](https://github.com/LegioN2004/Clot/actions/runs/52790512101)** (`f33d291`, standalone `clot` CLI, cold GitHub-hosted runners):
+
+| Platform | Total Job | Install Blood `0.0.25` | Load + Check + Lint | Tests + VM | `phase0` | `--opt 3` Build + Smoke |
+|---|---:|---:|---:|---:|---:|---:|
+| **Linux `x86_64`** (`ubuntu-24.04`) | **`46s`** | `2s` | `3s` | `22s` | `3s` | **`12s`** |
+| **Linux `arm64`** (`ubuntu-24.04-arm`) | **`51s`** | `3s` | `3s` | `21s` | `5s` | **`15s`** |
+| **macOS `arm64`** (`macos-15` APFS) | **`1m21s`** | `2s` | `4s` | `40s` | `13s` | **`13s`** |
+| **Windows `x86_64`** (`windows-latest` NTFS) | **`1m53s`** | `4s` | `5s` | `11s` *(VM + reg)* | — *(49s full suite)* | **`27s`** *(incl. NTFS battery)* |
+
+*Push CI run [`52785099378`](https://github.com/LegioN2004/Clot/actions/runs/52785099378) (`f33d291`) was even snappier: **`39s`** Linux `arm64`, **`43s`** Linux `x86_64` (both **`10s`** release build + smoke), and **`1m19s`** macOS `arm64` (`16s` build + smoke; Windows `2m11s`, `31s` build + NTFS smoke). CI covers the standalone `clot` CLI; `clot-desktop` is not yet wired into `ci.yml`.*
+
+**Binary Footprint & Runtime Highlights** (see [`docs/PROGRESS.md`](docs/PROGRESS.md) for full methodology and `tmpfs` caveats):
+
+- **Release CLI binary (`target/clot` `0.3.2`, Linux `x86_64`):** **`2.60 MiB`** (`2,726,304` B) — links `libc.so.6` only (zero GUI deps, zero external `pkg/*` deps, zero FFI).
+- **Startup latency (`v0.1.x` WSL2 Ryzen 5 3500U, `tmpfs`, 20 runs):** `--version` median **`1.48 ms`**, `list --json` (`10` entries) median **`1.88 ms`**.
+- **Large-file & memory behavior (`v0.1.x` WSL2, `tmpfs`):** sparse `2 GiB` GGUF `inspect --json` in **`3.49 ms`** / **`3.69 MiB`** peak RSS (`1,120 B` parsed); streaming `512 MiB` hash in **`4.52 MiB`** peak RSS (`1 MiB` constant buffer).
+- **Throughput (`blood bench -O3`, `v0.3.0` WSL2, `tmpfs`):** `XXH64` **`12,559.8 MB/s`**, `BLAKE3` **`1,835.1 MB/s`**, `SHA-256` **`1,711.7 MB/s`**, `GGUF parse` **`503.3 MB/s`**.
+
+> **TODO — Local Maintainer Benchmarks:** Non-CI local build times, binary sizes, and runtime benchmarks are tracked in [Issue #4](https://github.com/LegioN2004/Clot/issues/4) and will be added here once collected on the maintainer's hardware.
+
+---
+
 ## Prerequisites & Build Instructions
 
-Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required.
+Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `workspace.blood` and `phase0/package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required for the CLI.
 
 ```sh
 # Ensure Blood 0.0.25 is on PATH
@@ -341,11 +367,11 @@ Example `config.json` (`schema_version: 1`):
 | Document | Purpose |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
-| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and `share`/`rollback`/`move` protocol design |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0`–`v0.3.2` extended formats & 4-platform CI, and `v0.4.0+` |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`, plus proposed `ADR-010` for Issue #3) |
-| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
+| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8) |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & backlog: `v0.1.0`–`v0.3.2` shipped, `v0.4.0` Native Desktop GUI (`feature/desktop-gui`), and deferred `v0.5.0+` items |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-011`, incl. proposed `ADR-010` for Issue #3 and `ADR-011` Blood UI exception) |
+| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A Blood UI findings (§5) |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest release: `v0.3.2` `f33d291`, §30 **`PASS`**; `ADR-010` proposed) |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (released `v0.3.2` `f33d291` §30 **`PASS`**; `v0.4.0` `feature/desktop-gui` `ca7d072` awaiting QA §31 review) |

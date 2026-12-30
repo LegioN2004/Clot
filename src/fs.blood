@@ -1016,13 +1016,15 @@ pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
     }
 }
 
-priv fn win_drive_letter(path: str) -> Option<u8> {
-    if path.len() >= 2 && path.byte(1) == ':' {
-        let c = path.byte(0)
+/// Extract an uppercase ASCII drive letter from a Windows drive or extended-length path (`\\?\C:\...`).
+pub fn win_drive_letter(path: str) -> Option<u8> {
+    let p = modelvault.model.strip_win_extended_prefix(path)
+    if p.len() >= 2 && p.byte(1) == ':' {
+        let c = p.byte(0)
         let is_upper = c >= 'A' && c <= 'Z'
         let is_lower = c >= 'a' && c <= 'z'
         if is_upper || is_lower {
-            if path.len() == 2 || path.byte(2) == '\\' || path.byte(2) == '/' {
+            if p.len() == 2 || p.byte(2) == '/' {
                 let upper: u8 = if is_lower { c - 32 } else { c }
                 return .Some(upper)
             }

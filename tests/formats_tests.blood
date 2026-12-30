@@ -503,12 +503,21 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
     assert !modelvault.fs.parse_win_driveinfo_line("bad output").available
     assert !modelvault.fs.parse_win_driveinfo_line("10 20").available
 
+    // QA-057: win_drive_letter handles standard and Windows extended-length paths.
+    assert modelvault.fs.win_drive_letter("C:\\models") == .Some('C')
+    assert modelvault.fs.win_drive_letter("c:/models") == .Some('C')
+    assert modelvault.fs.win_drive_letter("\\\\?\\C:\\custom_ol\\x.gguf") == .Some('C')
+    assert modelvault.fs.win_drive_letter("//?/d:/models") == .Some('D')
+    assert modelvault.fs.win_drive_letter("\\\\?\\UNC\\srv\\share") == .None
+    assert modelvault.fs.win_drive_letter("/tmp/models") == .None
+    assert modelvault.fs.win_drive_letter("C:rel.gguf") == .None
+
     provide {
         std.sys.MemFs,
         std.sys.Env.Empty,
         std.sys.Clock.Live,
     } {
-        // QA-053: config add-dir deduplicates C:\dir, C:\dir\, and C:/dir/.
+        // QA-053: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, and c:\dir.
         let g = modelvault.ops.GlobalOptions { config: .Some("/wcfg/modelvault.json") }
         let r1 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:\\dir" }, g)?
         assert r1.added
@@ -516,7 +525,9 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
         assert !r2.added
         let r3 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:/dir/" }, g)?
         assert !r3.added
-        assert r3.config.custom_dirs.len() == 1
+        let r4 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "c:\\dir" }, g)?
+        assert !r4.added
+        assert r4.config.custom_dirs.len() == 1
 
         // QA-054: is_safe_shard_rel_name rejects Windows drive-relative paths and NTFS ADS colons.
         std.sys.Fs.make_dir_all("/bad_drive")?

@@ -132,8 +132,8 @@ priv fn is_ascii_alpha(c: u8) -> bool {
 }
 
 priv fn with_leading_slash(path: str) -> str {
-    let slashes = modelvault.model.normalize_slashes(path)
-    let p = modelvault.model.normalize_slashes(std.path.normalize(slashes))
+    let clean = modelvault.model.strip_win_extended_prefix(path)
+    let p = modelvault.model.strip_win_extended_prefix(std.path.normalize(clean))
     if p.starts_with("/") {
         return p
     }
@@ -651,12 +651,12 @@ priv fn refresh_index_paths_inner(
     let new_norms: Vec<str> = []
     let new_canons: Vec<str> = []
     for i in 0..old_paths.len() {
-        let on = std.path.normalize(old_paths[i])
-        old_canons.push(resolve_parent_plus_leaf(on))
+        let on = modelvault.model.normalize_slashes(std.path.normalize(old_paths[i]))
+        old_canons.push(modelvault.model.normalize_slashes(resolve_parent_plus_leaf(on)))
         old_norms.push(on)
         if drop_overwritten {
-            let nn = std.path.normalize(new_paths[i])
-            new_canons.push(resolve_parent_plus_leaf(nn))
+            let nn = modelvault.model.normalize_slashes(std.path.normalize(new_paths[i]))
+            new_canons.push(modelvault.model.normalize_slashes(resolve_parent_plus_leaf(nn)))
             new_norms.push(nn)
         }
     }
@@ -665,8 +665,8 @@ priv fn refresh_index_paths_inner(
     let updated_entries: Vec<modelvault.model.ModelEntry> = []
     for e in move idx.entries {
         let matched: Option<u64> = .None
-        let e_norm = std.path.normalize(e.path)
-        let e_canon = resolve_parent_plus_leaf(e_norm)
+        let e_norm = modelvault.model.normalize_slashes(std.path.normalize(e.path))
+        let e_canon = modelvault.model.normalize_slashes(resolve_parent_plus_leaf(e_norm))
         for i in 0..old_norms.len() {
             if e_norm == old_norms[i] || e_canon == old_canons[i] {
                 matched = .Some(i)
@@ -726,6 +726,27 @@ priv fn refresh_index_paths_inner(
         }
         updated_entries.push(move e)
     }
+    let updated_diags: Vec<modelvault.model.ScanDiagnostic> = []
+    if drop_overwritten {
+        for d in move idx.diagnostics {
+            let d_norm = modelvault.model.normalize_slashes(std.path.normalize(d.path))
+            let d_canon = modelvault.model.normalize_slashes(resolve_parent_plus_leaf(d_norm))
+            let d_overwritten = for j in 0..new_norms.len() {
+                if d_norm == new_norms[j] || d_canon == new_canons[j] {
+                    break true
+                }
+            } else {
+                false
+            }
+            if d_overwritten {
+                changed = true
+            } else {
+                updated_diags.push(move d)
+            }
+        }
+    } else {
+        updated_diags = idx.diagnostics
+    }
     if !changed {
         return false
     }
@@ -735,7 +756,7 @@ priv fn refresh_index_paths_inner(
         updated_at_ns: std.sys.Clock.wall().ns,
         roots: idx.roots,
         entries: updated_entries,
-        diagnostics: idx.diagnostics,
+        diagnostics: updated_diags,
     }
     match try modelvault.index.save_index(index_path, next_idx, false) {
         .Ok(()) => true
@@ -2427,7 +2448,7 @@ pub fn run_move(
         if dst_lstat_opt.is_some() {
             fail modelvault.model.ModelVaultError.SafetyRefused {
                 path: norm_dst,
-                reason: "destination ends with '/' but exists as a non-directory",
+                reason: "destination ends with a path separator ('/' or '\\') but exists as a non-directory",
             }
         }
         dst_is_dir = true

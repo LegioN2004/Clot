@@ -1316,6 +1316,18 @@ test "v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash,
         )?
         assert sh41.applied_count == 1
         let bak41 = sh41.actions[0].backup_path.clone()
+        // QA-058: Allocate bak41_swap while original bak41 still exists so overlayfs
+        // cannot reuse the unlinked inode when replacing bak41 later.
+        let orig_bak_id = modelvault.model.FileIdKey.from_stat(
+            std.sys.Fs.stat_os(std.path.OsPath.from_str(bak41))?,
+        )
+        let bak41_swap = "${bak41}.swap_tmp"
+        mig_write_file(bak41_swap, payload)?
+        let swap_bak_id = modelvault.model.FileIdKey.from_stat(
+            std.sys.Fs.stat_os(std.path.OsPath.from_str(bak41_swap))?,
+        )
+        assert orig_bak_id is .Some(_) && swap_bak_id != orig_bak_id
+
         std.sys.Fs.remove_os(std.path.OsPath.from_str(bak41))?
         std.sys.Fs.symlink(ext41, bak41)?
 
@@ -1328,7 +1340,10 @@ test "v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash,
 
         // Regular-file swap with matching bytes but wrong inode must also be refused.
         std.sys.Fs.remove_os(std.path.OsPath.from_str(bak41))?
-        mig_write_file(bak41, payload)?
+        std.sys.Fs.rename_os(
+            std.path.OsPath.from_str(bak41_swap),
+            std.path.OsPath.from_str(bak41),
+        )?
         let rb_ino = try modelvault.migrate.run_rollback(
             modelvault.migrate.RollbackOptions { tx_id: sh41.tx_ids[0].clone() },
             g41,
@@ -1449,6 +1464,10 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
             "C:\\hf\\models--org--repo\\Snapshots\\rev\\m.gguf",
             "\\\\srv\\share\\ollama\\metadata\\x.json",
             "C:\\custom_ol\\manifests-v3\\x.gguf",
+            "\\\\?\\C:\\custom_ol\\manifests-v3\\x.gguf", // QA-057 extended-length drive prefix
+            "//?/C:/custom_ol/manifests-v3/y.gguf", // QA-057 forward-slash extended-length prefix
+            "\\\\?\\c:\\custom_ol\\blobs\\z.gguf", // QA-057 lowercase drive extended-length prefix
+            "\\\\?\\UNC\\srv\\share\\ollama\\metadata\\m.json", // QA-057 extended-length UNC prefix
             "/real_ol/manifests-v3/via_real.gguf", // §18.4 symlink-resolved OLLAMA_MODELS
         ]
         for wt in win_targets {
@@ -1494,17 +1513,20 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
         assert std.sys.Fs.exists(lock_src)?
         assert !std.sys.Fs.exists(lock_dst)?
 
-        // QA-055: move --apply --force onto an already-indexed destination drops stale dest entry.
+        // QA-055 & §21.5 #1: move --apply --force onto an already-indexed malformed destination
+        // drops both its stale entry and its stale diagnostic.
         std.sys.Fs.make_dir_all("/idx_a")?
         std.sys.Fs.make_dir_all("/idx_b")?
         let p_a = "/idx_a/m1.gguf"
         let p_b = "/idx_b/m2.gguf"
         std.sys.Fs.write_atomic(p_a, mig_valid_gguf(128, 0x33).view_of())?
-        std.sys.Fs.write_atomic(p_b, mig_valid_gguf(64, 0x44).view_of())?
+        std.sys.Fs.write_atomic(p_b, b"NOT_A_GGUF")?
         let _ = modelvault.ops.run_scan(
             modelvault.ops.ScanOptions { paths: ["/idx_a", "/idx_b"], hash: true },
             g,
         )?
+        let idx_before = modelvault.index.load_index("/state/index.json")?
+        assert idx_before.diagnostics.len() >= 1
         let _ = modelvault.migrate.run_move(
             modelvault.migrate.MoveOptions {
                 source: p_a.clone(),
@@ -1517,6 +1539,9 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
         let idx_after = modelvault.index.load_index("/state/index.json")?
         assert idx_after.entries.len() == 1
         assert idx_after.entries[0].path == p_b
+        for di in 0..idx_after.diagnostics.len() {
+            assert idx_after.diagnostics[di].path != p_b
+        }
         let vres = modelvault.ops.run_verify(
             modelvault.ops.VerifyOptions { all: true },
             g,

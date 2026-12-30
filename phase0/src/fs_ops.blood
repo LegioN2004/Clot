@@ -228,8 +228,16 @@ pub fn probe_metadata(file_path: str, dir_path: str) -> MetadataReport needs { s
     let df_total: u64 = 0
     let df_avail: u64 = 0
     let got_win = false
-    if dir_path.len() >= 2 && dir_path.byte(1) == ':' {
-        let dc = dir_path.byte(0)
+    let win_norm = dir_path.replace("\\", "/")
+    let win_cand: view str = if win_norm.starts_with("//?/") {
+        win_norm[4..win_norm.len()]
+    } else if win_norm.starts_with("/?/") {
+        win_norm[3..win_norm.len()]
+    } else {
+        win_norm[0..win_norm.len()]
+    }
+    if win_cand.len() >= 2 && win_cand.byte(1) == ':' && (win_cand.len() == 2 || win_cand.byte(2) == '/') {
+        let dc = win_cand.byte(0)
         if (dc >= 'A' && dc <= 'Z') || (dc >= 'a' && dc <= 'z') {
             let upper_c: u8 = if dc >= 'a' { dc - 32 } else { dc }
             let drive_b = std.bytes.Bytes.with_capacity(1)
@@ -243,19 +251,23 @@ pub fn probe_metadata(file_path: str, dir_path: str) -> MetadataReport needs { s
             std.sys.arg(mut pcmd, ps_script)
             let pout_opt: Option<std.sys.Output> = try std.sys.Process.run(pcmd)
             if pout_opt is .Some(pout) {
-                let parts = pout.stdout.trim().split(" ")
-                let nums: Vec<u64> = []
-                for p in parts {
-                    if !p.is_empty() {
-                        if (try std.num.parse_u64(p)).ok() is .Some(val) {
-                            nums.push(val)
+                let ps_lines = pout.stdout.lines()
+                for li in 0..ps_lines.len() {
+                    let parts = ps_lines[li].trim().split(" ")
+                    let nums: Vec<u64> = []
+                    for p in parts {
+                        if !p.is_empty() {
+                            if (try std.num.parse_u64(p)).ok() is .Some(val) {
+                                nums.push(val)
+                            }
                         }
                     }
-                }
-                if nums.len() >= 2 {
-                    df_total = nums[0]
-                    df_avail = nums[1]
-                    got_win = true
+                    if nums.len() >= 2 {
+                        df_total = nums[0]
+                        df_avail = nums[1]
+                        got_win = true
+                        break
+                    }
                 }
             }
         }

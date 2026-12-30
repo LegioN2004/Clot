@@ -719,19 +719,22 @@ priv fn root_in_list(
     mut dir_cache: std.SecureMap<str, str>,
 ) -> bool needs { std.sys.Fs } {
     if path.is_empty() { return false }
-    let cand_lex = std.path.normalize(path)
-    let cand_canon = resolve_path_with_ancestor_fallback(cand_lex, mut dir_cache)
+    let cand_lex = modelvault.model.normalize_slashes(std.path.normalize(path))
+    let cand_canon = modelvault.model.normalize_slashes(resolve_path_with_ancestor_fallback(cand_lex, mut dir_cache))
     for i in 0..root_sets.len() {
         if root_sets[i].engine != eng { continue }
-        if cand_lex == root_sets[i].lexical
-            || cand_canon == root_sets[i].canonical
-            || cand_lex == root_sets[i].canonical
-            || cand_canon == root_sets[i].lexical
+        let r_lex = modelvault.model.normalize_slashes(root_sets[i].lexical)
+        let r_canon = modelvault.model.normalize_slashes(root_sets[i].canonical)
+        if cand_lex == r_lex
+            || cand_canon == r_canon
+            || cand_lex == r_canon
+            || cand_canon == r_lex
         {
             return true
         }
         if root_sets[i].broken_target is .Some(bt) {
-            if cand_lex == bt || cand_canon == bt {
+            let r_bt = modelvault.model.normalize_slashes(bt)
+            if cand_lex == r_bt || cand_canon == r_bt {
                 return true
             }
         }
@@ -2719,6 +2722,23 @@ pub fn run_config_show(
     }
 }
 
+priv fn canonical_dir_cmp(path: str) -> str {
+    let norm = modelvault.model.normalize_slashes(
+        modelvault.model.strip_trailing_slashes(std.path.normalize(path)),
+    )
+    if norm.len() >= 2 && norm.byte(1) == ':' {
+        let d = norm.byte(0)
+        if d >= 'A' && d <= 'Z' && (norm.len() == 2 || norm.byte(2) == '/') {
+            let b = std.bytes.Bytes.with_capacity(norm.len())
+            b.push_byte(d + 32)
+            let rest: view str = norm[1..norm.len()]
+            b.push_str(rest)
+            return b.into_str_lossy()
+        }
+    }
+    norm
+}
+
 pub fn run_config_add_dir(
     options: ConfigAddDirOptions,
     global: GlobalOptions,
@@ -2731,15 +2751,12 @@ pub fn run_config_add_dir(
     }
     let config_path = modelvault.index.resolve_config_path(global.config)
     let norm_dir = modelvault.model.strip_trailing_slashes(std.path.normalize(options.path))
-    let cmp_dir = modelvault.model.normalize_slashes(norm_dir)
+    let cmp_dir = canonical_dir_cmp(options.path)
     let lock_opt = modelvault.index.acquire_index_lock(config_path)?
     defer modelvault.index.release_index_lock(move lock_opt)
     let cfg = modelvault.index.load_config_or_default(config_path)?
     let already = for i in 0..cfg.custom_dirs.len() {
-        let existing_cmp = modelvault.model.normalize_slashes(
-            modelvault.model.strip_trailing_slashes(std.path.normalize(cfg.custom_dirs[i])),
-        )
-        if existing_cmp == cmp_dir {
+        if canonical_dir_cmp(cfg.custom_dirs[i]) == cmp_dir {
             break true
         }
     } else {

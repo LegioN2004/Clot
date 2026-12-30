@@ -732,6 +732,38 @@ pub fn strip_trailing_slashes(s: str) -> str {
     }
 }
 
+/// Strip Windows extended-length prefixes (`\\?\`, `//?/`, or post-normalize `/?/`)
+/// when followed by a drive path (`X:` / `X:/`) or `UNC/` prefix (`QA-057`).
+pub fn strip_win_extended_prefix(s: str) -> str {
+    let norm = normalize_slashes(s)
+    let tail_start: u64 = if norm.starts_with("//?/") {
+        4
+    } else if norm.starts_with("/?/") {
+        3
+    } else {
+        return norm
+    }
+    let tail: view str = norm[tail_start..norm.len()]
+    if tail.len() >= 2 && tail.byte(1) == ':' {
+        let d = tail.byte(0)
+        if (d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') {
+            if tail.len() == 2 || tail.byte(2) == '/' {
+                return tail.to_owned()
+            }
+        }
+    }
+    if tail.len() >= 4 && tail.byte(3) == '/' {
+        let u = tail.byte(0)
+        let n = tail.byte(1)
+        let c = tail.byte(2)
+        if (u == 'U' || u == 'u') && (n == 'N' || n == 'n') && (c == 'C' || c == 'c') {
+            let rest: view str = tail[4..tail.len()]
+            return "//$rest"
+        }
+    }
+    norm
+}
+
 /// Returns true iff `s` is a 64-character lowercase/uppercase hexadecimal string.
 pub fn is_hex_64(s: str) -> bool {
     if s.len() != 64 { return false }

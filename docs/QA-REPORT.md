@@ -1693,4 +1693,66 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 
 ### 19.4 Final Recommendation
 
-**Approved to tag/finalize `v0.3.0` (`563efee` / `da3b399`).** All blocking findings across `v0.1.x`, `v0.2.0`, and `v0.3.0` (`QA-001`–`QA-047`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, `PERF-1`) are closed on both Linux `x86_64` and macOS Sequoia `arm64` APFS.
+**Approved to tag/finalize `v0.3.0` (`563efee` / `da3b399`).** All blocking findings across `v0.1.x`, `v0.2.0`, and `v0.3.0` (`QA-001`–`QA-047`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, `PERF-1`) are closed on both Linux `x86_64` and macOS Sequoia `arm64` APFS. *(Superseded for Windows `x86_64` by §20 below.)*
+
+---
+
+## 20. Cross-Platform Consolidated Verification (`563efee`) — Linux `arm64` & macOS `EXDEV` `PASS`, Windows `x86_64` **`FAIL`**
+
+**Tested Target Commit:** `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`, `agent/dev`; source identical at `da3b399`, `f604bac`, and `8d686ad`)  
+**Evidence Provenance:** User-supplied multi-platform consolidated test output (macOS Sequoia `arm64` incl. real APFS `EXDEV`, native OrbStack Linux `arm64`, Rosetta 2 `x86_64-apple-darwin`, and native Windows `x86_64-pc-windows-msvc` NTFS). Not independently executed on those hosts by this Linux `x86_64` QA VM; **all cited source lines and root causes were independently audited against a detached read-only worktree at `563efee` (`/tmp/mv-qa-563efee`)**.  
+**Date:** 2026-12-30  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 20.1 Updated Cross-Platform Verdict Matrix (`563efee`)
+
+| Target Triple | Method | Binary | Suites (`blood test` / VM / `phase0`) | Key Additions / Outcome | Status |
+|---|---|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | **Independent QA** (WSL2, §18) | `2,718,088` B (`0.3.0`) | `75/75`, `3/3` (`cases=8`), `19/19` | `29/29` adversarial CLI battery | **`PASS`** |
+| `aarch64-apple-darwin` | **External Native** (macOS Sequoia `15.8.3`, APFS) | `Mach-O arm64` `2,343,495` B (`0.3.0`) | `75/75`, `3/3` (`cases=8`), `19/19` | Now includes **real APFS `EXDEV` `64 MiB` `.dmg` `move`** (`dev=16777234 -> 16777239`) | **`PASS`** |
+| `aarch64-unknown-linux-gnu` | **External Native** (OrbStack Ubuntu `24.04.5` `aarch64`, `clang 18.1.3`) | `ELF aarch64` stripped `2,202,944` B (`0.3.0`) | `75/75`, `3/3` (`cases=8`), `19/19` | `scan`, `share`, `rollback`, Linux `EXDEV` (`/tmp -> /dev/shm`), `verify --all`, `doctor`, `blood bench` `6/6` | **`PASS`** |
+| `x86_64-apple-darwin` | **External Cross-Build + Rosetta 2** *(not native Intel)* | `Mach-O x86_64` `2.6M` (`0.3.0`) | `NOT TESTED` natively (no `macos-x86_64` Blood tarball) | Full CLI smoke, `QA-042`, SHA-256 parity under `arch -x86_64` | **`PASS (Rosetta 2)`** |
+| `x86_64-pc-windows-msvc` | **External Native** (Win `10.0.26300` `26H2`, NTFS `C:\` & `D:\`, `clang 23.1.7`, MSVC `14.44.35207`) | `2,725,888` B (`0.3.0`) | `46/75` (26 symlink, 3 non-symlink), `3/3` VM, `16/19` `phase0` (`T5` `df`, `T6/T7` & `T9` symlinks), `blood bench` `6/6` | **Release Hold on Windows:** Critical `\` guardrail bypass (`21/23`), `df.exe` `available_bytes: 0`, trailing `\`, open-handle cleanup, `config add-dir` dedup, `C:rel` traversal | **`FAIL`** |
+
+### 20.2 Key Benchmark Parity (`blood bench`, `-O3`, `563efee`)
+
+| Benchmark | macOS `arm64` (median / MB/s / RSS) | Linux `arm64` (median / MB/s / RSS) | Windows `x86_64` (median / MB/s / RSS) |
+|---|---:|---:|---:|
+| `bench_blake3_1mb` | `348,641 ns` / `3,007.6 MB/s` / `2.6 MiB` | `324,851 ns` / `3,227.9 MB/s` / `2.7 MiB` | `551,825 ns` / `1,900.2 MB/s` / `4.8 MiB` |
+| `bench_sha256_1mb` | `366,456 ns` / `2,861.4 MB/s` / `2.5 MiB` | `366,647 ns` / `2,859.9 MB/s` / `2.7 MiB` | `607,750 ns` / `1,725.3 MB/s` / `4.7 MiB` |
+| `bench_xxh64_1mb` | `40,323 ns` / `26,004.3 MB/s` / `2.5 MiB` | `40,703 ns` / `25,761.9 MB/s` / `2.7 MiB` | `82,338 ns` / `12,735.1 MB/s` / `4.7 MiB` |
+| `bench_gguf_parse_header` | `5,124.8 ns` / `1,923.2 MB/s` / `1.7 MiB` | `4,746.5 ns` / `2,076.5 MB/s` / `1.9 MiB` | `18,180 ns` / `542.1 MB/s` / `3.9 MiB` |
+| `bench_index_json_100` | `482,982 ns` / `469.1 MB/s` / `2.6 MiB` | `501,942 ns` / `451.4 MB/s` / `2.5 MiB` | `1,321,825 ns` / `171.4 MB/s` / `4.5 MiB` |
+| `bench_index_json_1000` | `5,013,667 ns` / `452.0 MB/s` / `24.4 MiB` | `4,945,377 ns` / `458.2 MB/s` / `6.6 MiB` | `14,149,700 ns` / `160.1 MB/s` / `9.7 MiB` |
+
+*(Observation: `bench_index_json_1000` peaked at `24.4 MiB` RSS on macOS vs `6.6 MiB` on Linux `arm64` and `9.7 MiB` on Windows `x86_64` — likely allocator/RSS accounting differences.)*
+
+### 20.3 Source-Audited New Findings (`QA-049`–`QA-056`, plus Existing `QA-048` & §18.4 Info)
+
+#### Programming Bugs in ModelVault
+
+| ID | Severity | Platform | Source Location (`563efee`) | Verified Root Cause & Observed Evidence |
+|---|---|---|---|---|
+| **`QA-049`** | **CRITICAL** | Windows `x86_64` *(Release Blocker)* | `src/migrate.blood:130-289` | **`SafetyRefused` guardrail bypass on `\` and drive-letter paths (`21/23` bypassed with `rc=0`).** `with_leading_slash` (`:130-133`), `guardrail_candidates` (`:152-168`), `collect_ollama_root_prefixes` (`:176-204`), `is_ollama_root_internal_str` (`:206-221`), `is_ollama_manifest_or_internal_str` (`:235-244`), `is_ollama_blob_path` (`:255-262`), and `is_hf_*` (`:264-289`) match `/` without normalizing `\` → `/` (and `with_leading_slash` prepends `/` to `C:\...`). Only forward-slash relative paths (`Blobs/rel_x.gguf`, `2/8`) were refused. |
+| **`QA-050`** | **HIGH** | Windows `x86_64` *(Release Blocker)* | `src/fs.blood:1017-1035`, `phase0/src/fs_ops.blood:226-250` | **Mixed code + host-tool bug: POSIX `df -Pk` returns `available_bytes: 0` on Windows.** Scoop's `uutils-coreutils` `df.exe` returns `\Device\HarddiskVolume3 98304 35472 0 100%` (96 MiB EFI volume) for both `C:\` and `D:\`. Breaks `storage`, `doctor` (`low free disk space: 0 B available`), cross-drive `C:\ -> D:\` `EXDEV` `move`, `share --prune-backup` (`canonical_copy`) rollback, `M1 StorageInfo`, and `phase0 T5`. |
+| **`QA-051`** | **HIGH** | Windows `x86_64` | `src/migrate.blood:2306` | **Trailing backslash omitted in `QA-040` check.** `options.destination.trim().ends_with("/")` does not check `ends_with("\\")`, causing `move a.gguf new_dir\ --apply` to fail `I/O error (NotFound)` (`existing_file\` and `ms_out_dir\` passed). |
+| **`QA-052`** | **MEDIUM** | Windows `x86_64` | `src/migrate.blood:2271-2275` | **Same-FS `move` leaves destination hard link behind when `remove_os(source)` fails.** Under a Windows open read handle (`CreateFileW` `GENERIC_READ`, `FILE_SHARE_READ`, no `FILE_SHARE_DELETE`), `link_os` succeeds then `remove_os` fails `Denied` (`rc=1`), but `linked_dsts` is never unlinked (leaving `locked_moved.gguf` behind). |
+| **`QA-053`** | **MEDIUM** | Windows `x86_64` | `src/ops.blood:2733-2743` | **`config add-dir` fails to deduplicate Windows trailing `\`.** `std.path.normalize` leaves `C:\dir` and `C:\dir\` distinct, storing duplicate `custom_dirs` entries. |
+| **`QA-054`** | **MEDIUM** | Windows `x86_64` | `src/formats.blood:1565-1571` | **`is_safe_shard_rel_name` accepts Windows drive-relative paths (`C:rel.safetensors`).** Rejects `/`, `\`, and `..` but not `:` (allows `C:rel.safetensors` and NTFS alternate data stream names). |
+| **`QA-055`** | **LOW** | Cross-Platform (`EXDEV --force`) | `src/migrate.blood:584-650, 2752` | **`move --apply --force` onto an already-indexed destination does not refresh the overwritten destination entry in `VaultIndex`.** `refresh_index_paths` matches only `old_paths` (`sources`). On real macOS APFS `EXDEV` `move --apply --force`, `verify --all` immediately flagged `vol2/m1.gguf` as `modified` (mtime changed by overwrite). |
+| **`QA-056`** | **LOW** | Windows Unit Tests | `tests/cli_e2e_tests.blood:1508`, `tests/formats_tests.blood:455` | **Two non-symlink unit test failures on Windows:** (1) `QA-032` (`other_after == 0` failed `1 != 0`, stale `malformed_gguf` eviction mismatch under Windows separators); (2) `v0.3.0 split-shard GGUF inspect aggregation...` (`assert ci_fault is .Err(_)` failed; `FaultFs` `match_prefix: "/cfg/"` mismatch on Windows config path separators). |
+| **`QA-048`** | **Low/Info** *(Existing)* | macOS / Linux | `src/formats.blood:707, 785-792` | Binary payload trailing bytes past the last tensor's `data_offsets` end remain accepted on macOS (`trailing.safetensors`: `16` extra bytes → `rc=0`). JSON header trailing garbage *is* already rejected (`!root.at_end()`). *(Note: Windows report logged `rc=1` for trailing garbage — confirm test fixture tested binary payload vs header JSON.)* |
+| **§18.4 Info** | **Info** *(Existing)* | macOS / Linux | `src/migrate.blood:176-204` | `collect_ollama_root_prefixes` still does not also push `Fs.resolve(od)`; symlinked non-`ollama`-named `OLLAMA_MODELS -> real_ol` targeting `real_ol/manifests-v3/via_real.gguf` still returned `rc=0` on macOS. |
+
+#### Platform / System Limits & Harness Notes (NOT ModelVault Bugs)
+
+- **Windows symlinks (`SYMLINK_ALLOWED=False`, Developer Mode off, Blood `0.0.25` `ENOSYS`):** Accounts for `26` of `29` root test failures (`IoError (tag 1)`), `2` of `3` `phase0` test failures (`T6/T7`, `T9`), and `2` `BLOCKED` smoke checks (HF cache symlink discovery, `QA-041` symlink backup rejection).
+- **Test-harness key notes (confirmed against `563efee`):** `MoveResult` emits `"moved"` (`src/model.blood:588`), not `"files"`; split-shard GGUF JSON emits `"missing_shards"`, not `"missing_shard_indices"`.
+- **Existing minor note (unverified in this pass):** macOS report notes `scan` human formatter previously printed `[warn:...]` for `DiagnosticSeverity.Info` (`unreferenced_ollama_blob`).
+
+### 20.4 Safety & Environment Notes (Supplied Runs)
+
+- Real user directories untouched across both macOS (`diff -u` exit `0`) and Windows (`LastWriteTimeUtc` identical on `C:\Users\milin\.ollama`; `.lmstudio` and `.cache\huggingface\hub` remained missing).
+- Temporary worktrees, `$WORK` dirs, `.dmg`, and `D:\mv-win-qa-xdev-*` cleaned up; persistent tiny synthetic fixture (`2,817` B) retained at `D:\modelvault-test-models` for manual checks.
+- **Unchanged Untested Scope:** Native `x86_64-apple-darwin` hardware & native `blood test`, HTTP/TLS downloads, user-facing inference benchmarking (`ADR-009`), and native APFS `getattrlist` / Linux `FIEMAP` CoW extent detection (`logical_upper_bound` remains in place).
+

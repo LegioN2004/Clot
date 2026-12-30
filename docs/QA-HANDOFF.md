@@ -2,13 +2,35 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `f33d29110f2677e721d0a46986aa1c93d6441af7` (`0.3.2` polish; CI run `52785099378`; latest release tag `v0.3.1` @ `b27d13b`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–30)  
+**Reviewed Target:** `v0.4.0` GUI milestone baseline — **`NO CANDIDATE AVAILABLE`** (`agent/dev` @ `e69bea5`, `v0.3.2` @ `f33d291`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–31)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Post-`v0.3.1` Hygiene & `0.3.2` Alignment (`agent/dev` @ `f33d291`) — **`PASS`**
+## 0. `v0.4.0` "Native Desktop GUI — Blood UI" Baseline — **`NO CANDIDATE AVAILABLE`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` (and upstream `v0.0.28`) are pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Status (`docs/QA-REPORT.md` Section 31):** **`NO CANDIDATE AVAILABLE`** — no `feature/desktop-gui` branch, PR, or Blood UI prototype/checkpoint exists yet. QA is **not** polling; ending cleanly per Section 12 until a fixed SHA is pushed.
+- **Verified Baseline:**
+  - `origin/agent/dev` @ **`e69bea5533fa5dc7e3240780894a0f38e5882f11`** (`docs(adr): draft ADR-010 for Issue #3 and record released v0.3.2`; CI run `52790955249` queued/in progress at check time, not polled).
+  - **`v0.3.2`** (`60a53fd4` -> **`f33d291`**) is released (`Clot v0.3.2`, Latest; CI run `52790512101` **`success`**, `1m57s`); `v0.3.1` (`b27d13b`) and `v0.3.0` (`a238f7c`) remain immutable; **`v0.4.0` tag is available**.
+  - **Builder priority note:** `e69bea5` just drafted `ADR-010` for Issue `#3` (`df`/PowerShell replacement). Under the new directive, **keep `ADR-010` in the backlog** (do not delete) and reprioritize **"Native Desktop GUI — Blood UI"** (`v0.4.0`) as the active milestone on `feature/desktop-gui`.
+- **Upstream `anomalyco/blood` `pkg/ui` Snapshot:**
+  - Present in pinned **`v0.0.25`**, latest release **`v0.0.28`** (`2026-12-30T09:29:24Z`), and HEAD **`3739253`**.
+  - Required manifest entry: `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }` + companions `abi`, `color`, `gpu`, `motion`, `ui.authority`, `ui.doc`, `ui.handoff`, `ui.render_plan`, `ui.tokens`.
+  - **Platform prereqs (`v0.0.25` `pkg/ui/README.md`):** macOS (Xcode CLT `16.3+`), Linux (**Clang `19+`**, Vulkan driver, `wgpu-native` v29, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig; `ui.run` returns `2` without renderer), Windows (**Experimental**, Win32/D3D12/DirectWrite/DirectComposition/IMM32/UIA).
+  - **QA Linux VM gap (upfront):** `DISPLAY=:99`, `Xvfb`, `xdotool`, `xcb`, `freetype2`, `fontconfig` present; **missing** `wayland-client`, `xkbcommon`, `harfbuzz`, `dbus-1`, `wgpu-native`, and `clang` is `18.1.3` (< `19`).
+- **Expected First Checkpoint from Builder (`feature/desktop-gui`):**
+  1. Reprioritized docs (`AGENTS.md` + scoped Blood UI FFI/callback ADR exception; roadmap/requirements/architecture/decisions/progress/handoff synced; deferred items preserved).
+  2. Exact pinned Blood compiler & `pkg/ui` revision (no floating `HEAD`).
+  3. Phase A prototype (`clot-desktop` separate from standalone `clot` CLI) + `docs/BLOOD-RESEARCH.md` notes + exact SHA & test evidence.
+- **Cross-Platform Matrix (all `NOT TESTED` awaiting candidate):** Linux `x86_64`, Linux `arm64`, macOS `arm64`, Windows `x86_64`, macOS `x86_64` — `BUILD` / `LAUNCH` / `INTERACTIVE TEST` recorded separately (never inferred from headless renders or cross-compilation).
+
+---
+
+### 0.0 Prior Verdict (Superseded as Active Focus by Section 0 Above): Post-`v0.3.1` Hygiene & `0.3.2` Alignment (`agent/dev` @ `f33d291`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -24,7 +46,7 @@
 
 ---
 
-### 0.0 Prior Verdict (Superseded by Section 0 Above): `Clot` `v0.3.1` (`b27d13b`) Final Sign-Off
+### 0.1 Prior Verdict (Superseded by Section 0 Above): `Clot` `v0.3.1` (`b27d13b`) Final Sign-Off
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -40,7 +62,7 @@
 
 ---
 
-### 0.1 Prior Verdict (Superseded by Section 0 Above): `Clot` `QA-062`–`QA-068` Re-QA (`agent/dev` @ `4cefe41` / `25f9119`)
+### 0.2 Prior Verdict (Superseded by Section 0 Above): `Clot` `QA-062`–`QA-068` Re-QA (`agent/dev` @ `4cefe41` / `25f9119`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -57,7 +79,7 @@
 
 ---
 
-### 0.2 Prior Verdict (Superseded by Section 0 Above): Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA
+### 0.3 Prior Verdict (Superseded by Section 0 Above): Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

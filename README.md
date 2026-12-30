@@ -7,11 +7,11 @@ ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI
 > **Pre-Alpha Language & Integrity Disclaimer:**
 > - ModelVault (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. ModelVault uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` (`116079e`) passed Linux `x86_64` QA (macOS APFS smoke check pending before tagging `v0.2.0`); `v0.3.0` is `ready_for_QA` on Linux `x86_64`.
+> - **Mutation Safety & Release Status (`v0.3.0`):** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` + `v0.3.0` (`afa89c2`) closed `QA-001`–`QA-058` with **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; documented Win32 symlink `ENOSYS` / Dev Mode limit). Automated 4-platform CI (`.github/workflows/ci.yml`) is green at `63b264d` (run `52696770825`), awaiting final QA check before tagging `v0.3.0`.
 
 ---
 
-## Features (`v0.1.x` Read-Only Core)
+## Features (`v0.1.x`–`v0.3.0`)
 
 - **Multi-Engine Model Discovery (`scan`, `list`):**
   - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
@@ -33,6 +33,12 @@ ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI
   - Runs environment, index integrity, stale temp-file, symlink/permission traversal, and disk-space checks.
 - **Crash-Consistent Atomic Index:**
   - Persists `VaultIndex` via advisory sibling locking (`index.json.lock`) and `std.sys.Fs.write_durable(..., SyncMode.Ordered)` (`O_EXCL` temp file -> write -> flush -> atomic rename -> dir sync).
+- **Safe Deduplication Sharing, Rollback & Migration (`v0.2.0`: `share`, `rollback`, `move`):**
+  - `share` and `move` default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF immutability guardrails (including Windows `\`, drive-letter, drive-relative, UNC, and `\\?\` extended-length paths), `EXDEV` 2-phase copy+re-read-verify+commit, atomic llama.cpp split-shard group moves, and pre-mutation rollback WALs (`rollback <tx_id>`).
+- **Extended Formats, Config & Watch Workflows (`v0.3.0`):**
+  - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
+- **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
+  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, and isolated CLI smoke checks (all green on run `52696770825` @ `63b264d`).
 
 ---
 
@@ -259,9 +265,9 @@ Example `config.json` (`schema_version: 1`):
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and deferred `share`/`move` design |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0` Read-Only Core, active `v0.1.x` QA remediation, gated `v0.2.0` (`share`/`rollback`/`move`), and `v0.3.0+` |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0` extended formats & 4-platform CI, and `v0.3.0+` |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in ModelVault's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist *(updated at final QA handoff)* |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.0` Windows hold lifted, 4-platform CI green) |

@@ -6,8 +6,8 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Core
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.3.0` — Extended Formats & Workflow Ergonomics (`ready_for_QA` pending gate verification)**  
-> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` (`share`, `rollback`, `move`) passed QA on Linux `x86_64` (`116079e`, `origin/agent/qa` @ `b4970fa`, `QA-035`–`QA-041` closed) and received non-blocking hardening (`2e219a3`); macOS Sequoia APFS `v0.2.0` smoke verification remains pending before tagging `v0.2.0`.
+> **Active Milestone:** **`v0.3.0` — Extended Formats, Workflow Ergonomics & 4-Platform CI (`PASS` — Final QA Check; Tagging Gated on User Approval)**  
+> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` + `v0.3.0` (`afa89c2`, `origin/agent/qa` @ `a4c3199` §22–§23) closed `QA-001`–`QA-058` with **`PASS`** on Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; Win32 symlink `ENOSYS` / Dev Mode limit documented). GitHub Actions 4-platform CI (`.github/workflows/ci.yml`) is green at `63b264d` (run `52696770825`).
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Passing all automated Linux `x86_64` checks moves `v0.1.x` to `ready_for_QA`.
@@ -35,7 +35,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 | **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Implemented (`src/formats.blood`, `src/ops.blood`, `tests/formats_tests.blood`) | **Phase 3: `v0.3.0`** | External QA |
 | **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Implemented via `index.save_config` + bounded polling with `std.sys.Signals` (`ADR-009`) | **Phase 3: `v0.3.0`** | External QA |
 | **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (HTTP/TLS client over raw `std.sys.Net` + unaudited `std.crypto` and inference runner boundary require dedicated ADRs; dev benchmarks remain active) | **Phase 3: `v0.3.0+`** | Dedicated ADRs + audited crypto |
-| **Cross-arch CI & Blood `1.0`** | Automated CI for `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` (`BLOOD_CPU=generic`), `x86_64-apple-darwin`, optional `wasm32-wasip1`/Windows; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | Linux `x86_64` verified; cross-links blocked locally without target sysroots / Apple SDK | **Phase 3: `v0.3.0+`** | External runners / target SDKs + upstream Blood `1.0` milestones |
+| **Cross-arch CI & Blood `1.0`** | Automated CI for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | **4-platform CI green** (`.github/workflows/ci.yml`, run `52696770825` @ `63b264d`); Windows symlink tests & Blood `1.0` upstream pending | **Phase 3: `v0.3.0+`** | Upstream Blood `1.0` milestones |
 
 ---
 
@@ -143,7 +143,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 
 ---
 
-## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`PASS` on Linux `x86_64` @ `116079e`; Hardened @ `2e219a3`; macOS APFS Pending)
+## Phase 2: `v0.2.0` — Safe Interoperability & Migration (`PASS` Cross-Platform — QA Sign-Off @ `a4c3199`)
 
 **Entry Criteria / Dependencies:**
 - `v0.1.x` passes external QA re-verification **and** external `QA-023` macOS Sequoia + real Ollama `0.40.17` sign-off.
@@ -159,15 +159,15 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 3. [x] **`modelvault move` (Same-FS & Cross-FS Migration — `src/migrate.blood`):**
    - Defaults to `--dry-run`; non-clobbering same-FS `link_os` + `remove_os` (`--force` enables `rename_os`); handles `EXDEV` even when `dev` matches; symlink refusal; `nlink > 1` `--break-hardlink` guard; `StorageInfo` capacity gate; Phase A/B/C/D 2-phase copy + `SyncMode.Ordered` + on-disk re-read BLAKE3 check + `FileChangedMidScan` abort; atomic llama.cpp split-shard group moves (`parse_shard_info` reused from `src/discover.blood`).
 4. [x] **`FaultFs` & `SimFs` Cut-Sweep Verification (`tests/migrate_tests.blood`):**
-   - `7/7` `v0.2.0` tests passing (`65/65` total workspace tests), covering `EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`, `StorageInfo.Fixed`, `ShareCutTarget`, `MoveCutTarget` (`sim_fs_cut_sweep`), and CLI `--json` E2E.
+   - `7/7` `v0.2.0` tests passing (`65/65` total workspace tests at `v0.2.0`; `77/77` at `v0.3.0`), covering `EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`, `StorageInfo.Fixed`, `ShareCutTarget`, `MoveCutTarget` (`sim_fs_cut_sweep`), and CLI `--json` E2E.
 5. [x] **CoW Extent Accounting Investigation (`QA-024`, `ADR-008`):**
    - Verified Blood `0.0.25` `std.sys.Stat` and `std.sys.Fs` expose no `st_blocks`, APFS `getattrlist`, or Linux `FIEMAP` primitives; kept `recoverable_bytes_mode: "logical_upper_bound"` pending upstream `std` or approved FFI ADR.
 
 ---
 
-## Phase 3: `v0.3.0+` — Extended Formats, Workflow Ergonomics, Downloads, Inference Benchmarks & Cross-Arch CI (`In Progress — Items 1–2 Implemented`)
+## Phase 3: `v0.3.0+` — Extended Formats, Workflow Ergonomics, Downloads, Inference Benchmarks & Cross-Arch CI (`v0.3.0` QA `PASS` + 4-Platform CI Green; Downloads/Benchmarks Deferred)
 
-**Entry Criteria / Dependencies:** Phase 2 (`v0.2.0`) Linux QA PASS (`origin/agent/qa` @ `b4970fa`), plus explicit Blood `std` / compiler / CI runner capabilities noted per workstream below.  
+**Entry Criteria / Dependencies:** Phase 2 (`v0.2.0`) Linux/macOS/Windows QA PASS (`origin/agent/qa` @ `a4c3199`), plus explicit Blood `std` / compiler capabilities noted per deferred workstream below.  
 **Goal:** Broaden model format inspection, add interactive config and watch workflows, evaluate verified downloads and inference benchmarking, and establish multi-architecture CI as Blood progresses toward `1.0`.
 
 1. [x] **Extended Read-Only Format Inspectors (`inspect` — `src/formats.blood`, `src/ops.blood`):**
@@ -186,8 +186,6 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
    - **Dependencies:** Distinct from dev `blood bench` / `./scripts/bench.sh`; requires explicit runtime integration boundary (local `llama.cpp` / Ollama process adapter or future pure-Blood inference crate) approved via ADR.
    - **Acceptance Criteria:**
      - Reports structured prompt-eval / token-gen throughput (`tok/s`), TTFT, and peak RSS with explicit runtime version and hardware metadata (`--json` + human output), strictly isolated to opt-in user invocation.
-5. **Cross-Architecture CI & Blood `1.0` Readiness:**
-   - **Dependencies:** Target sysroots, Apple SDK linker (`ld64.lld` + SDK for `aarch64-apple-darwin` / `x86_64-apple-darwin` per `docs/BLOOD-RESEARCH.md` Topic 19), native/emulated runners, and upstream Blood releases beyond `0.0.25`.
-   - **Acceptance Criteria:**
-     - Automated CI builds and executes tests on `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` (verifying `BLOOD_CPU=generic` for Armv8.2 compatibility per `.agents/skills/blood/SKILL.md`), and `x86_64-apple-darwin` (plus evaluating `wasm32-wasip1` / Windows feasibility).
-     - Re-evaluate Blood compiler upgrades beyond `0.0.25` and the security audit status of `std.hash.Blake3` / `std.crypto.Sha256` before removing pre-alpha / non-cryptographic disclaimers.
+5. [x] **Cross-Architecture CI (`.github/workflows/ci.yml`) & Blood `1.0` Readiness (ongoing):**
+   - **Done (`902a7f9` + `63b264d`, run `52696770825`):** Zero-bill public-repo GitHub Actions matrix passing on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`arm64`), `macos-15` (`arm64` APFS), and `windows-latest` (`x86_64` NTFS; full `test`/`phase0` informational until Blood supports Win32 symlinks without Developer Mode).
+   - **Remaining upstream:** Re-evaluate Blood compiler upgrades beyond `0.0.25`, native Intel `x86_64-apple-darwin` toolchain availability, Win32 symlink support, and the security audit status of `std.hash.Blake3` / `std.crypto.Sha256` before removing pre-alpha / non-cryptographic disclaimers.

@@ -1913,6 +1913,37 @@ Detached worktree `/tmp/mv-qa-afa89c2` and all temporary probe directories remov
 - **`aarch64-apple-darwin` (APFS) / `aarch64-unknown-linux-gnu` / `x86_64-apple-darwin`:** Prior **`PASS`** at `563efee` (§19–§20); `NOT TESTED` at `afa89c2` (optional final batched smoke check on macOS `arm64` / Linux `arm64` — or via the new free GitHub Actions workflow `.github/workflows/ci.yml` committed on `agent/qa` @ `8a17610` once cherry-picked onto `agent/dev`).
 - **Deferred (unchanged):** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`).
 
+---
+
+## 24. Final `v0.3.0` QA Check & 4-Platform CI Verification (`fe36b1e` / `63b264d`) — **`PASS` (Approved to Tag `v0.3.0`)**
+
+**Reviewed Target Range:** `afa89c2..fe36b1e` (`902a7f9`, `63b264d`, `fe36b1e` — **zero `src/`, `phase0/`, or `tests/` changes** since QA-passed `afa89c2`)  
+**Changed Files (`4`):** `.github/workflows/ci.yml`, `README.md`, `docs/ROADMAP.md`, `docs/HANDOFF.md`  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 24.1 Final Verdict: **`PASS` — Ready to Tag `v0.3.0`**
+
+All 4 primary platforms are now verified green on identical application source (`afa89c2` / `63b264d` / `fe36b1e`) via independent QA, external native Windows runs, and the zero-bill public-repo GitHub Actions matrix ([run `52696770825`](https://github.com/LegioN2004/ModelVault/actions/runs/52696770825)):
+
+| Platform | Runner / Evidence | Status | Duration | Verified Results |
+|---|---|---|---|---|
+| **Linux `x86_64`** | `ubuntu-24.04` (CI `52696770825` @ `63b264d`) + Section 22 | **`PASS`** | `43s` | `load`/`check`/`lint`, `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0` + isolated `scan`/`doctor`/`storage` smoke |
+| **Linux `arm64`** | `ubuntu-24.04-arm` (CI `52696770825` @ `63b264d`) | **`PASS`** | `39s` | `load`/`check`/`lint`, `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0` + isolated `scan`/`doctor`/`storage` smoke |
+| **macOS `arm64` (APFS)** | `macos-15` (CI `52696770825` @ `63b264d`) | **`PASS`** | `1m33s` | `load`/`check`/`lint`, `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0` + isolated `scan`/`doctor`/`storage` smoke |
+| **Windows `x86_64` (NTFS)** | `windows-latest` (CI `52696770825` @ `63b264d`) + Section 23 | **`PASS`** | `2m16s` | `load`/`check`/`lint`, VM `3/3`, `QA-050` (`1/1`), release `0.3.0`, `DriveInfo` (`available_bytes=157511204864` on `D:\a\_temp\mv-win-smoke`), full Windows guardrail CLI smoke battery; informational `51/77` & `17/19` (`26` + `2` symlink-only `ENOSYS` / Dev Mode off) |
+
+### 24.2 Diff & CI Audit (`afa89c2..fe36b1e`)
+- **`902a7f9`:** Cherry-picked `.github/workflows/ci.yml` from `agent/qa` @ `8a17610`. All zero-bill safeguards intact (`if: github.event.repository.private == false`, standard free runners, `permissions: contents: read`, `timeout-minutes: 20`, no artifact/cache uploads, SHA-256-pinned Blood `0.0.25`).
+- **`63b264d`:** Clean CI-only fix creating isolated `cfg`/`state`/`models`, running `scan --path` before `doctor`, and passing `--path "$work"` to `storage` in the Unix job (resolving run `52695889609`'s missing-index `doctor` failure). Zero `src/` changes.
+- **`fe36b1e`:** Docs sync across `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` matches verified QA state and preserves honest deferrals (`QA-048`, `ADR-009`, `QA-024`, Win32 symlinks, Intel macOS native tests). *(Minor note: `docs/HANDOFF.md` cited run `52695889609`'s `available_bytes=157510152192`; run `52696770825` reported `157511204864` — expected ephemeral-runner variance. Run `52697448295` on docs-only `fe36b1e` had `3/4` green with `windows-latest` still `in_progress` at snapshot time.)*
+
+### 24.3 Release Sign-Off
+- **Approved to tag `v0.3.0`** (tagging itself remains gated on explicit user approval).
+- **Optional final local check:** One quick **read-only** smoke check against real `~/.ollama` / `~/.lmstudio` / HF cache (with isolated temp `--index` / `--config`) on your Mac/desktop right before tagging, if desired.
+- **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`), Windows symlink tests (upstream Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
+
+
 
 
 

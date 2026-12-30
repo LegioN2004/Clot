@@ -2,15 +2,57 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`; docs-only sync @ `da3b399`)  
-**Full Report:** `docs/QA-REPORT.md` (§8–§19)  
-**Date:** 2026-12-29  
+**Reviewed Target:** `agent/dev` @ `563efee68a77c07aad2d5281b79ca07849a47ed5` (`563efee`; docs-only sync @ `8d686ad`)  
+**Full Report:** `docs/QA-REPORT.md` (§8–§20)  
+**Date:** 2026-12-30  
 
 ---
 
-## 0. Final `v0.2.0` + `v0.3.0` Release Sign-Off (`agent/dev` @ `563efee` / `da3b399`) — **`PASS`**
+## 0. Cross-Platform Update (`agent/dev` @ `563efee`) — **Linux `x86_64`/`arm64` & macOS `arm64` `PASS` | Windows `x86_64` `FAIL` (Release Hold)**
 
-- **Milestone Decision:** **`PASS` — Approved to Tag/Finalize `v0.3.0`** on **`x86_64-unknown-linux-gnu`** (independently verified in §18) and **`aarch64-apple-darwin` (macOS Sequoia `15.8.3`, case-insensitive APFS)** (user-supplied gate results in §19; not independently run on macOS hardware by this Linux WSL2 container).
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Platform Decisions (`563efee`, see `docs/QA-REPORT.md` §20 — user-supplied consolidated results + independent source audit at `/tmp/mv-qa-563efee`):**
+  - **`x86_64-unknown-linux-gnu` (WSL2, §18):** **`PASS`** (`75/75`, VM `3/3`, `phase0` `19/19`, `29/29` adversarial CLI).
+  - **`aarch64-apple-darwin` (macOS Sequoia `15.8.3`, APFS, §19–§20):** **`PASS`** (`75/75`, VM `3/3`, `phase0` `19/19`, now incl. **real APFS `EXDEV` `64 MiB` `.dmg` `move`**).
+  - **`aarch64-unknown-linux-gnu` (OrbStack Ubuntu `24.04.5` `aarch64`, §20):** **`PASS`** (`75/75`, VM `3/3`, `phase0` `19/19`, `blood bench` `6/6`, Linux `EXDEV` `/tmp -> /dev/shm`).
+  - **`x86_64-apple-darwin` (Cross-Build + Rosetta 2, §20):** **`PASS (Rosetta 2)`** (CLI smoke, `QA-042`, SHA-256 parity; native Intel `blood test` remains `NOT TESTED`).
+  - **`x86_64-pc-windows-msvc` (Win `10.0.26300` `26H2`, NTFS `C:\` & `D:\`, `clang 23.1.7`, MSVC `14.44.35207`, §20):** **`FAIL` — Release Hold for Windows** (`46/75` unit, `3/3` VM, `16/19` `phase0`, `blood bench` `6/6`, `2,725,888` B binary).
+
+### Required Builder Fixes (Windows `x86_64` + Cross-Platform Cleanups)
+
+1. **`QA-049` (CRITICAL — `src/migrate.blood:130-289`):** **Guardrail bypass on Windows `\` and drive paths (`21/23` bypassed with `rc=0`).**
+   - `with_leading_slash` (`:130-133`), `guardrail_candidates` (`:152-168`), `collect_ollama_root_prefixes` (`:176-204`), `is_ollama_root_internal_str` (`:206-221`), `is_ollama_manifest_or_internal_str` (`:235-244`), `is_ollama_blob_path` (`:255-262`), and `is_hf_*` (`:264-289`) match `/` without normalizing `\` → `/` (and `with_leading_slash` prepends `/` to `C:\...`).
+   - **Fix:** Replace `\` with `/` before prefix/substring matching in `with_leading_slash` / `guardrail_candidates` / `collect_ollama_root_prefixes` (handle `C:/...` cleanly without breaking root prefix matching, and also push `Fs.resolve(od)` per §18.4 Info). Add backslash & drive-letter regression tests for both `move` and `share`.
+2. **`QA-050` (HIGH — `src/fs.blood:1017-1035`, `phase0/src/fs_ops.blood:226-250`):** **POSIX `df -Pk` returns `available_bytes: 0` on Windows** (Scoop `uutils-coreutils` `df.exe` reports `\Device\HarddiskVolume3` 96 MiB EFI volume for `C:\` and `D:\`).
+   - Breaks `storage`, `doctor` (`low free disk space: 0 B available`), cross-drive `C:\ -> D:\` `EXDEV` `move`, `share --prune-backup` (`canonical_copy`) rollback, `M1 StorageInfo`, and `phase0 T5`.
+   - **Fix:** Avoid relying on POSIX `df -Pk` on Windows (add a Windows-specific volume-space query path honoring zero-FFI rules / ADR, e.g., PowerShell `[System.IO.DriveInfo]` / CIM fallback or stdlib support if/when available, while keeping `df -Pk` on Unix).
+3. **`QA-051` (HIGH — `src/migrate.blood:2306`):** **Trailing backslash missed (`QA-040` Windows gap).**
+   - `options.destination.trim().ends_with("/")` omits `ends_with("\\")`, causing `move a.gguf new_dir\ --apply` to fail `I/O error (NotFound)`.
+   - **Fix:** Check `ends_with("/") || ends_with("\\")` before normalization.
+4. **`QA-052` (MEDIUM — `src/migrate.blood:2271-2275`):** **Same-FS `move` leaves destination hard link behind when `remove_os(source)` fails** (e.g., Windows open read handle without `FILE_SHARE_DELETE`).
+   - **Fix:** Clean up `linked_dsts` via `remove_quiet_list(linked_dsts.view_of())` on `remove_os` failure (consider multi-shard rollback symmetry if earlier shards were already unlinked).
+5. **`QA-053` (MEDIUM — `src/ops.blood:2733-2743`):** **`config add-dir` fails to deduplicate `C:\dir` vs `C:\dir\`.**
+   - **Fix:** Strip/normalize trailing `/` and `\` consistently before comparing/storing in `run_config_add_dir`.
+6. **`QA-054` (MEDIUM — `src/formats.blood:1565-1571`):** **`is_safe_shard_rel_name` accepts Windows drive-relative paths (`C:rel.safetensors`) and NTFS ADS (`:`).**
+   - **Fix:** Reject `name.contains(":")` alongside `/`, `\`, and `..`.
+7. **`QA-055` (LOW — `src/migrate.blood:584-650, 2752`):** **`move --apply --force` onto an already-indexed destination does not refresh that overwritten destination entry in `VaultIndex`** (flagged `modified` by `verify --all` on real macOS APFS `EXDEV` test).
+   - **Fix:** Update or drop existing `VaultIndex` entries matching overwritten `dests[i]` during `--force` moves.
+8. **`QA-056` (LOW — `tests/cli_e2e_tests.blood:1508`, `tests/formats_tests.blood:455`):** Two non-symlink Windows unit test failures (`QA-032` diagnostic path-separator mismatch `1 != 0`; `FaultFs` `match_prefix: "/cfg/"` mismatch on Windows config path).
+   - **Fix:** Normalize separators in diagnostic comparison and `FaultFs` test rule.
+9. **Optional Non-Blocking Follow-Ups:**
+   - **`QA-048` (Low/Info — `src/formats.blood:707, 785-792`):** Reject binary-payload trailing bytes past tensor `data_offsets` end (`data_offset + max_span_end == file_size`); confirm Windows test fixture tested binary payload vs header JSON.
+   - **§18.4 Info (`src/migrate.blood:176-204`):** Push `Fs.resolve(od)` in `collect_ollama_root_prefixes` so symlinked non-`ollama`-named `OLLAMA_MODELS` roots also block `manifests-v3/` and `metadata/`.
+
+- **Platform Limits (NOT ModelVault bugs):** `26` root + `2` `phase0` (`T6/T7`, `T9`) symlink failures and `2` `BLOCKED` smoke checks on Windows are due to Developer Mode being off (`SYMLINK_ALLOWED=False`) and Blood `0.0.25` returning `ENOSYS` for `Fs.symlink` on Windows.
+- **Test-Harness Key Notes (NOT bugs):** `MoveResult` emits `"moved"` (`src/model.blood:588`), not `"files"`; split-shard GGUF JSON emits `"missing_shards"`, not `"missing_shard_indices"`.
+- **Builder Next Action:** Fix `QA-049`–`QA-056` (plus optional `QA-048` / §18.4 Info) on `agent/dev`, add Windows/backslash regression tests, and mark the new commit SHA `ready_for_QA` for Linux re-QA + external Windows/macOS verification.
+
+---
+
+### 0.0 Prior Verdict: `v0.2.0` + `v0.3.0` Release Sign-Off (`agent/dev` @ `563efee` / `da3b399`) — **`PASS` (Linux `x86_64` & macOS `arm64` APFS)**
+
+- **Milestone Decision:** **`PASS` — Approved to Tag/Finalize `v0.3.0`** on **`x86_64-unknown-linux-gnu`** (independently verified in §18) and **`aarch64-apple-darwin` (macOS Sequoia `15.8.3`, case-insensitive APFS)** (user-supplied gate results in §19; not independently run on macOS hardware by this Linux WSL2 container). *(Superseded for Windows `x86_64` by §0 above.)*
 - **All Blocking Findings Closed (`QA-001`–`QA-047`):**
   - **`QA-042` (High):** **Closed on real case-insensitive APFS** (`9/9` uppercase/mixed-case `move` targets refused; uppercase `Blobs/` `share` skipped).
   - **`QA-043` (Medium):** **Closed on Linux & macOS** (`8/8` Ollama `/blobs/` & configured/env root probes refused).

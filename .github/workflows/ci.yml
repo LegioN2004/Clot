@@ -1,0 +1,326 @@
+name: CI (Free Public-Repo Matrix)
+
+on:
+  push:
+    branches: [agent/dev, main]
+    tags: ["v*"]
+  pull_request:
+    branches: [agent/dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  SHA_LINUX_X86_64: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+  SHA_LINUX_ARM64: "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
+  SHA_MACOS_ARM64: "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
+  SHA_WINDOWS_X86_64: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+
+jobs:
+  unix:
+    name: ${{ matrix.name }}
+    # Strict zero-bill guard: never run on private repos.
+    if: github.event.repository.private == false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64 (ubuntu-24.04)
+            runner: ubuntu-24.04
+            host: linux-x86_64
+          - name: Linux arm64 (ubuntu-24.04-arm)
+            runner: ubuntu-24.04-arm
+            host: linux-arm64
+          - name: macOS arm64 (macos-15 APFS)
+            runner: macos-15
+            host: macos-arm64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang is available
+        run: |
+          set -eu
+          if ! command -v clang >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq clang
+            else
+              echo "clang not found and apt-get unavailable" >&2
+              exit 1
+            fi
+          fi
+          clang --version | head -n 1
+
+      - name: Install verified Blood ${{ env.BLOOD_VERSION }}
+        env:
+          BLOOD_HOST: ${{ matrix.host }}
+        run: |
+          set -eu
+          case "$BLOOD_HOST" in
+            linux-x86_64) expected="$SHA_LINUX_X86_64" ;;
+            linux-arm64) expected="$SHA_LINUX_ARM64" ;;
+            macos-arm64) expected="$SHA_MACOS_ARM64" ;;
+            *) echo "unsupported host: $BLOOD_HOST" >&2; exit 1 ;;
+          esac
+          archive="blood-${BLOOD_VERSION}-${BLOOD_HOST}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          install_dir="$RUNNER_TEMP/blood"
+          tmp="$(mktemp -d "$RUNNER_TEMP/blood-dl.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+
+          (
+            cd "$tmp"
+            grep "  $archive\$" SHA256SUMS.txt > archive.sha256
+            printf '%s  %s\n' "$expected" "$archive" > pinned.sha256
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c archive.sha256
+              sha256sum -c pinned.sha256
+            else
+              shasum -a 256 -c archive.sha256
+              shasum -a 256 -c pinned.sha256
+            fi
+          )
+
+          mkdir -p "$install_dir"
+          tar -xzf "$tmp/$archive" -C "$install_dir"
+          test -x "$install_dir/blood"
+          test -s "$install_dir/std-store/sysroot.k2"
+          echo "$install_dir" >> "$GITHUB_PATH"
+          "$install_dir/blood" --version
+
+      - name: Load, check, and lint
+        run: |
+          set -eu
+          blood load .
+          blood check
+          blood lint
+
+      - name: Run full test suite and VM property tests
+        run: |
+          set -eu
+          blood test
+          blood test --engine vm -k "(VM)"
+
+      - name: Run Phase 0 suite
+        run: |
+          set -eu
+          (cd phase0 && blood load . && blood check && blood lint && blood test)
+
+      - name: Build release binary and run isolated smoke check
+        run: |
+          set -eu
+          blood build modelvault.main --release --opt 3 -o target/modelvault
+          ver="$(./target/modelvault --version)"
+          echo "built version: $ver"
+          work="$(mktemp -d "$RUNNER_TEMP/mv-smoke.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
+            ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json doctor >/dev/null
+          HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
+            ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json storage >/dev/null
+
+  windows:
+    name: Windows x86_64 (windows-latest)
+    # Strict zero-bill guard: never run on private repos.
+    if: github.event.repository.private == false
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang and lld-link are available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Get-Command clang.exe -ErrorAction SilentlyContinue) -and (Test-Path "$llvmBin\clang.exe")) {
+            $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          if (-not (Get-Command clang.exe -ErrorAction SilentlyContinue) -or -not (Get-Command lld-link.exe -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            if (Test-Path "$llvmBin\clang.exe") {
+              $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "$llvmBin;$env:PATH"
+            }
+          }
+          clang --version | Select-Object -First 1
+          lld-link --version | Select-Object -First 1
+
+      - name: Install verified Blood ${{ env.BLOOD_VERSION }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $expected = $env:SHA_WINDOWS_X86_64
+          $archive = "blood-$ver-windows-x86_64.zip"
+          $base = "https://github.com/anomalyco/blood/releases/download/v$ver"
+          $tmp = Join-Path $env:RUNNER_TEMP "blood-dl"
+          $installRoot = Join-Path $env:RUNNER_TEMP "blood"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          $zipPath = Join-Path $tmp $archive
+          $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
+          $installerPath = Join-Path $tmp "install.ps1"
+
+          Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $zipPath
+          Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile $sumsPath
+          Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.ps1" -OutFile $installerPath
+
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "SHA-256 mismatch for ${archive}: expected $expected, got $actual"
+          }
+
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $installerPath `
+            -ArchivePath $zipPath `
+            -ChecksumsPath $sumsPath `
+            -ExpectedSha256 $expected `
+            -InstallRoot $installRoot `
+            -NoPathUpdate `
+            -SkipDoctor
+
+          $binDir = Join-Path $installRoot "bin"
+          if (-not (Test-Path (Join-Path $binDir "blood.exe"))) {
+            throw "Expected blood.exe at $binDir\blood.exe"
+          }
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $binDir "blood.exe") --version
+
+      - name: Load, check, and lint
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood load .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run VM property tests and non-symlink Windows regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood test --engine vm -k "(VM)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood test -k "QA-050"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build release binary and run Windows guardrail / DriveInfo smoke tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood build modelvault.main --release --opt 3 -o target/modelvault.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $bin = Join-Path (Get-Location) "target\modelvault.exe"
+          $work = Join-Path $env:RUNNER_TEMP "mv-win-smoke"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          try {
+            $env:HOME = $work
+            $env:XDG_CONFIG_HOME = Join-Path $work "cfg"
+            $env:XDG_STATE_HOME = Join-Path $work "state"
+            $cfg = Join-Path $env:XDG_CONFIG_HOME "modelvault.json"
+            $idx = Join-Path $env:XDG_STATE_HOME "index.json"
+            New-Item -ItemType Directory -Force -Path $env:XDG_CONFIG_HOME, $env:XDG_STATE_HOME | Out-Null
+            '{"schema_version":1,"ollama_dir":"C:\\custom_ol","custom_dirs":[]}' | Set-Content -Path $cfg -Encoding utf8
+
+            $ver = & $bin --version
+            if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+            Write-Host "built version: $ver"
+
+            # Verify QA-050: DriveInfo returns real non-zero space on the temp dir's drive (C:\)
+            $stRaw = & $bin --config $cfg --index $idx --json storage --path $work
+            if ($LASTEXITCODE -ne 0) { throw "storage failed" }
+            $st = $stRaw | ConvertFrom-Json
+            if ($st.disks.Count -lt 1 -or -not $st.disks[0].space.available -or $st.disks[0].space.available_bytes -le 0) {
+              throw "Expected positive available_bytes on $work, got: $stRaw"
+            }
+            Write-Host "QA-050 $($st.disks[0].path) available_bytes=$($st.disks[0].space.available_bytes)"
+
+            # Verify QA-053: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, c:\dir
+            $cfg2 = Join-Path $work "dedup.json"
+            & $bin --config $cfg2 --json config add-dir "C:\dir" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "add-dir 1 failed" }
+            foreach ($dup in @("C:\dir\", "C:/dir/", "c:\dir")) {
+              $r = (& $bin --config $cfg2 --json config add-dir $dup) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $r.added -ne $false) { throw "QA-053 expected added=false for $dup" }
+            }
+
+            # Verify QA-049 & QA-057: backslash and extended-length guardrail refusals
+            $src = Join-Path $work "src.gguf"
+            $bytes = [byte[]]::new(72)
+            [System.Text.Encoding]::ASCII.GetBytes("GGUF").CopyTo($bytes, 0)
+            [BitConverter]::GetBytes([uint32]3).CopyTo($bytes, 4)
+            [System.IO.File]::WriteAllBytes($src, $bytes)
+            $targets = @(
+              "C:\Users\u\.ollama\models\Blobs\sha256-abc",
+              "C:\custom_ol\manifests-v3\x.gguf",
+              "\\?\C:\custom_ol\manifests-v3\x.gguf",
+              "//?/C:/custom_ol/manifests-v3/y.gguf",
+              "\\?\UNC\srv\share\ollama\metadata\m.json",
+              "Blobs\rel_x.gguf"
+            )
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              foreach ($t in $targets) {
+                $out = (& $bin --config $cfg --index $idx --json move $src $t --apply --force 2>&1) | Out-String
+                if ($LASTEXITCODE -ne 1 -or $out -notmatch "refused unsafe operation") {
+                  throw "Expected guardrail refusal (rc=1) for $t, got rc=$LASTEXITCODE out=$out"
+                }
+              }
+
+              # Verify QA-054: drive-relative and ADS shard rejection
+              $pkg = Join-Path $work "pkg_ads"
+              New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+              '{"weight_map":{"x":"C:rel.safetensors"}}' | Set-Content -Path (Join-Path $pkg "model.safetensors.index.json") -Encoding utf8
+              $outAds = (& $bin --config $cfg --index $idx --json inspect $pkg 2>&1) | Out-String
+              if ($LASTEXITCODE -ne 1 -or $outAds -notmatch "refused unsafe operation") {
+                throw "Expected QA-054 refusal for C:rel.safetensors, got rc=$LASTEXITCODE out=$outAds"
+              }
+            } finally {
+              $ErrorActionPreference = $prevEap
+            }
+
+            # Verify QA-051: trailing backslash creates directory
+            $tbDst = (Join-Path $work "new_tb") + "\"
+            $null = & $bin --config $cfg --index $idx --json move $src $tbDst --apply
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work "new_tb\src.gguf"))) {
+              throw "QA-051 trailing backslash move failed"
+            }
+
+            Write-Host "Windows CLI smoke battery passed"
+          } finally {
+            Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          }
+
+      - name: Run full Windows test suite (informational while Blood 0.0.25 lacks Win32 symlink)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          blood test
+          Write-Host "root blood test exit=$LASTEXITCODE"
+          Push-Location phase0
+          blood load .
+          blood check
+          blood lint
+          blood test
+          Write-Host "phase0 blood test exit=$LASTEXITCODE"
+          Pop-Location

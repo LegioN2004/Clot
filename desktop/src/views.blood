@@ -1,0 +1,599 @@
+namespace clot_desktop
+
+// Native Blood UI view definitions covering Phase B (read-only workflows)
+// and Phase C (dry-run-first share, move, rollback, safe cancel, close guard).
+
+priv const MAX_VISIBLE_MODEL_ROWS: u64 = 250
+
+priv fn active_theme(s: AppState) -> ui.tokens.Theme {
+    if s.dark { .Dark } else { .Light }
+}
+
+priv fn theme_palette(s: AppState) -> ui.Theme {
+    if s.dark { ui.Theme.dark() } else { ui.Theme.light() }
+}
+
+priv fn draw_kv(mut v: ui.View<Msg>, key: str, label: str, val: str, muted: ui.StyleId) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text("${key}_k", label, muted)
+        v.space()
+        v.text("${key}_v", val, ui.StyleId.none())
+    }
+}
+
+priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let busy = is_busy(s)
+    let title_style = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let bar = v.style(ui.Style {
+        bg: .Some(t.surface)
+        pad: ui.Insets.xy(16.0, 10.0)
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+
+    v.row("header", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("app_title", "Clot", title_style)
+        ui.kit.badge(mut v, "ver_badge", "v${clot.model.CLOT_VERSION}", .Neutral, th)
+        v.text("status_txt", s.job_progress, muted)
+        v.space()
+        if busy {
+            ui.kit.spinner(mut v, "job_spin", 14.0, t.accent)
+            let cancel_lbl = if JobKind.is_mutating(s.job_kind) { "Cancel (Safe Step)" } else { "Cancel" }
+            ui.kit.button(mut v, "btn_cancel", cancel_lbl, ui.kit.ButtonStyle { kind: .Danger, size: .Sm, disabled: s.job_status is .Canceling }, th, .CancelJob)
+        } else {
+            ui.kit.button(mut v, "btn_refresh", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .RefreshAll)
+            ui.kit.button(mut v, "btn_scan", "Scan", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, th, .StartScan)
+        }
+        let theme_lbl = if s.dark { "Light" } else { "Dark" }
+        ui.kit.button(mut v, "btn_theme", theme_lbl, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .ToggleTheme)
+    }
+}
+
+priv fn draw_banners(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    if !s.close_blocked_msg.is_empty() {
+        let warn_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(t.accent) })
+        v.row("close_guard", ui.Box { gap: 8.0, align: .Center, style: warn_st }) { mut v =>
+            ui.kit.badge(mut v, "cg_b", "WAIT", .Warn, th)
+            v.label(s.close_blocked_msg)
+        }
+    }
+    if s.job_error is .Some(err_msg) {
+        let err_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0xdc2626u32, 1.0)) })
+        v.col("err_banner", ui.Box { gap: 6.0, style: err_st }) { mut v =>
+            v.row("err_top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "err_badge", "ERROR", .Danger, th)
+                v.label(err_msg)
+                v.space()
+                if !s.tech_detail.is_empty() {
+                    let dl = if s.show_tech_detail { "Hide Details" } else { "Details" }
+                    ui.kit.button(mut v, "btn_tech", dl, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .ToggleTechDetail)
+                }
+                ui.kit.button(mut v, "btn_dismiss", "Dismiss", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .DismissNotice)
+            }
+            if s.show_tech_detail && !s.tech_detail.is_empty() {
+                v.field("tech_copy", "Technical error details", s.tech_detail, ui.FieldSpec {}, { move _ => .Noop })
+            }
+        }
+    } else if !s.notice.is_empty() {
+        let n_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 6.0), radius: 6.0, border_w: 1.0, border: .Some(t.border) })
+        v.row("notice_banner", ui.Box { gap: 8.0, align: .Center, style: n_st }) { mut v =>
+            ui.kit.badge(mut v, "n_badge", "INFO", .Accent, th)
+            v.label(s.notice)
+            v.space()
+            ui.kit.button(mut v, "btn_n_dismiss", "OK", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .DismissNotice)
+        }
+    }
+    if !s.last_copied.is_empty() {
+        v.row("copy_box", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.label("Copy field:")
+            v.field("copy_field", "Copy text field", s.last_copied, ui.FieldSpec {}, { move _ => .Noop })
+        }
+    }
+}
+
+priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let busy = is_busy(s)
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let row_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(10.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(t.border), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06)) })
+    let sel_st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.14)), pad: ui.Insets.xy(10.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(t.accent) })
+
+    v.col("models_tab", ui.Box { gap: 10.0 }) { mut v =>
+        // Controls row: search, filter, sort, hashed scan
+        v.row("model_controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("search_input", "Search models by name, path, or format", s.search, ui.FieldSpec {}, { move q => .SetSearch(move q) })
+            ui.kit.button(mut v, "btn_scan_hash", "Scan + Hash", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .StartScanHashed)
+        }
+        v.row("model_filters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("flt_lbl", "Engine:", muted)
+            let filters: [EngineFilter; 6] = [.All, .Ollama, .LmStudio, .HuggingFace, .LlamaCpp, .Custom]
+            for i in 0..filters.len() {
+                let f = filters[i]
+                let kind = if s.engine_filter == f { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+                ui.kit.button(mut v, "ef_$i", EngineFilter.label(f), ui.kit.ButtonStyle { kind, size: .Sm }, th, .SetEngineFilter(f))
+            }
+            v.space()
+            v.text("srt_lbl", "Sort:", muted)
+            let sorts: [ModelSort; 4] = [.SizeDesc, .Name, .Engine, .ModifiedDesc]
+            for i in 0..sorts.len() {
+                let sk = sorts[i]
+                let kind = if s.sort_by == sk { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+                ui.kit.button(mut v, "sk_$i", ModelSort.label(sk), ui.kit.ButtonStyle { kind, size: .Sm }, th, .SetSort(sk))
+            }
+        }
+
+        // Configured locations summary
+        let root_n = s.config.custom_dirs.len()
+        v.row("roots_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("roots_summary", "Configured custom dirs: $root_n (engine defaults active unless overridden in Settings)", muted)
+            v.space()
+            ui.kit.button(mut v, "btn_add_roots_nav", "Manage Dirs", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .SelectTab(NavTab.index(.Settings)))
+        }
+
+        if !s.has_loaded && busy {
+            v.col("models_loading", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+                v.label("Loading indexed models...")
+            }
+        } else if s.index is .None {
+            v.col("models_empty", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+                v.label("No scan index found yet.")
+                v.text("empty_hint", "Add a model directory in Settings (or use default engine locations) and click Scan.", muted)
+                ui.kit.button(mut v, "btn_empty_scan", "Run First Scan", ui.kit.ButtonStyle { kind: .Primary, disabled: busy }, th, .StartScan)
+            }
+        } else if s.index is .Some(idx) {
+            let indices = filtered_model_indices(s)
+            if idx.diagnostics.len() > 0 {
+                v.row("partial_warn", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    ui.kit.badge(mut v, "pw_b", "PARTIAL", .Warn, th)
+                    v.text("pw_t", "${idx.diagnostics.len()} scan diagnostic(s) recorded — see Storage & Health.", muted)
+                }
+            }
+            if indices.len() == 0 {
+                v.col("models_no_match", ui.Box { style: card_st }) { mut v =>
+                    v.label("No models match the current search/filter (${idx.entries.len()} total indexed).")
+                }
+            } else {
+                let shown = if indices.len() > MAX_VISIBLE_MODEL_ROWS { MAX_VISIBLE_MODEL_ROWS } else { indices.len() }
+                v.text("models_count", "Showing $shown of ${indices.len()} matching (${idx.entries.len()} total entries)", muted)
+                v.scroll("models_scroll", ui.Box { h: .Fixed(360.0), gap: 6.0 }) { mut v =>
+                    for ri in 0..shown {
+                        let e = idx.entries[indices[ri]]
+                        let is_sel = match s.selected_path { .Some(sp) => sp == e.path, .None => false }
+                        let st = if is_sel { sel_st } else { row_st }
+                        let kind_lbl = entry_kind_badge(e)
+                        v.row_ix(ri, ui.Box { gap: 8.0, align: .Center, style: st }) { mut v =>
+                            v.on_click(.SelectModel(e.path.clone()))
+                            v.col("mc_$ri", ui.Box { gap: 2.0 }) { mut v =>
+                                v.label(e.model_name)
+                                v.text("mp_$ri", e.path, muted)
+                            }
+                            v.space()
+                            ui.kit.badge(mut v, "eng_$ri", clot.model.EngineKind.label(e.engine), .Neutral, th)
+                            ui.kit.badge(mut v, "fmt_$ri", clot.model.ModelFormat.label(e.format), .Accent, th)
+                            let kb_tone = if e.gguf_invalid { ui.kit.BadgeTone.Danger } else { ui.kit.BadgeTone.Ok }
+                            let kb_txt = if e.gguf_invalid { "malformed" } else { kind_lbl }
+                            ui.kit.badge(mut v, "kb_$ri", kb_txt, kb_tone, th)
+                            v.label(clot.model.format_bytes_human(e.size_bytes))
+                        }
+                    }
+                    if indices.len() > MAX_VISIBLE_MODEL_ROWS {
+                        v.text("models_trunc", "List capped at $MAX_VISIBLE_MODEL_ROWS rows — refine Search or Engine filter.", muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_details_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(14.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let busy = is_busy(s)
+
+    v.col("details_tab", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("inspect_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("inspect_path", "Model path, package directory, or blake3:<hex>", s.inspect_target, ui.FieldSpec {}, { move p => .InspectPath(move p) })
+            ui.kit.button(mut v, "btn_inspect_run", "Inspect", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartInspectSelected)
+            if !s.inspect_target.is_empty() {
+                ui.kit.button(mut v, "btn_copy_path", "Copy Path", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .CopyText(s.inspect_target.clone()))
+            }
+        }
+        if selected_entry(s) is .Some(e) {
+            v.col("entry_meta", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                draw_kv(mut v, "dm_name", "Model", e.model_name, muted)
+                draw_kv(mut v, "dm_eng", "Engine", clot.model.EngineKind.label(e.engine), muted)
+                draw_kv(mut v, "dm_fmt", "Format", clot.model.ModelFormat.label(e.format), muted)
+                draw_kv(mut v, "dm_kind", "Storage Kind", entry_kind_badge(e), muted)
+                draw_kv(mut v, "dm_size", "Size", clot.model.format_bytes_human(e.size_bytes), muted)
+                let htxt = e.blake3 ?? "not hashed yet (run Scan + Hash)"
+                draw_kv(mut v, "dm_b3", "BLAKE3", htxt, muted)
+                if e.gguf_invalid {
+                    ui.kit.badge(mut v, "dm_bad", "Malformed header reported during scan", .Danger, th)
+                }
+            }
+        }
+        if s.inspect_error is .Some(ie) {
+            v.col("inspect_err_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                let tone = if s.inspect_is_malformed { ui.kit.BadgeTone.Warn } else { ui.kit.BadgeTone.Danger }
+                ui.kit.badge(mut v, "ie_badge", "INSPECT ERROR", tone, th)
+                v.label(ie)
+            }
+        } else if !s.inspect_text.is_empty() {
+            v.col("inspect_out_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                v.row("io_hdr", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.label("Format & Memory Estimate Details")
+                    v.space()
+                    ui.kit.button(mut v, "btn_copy_inspect", "Copy Report", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .CopyText(s.inspect_text.clone()))
+                }
+                v.text("io_note", "Memory estimates reflect explicit assumptions (default ctx/4096, F16 KV, batch 512) and unaudited pre-alpha checksums.", muted)
+                v.scroll("inspect_scroll", ui.Box { h: .Fixed(260.0), gap: 2.0 }) { mut v =>
+                    let lines = s.inspect_text.lines()
+                    for li in 0..lines.len() {
+                        v.text("il_$li", lines[li], ui.StyleId.none())
+                    }
+                }
+            }
+        } else {
+            v.col("details_empty", ui.Box { style: card_st }) { mut v =>
+                v.label("Select a model in Models or enter a file/package path above to inspect GGUF, Safetensors, ONNX, MLX, or split-shard metadata.")
+            }
+        }
+    }
+}
+
+priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let busy = is_busy(s)
+
+    v.col("dups_tab", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("dups_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "btn_run_dups", "Find Verified Duplicates", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartDuplicates)
+            ui.kit.button(mut v, "btn_dups_to_ops", "Open Share / Move", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .SelectTab(NavTab.index(.Operations)))
+            v.space()
+            v.text("dups_honest", "Byte-identical BLAKE3 required (never matches by name or quantization).", muted)
+        }
+        if s.duplicates is .None {
+            v.col("dups_empty", ui.Box { style: card_st }) { mut v =>
+                v.label("Click 'Find Verified Duplicates' to run size -> XXH64 prefilter -> full streaming BLAKE3 verification.")
+            }
+        } else if s.duplicates is .Some(dr) {
+            v.col("dups_summary", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                draw_kv(mut v, "ds_rec", "Potential reclaimable (${dr.recoverable_bytes_mode})", clot.model.format_bytes_human(dr.total_recoverable_bytes), muted)
+                draw_kv(mut v, "ds_hl", "Hard-linked groups / duplicate files", "${dr.hard_linked_groups.len()} / ${dr.total_duplicate_files}", muted)
+                draw_kv(mut v, "ds_skip", "Skipped changed mid-scan", "${dr.skipped_changed_files}", muted)
+                v.text("ds_note", "Note: logical_upper_bound does not measure APFS/Btrfs/ZFS CoW clone extents; actual freed space may be lower.", muted)
+            }
+            v.scroll("dups_scroll", ui.Box { h: .Fixed(300.0), gap: 8.0 }) { mut v =>
+                if dr.duplicate_groups.len() == 0 {
+                    v.label("No byte-identical duplicate copies found.")
+                }
+                for gi in 0..dr.duplicate_groups.len() {
+                    let g = dr.duplicate_groups[gi]
+                    v.col_ix(gi, ui.Box { gap: 4.0, style: card_st }) { mut v =>
+                        v.row("dg_h_$gi", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "dg_b_$gi", "DUPLICATE", .Warn, th)
+                            v.label("${g.entries.len()} copies · ${clot.model.format_bytes_human(g.size_bytes)} each")
+                            v.space()
+                            v.text("dg_r_$gi", "save up to ${clot.model.format_bytes_human(g.recoverable_bytes)}", muted)
+                        }
+                        v.text("dg_b3_$gi", "blake3:${g.blake3}", muted)
+                        for pi in 0..g.entries.len() {
+                            let role = if pi == 0 { "canonical (proposed)" } else { "duplicate copy" }
+                            v.text("dg_p_${gi}_$pi", "[$role] ${g.entries[pi].path}", ui.StyleId.none())
+                        }
+                    }
+                }
+                for hi in 0..dr.hard_linked_groups.len() {
+                    let h = dr.hard_linked_groups[hi]
+                    v.col("hl_$hi", ui.Box { gap: 4.0, style: card_st }) { mut v =>
+                        v.row("hl_h_$hi", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "hl_b_$hi", "HARD-LINKED", .Ok, th)
+                            v.label("${h.paths.len()} paths sharing 1 inode · 0 reclaimable bytes")
+                        }
+                        for pi in 0..h.paths.len() {
+                            v.text("hl_p_${hi}_$pi", h.paths[pi], muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_storage_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let busy = is_busy(s)
+
+    v.col("storage_tab", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("st_actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "btn_verify", "Verify All Indexed", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartVerify)
+            ui.kit.button(mut v, "btn_st_refresh", "Refresh Diagnostics", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .RefreshAll)
+        }
+        v.scroll("storage_scroll", ui.Box { h: .Fixed(380.0), gap: 10.0 }) { mut v =>
+            if s.storage is .Some(st) {
+                v.col("st_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                    v.label("Storage Summary")
+                    draw_kv(mut v, "st_log", "Logical model bytes", clot.model.format_bytes_human(st.logical_bytes), muted)
+                    draw_kv(mut v, "st_phy", "Unique physical bytes", clot.model.format_bytes_human(st.unique_physical_bytes), muted)
+                    draw_kv(mut v, "st_hl", "Hard-link savings", clot.model.format_bytes_human(st.hard_linked_saved_bytes), muted)
+                    draw_kv(mut v, "st_rec", "Reclaimable (${st.recoverable_bytes_mode})", clot.model.format_bytes_human(st.recoverable_duplicate_bytes), muted)
+                    for di in 0..st.disks.len() {
+                        let d = st.disks[di]
+                        let cap_txt = if d.space.available {
+                            "${clot.model.format_bytes_human(d.space.available_bytes)} free / ${clot.model.format_bytes_human(d.space.total_bytes)}"
+                        } else {
+                            "Unavailable (not measured — do not treat as 0 bytes)"
+                        }
+                        draw_kv(mut v, "st_d_$di", d.path, cap_txt, muted)
+                    }
+                }
+            }
+            if s.verify is .Some(vr) {
+                v.col("vr_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                    v.label("Verification Result")
+                    draw_kv(mut v, "vr_chk", "Checked", "${vr.checked}", muted)
+                    draw_kv(mut v, "vr_ok", "OK", "${vr.ok}", muted)
+                    draw_kv(mut v, "vr_miss", "Missing", "${vr.missing}", muted)
+                    draw_kv(mut v, "vr_mod", "Modified", "${vr.modified}", muted)
+                    draw_kv(mut v, "vr_hm", "Hash mismatch", "${vr.hash_mismatch}", muted)
+                    draw_kv(mut v, "vr_bad", "Invalid header", "${vr.gguf_invalid}", muted)
+                }
+            }
+            if s.doctor is .Some(dr) {
+                let diag_summary = "Doctor status: ${dr.status} (ok=${dr.summary.ok_count}, warn=${dr.summary.warn_count}, error=${dr.summary.error_count})"
+                v.col("doc_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                    v.row("doc_hdr", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.label(diag_summary)
+                        v.space()
+                        ui.kit.button(mut v, "btn_copy_doc", "Copy Summary", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .CopyText(clot.ops.format_doctor_human(dr)))
+                    }
+                    for ci in 0..dr.checks.len() {
+                        let chk = dr.checks[ci]
+                        let tone = if chk.status == "error" {
+                            ui.kit.BadgeTone.Danger
+                        } else if chk.status == "warn" {
+                            ui.kit.BadgeTone.Warn
+                        } else {
+                            ui.kit.BadgeTone.Ok
+                        }
+                        v.row("dc_$ci", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "dcb_$ci", chk.status, tone, th)
+                            v.label(chk.name)
+                            v.text("dcm_$ci", chk.message, muted)
+                        }
+                    }
+                }
+            }
+            if s.index is .Some(idx) && idx.diagnostics.len() > 0 {
+                v.col("scan_diags_card", ui.Box { gap: 4.0, style: card_st }) { mut v =>
+                    v.label("Scan Diagnostics (${idx.diagnostics.len()})")
+                    for di in 0..idx.diagnostics.len() {
+                        let sd = idx.diagnostics[di]
+                        v.text("sdd_$di", "[${sd.severity}:${sd.code}] ${sd.path} — ${sd.message}", muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let busy = is_busy(s)
+
+    v.scroll("ops_scroll", ui.Box { h: .Fixed(420.0), gap: 12.0 }) { mut v =>
+        // --- Share section ---
+        v.col("share_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+            v.label("Safe Share (Cross-Engine Deduplication)")
+            v.text("sh_desc", "Always preview first. Ollama/HF guardrails, BLAKE3 verification, and rollback WALs remain enforced.", muted)
+            v.row("sh_toggles", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                ui.kit.switch_compact(mut v, "sw_sh_sym", "Symlink", s.share_symlink, .ToggleShareSymlink, th)
+                ui.kit.switch_compact(mut v, "sw_sh_bak", "Keep backup", s.share_keep_backup, .ToggleShareKeepBackup, th)
+                ui.kit.switch_compact(mut v, "sw_sh_mut", "Allow mutable alias", s.share_allow_mutable_alias, .ToggleShareAllowMutable, th)
+                ui.kit.switch_compact(mut v, "sw_sh_sr", "Allow symlink replace", s.share_allow_symlink_replace, .ToggleShareAllowSymlinkReplace, th)
+            }
+            v.field("sh_b3", "Optional BLAKE3 digest filter", s.share_blake3_filter, ui.FieldSpec {}, { move q => .SetShareBlake3(move q) })
+            v.row("sh_btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.button(mut v, "btn_sh_prev", "Preview Share (Dry-Run)", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .PreviewShare)
+                let can_apply = !busy && s.share_preview.is_some()
+                ui.kit.button(mut v, "btn_sh_apply", "Apply Share", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: !can_apply }, th, .ApplyShare)
+                if s.share_preview.is_some() {
+                    ui.kit.button(mut v, "btn_sh_clr", "Clear Preview", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .ClearSharePreview)
+                }
+            }
+            if s.share_preview is .Some(sp) {
+                v.text("sh_prev_sum", sp.summary, ui.StyleId.none())
+                for ai in 0..sp.plan.actions.len() {
+                    let a = sp.plan.actions[ai]
+                    v.text("sh_pa_$ai", "[${a.status}:${a.method}] ${a.duplicate_path} -> ${a.canonical_path} (${a.reason})", muted)
+                }
+            }
+        }
+
+        // --- Move section ---
+        v.col("move_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+            v.label("Safe Move (Relocate Model or Split-Shard Group)")
+            v.text("mv_desc", "Same-FS link+remove (non-clobbering unless Force) or EXDEV 2-phase copy + BLAKE3 re-read verify + commit.", muted)
+            v.field("mv_src", "Source path", s.move_src_input, ui.FieldSpec {}, { move p => .SetMoveSrc(move p) })
+            v.field("mv_dst", "Destination path or directory", s.move_dst_input, ui.FieldSpec {}, { move p => .SetMoveDst(move p) })
+            v.row("mv_toggles", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                ui.kit.switch_compact(mut v, "sw_mv_force", "Force overwrite", s.move_force, .ToggleMoveForce, th)
+                ui.kit.switch_compact(mut v, "sw_mv_bh", "Break hard-link", s.move_break_hardlink, .ToggleMoveBreakHardlink, th)
+                ui.kit.switch_compact(mut v, "sw_mv_ps", "Allow partial shard", s.move_allow_partial_shard, .ToggleMovePartialShard, th)
+            }
+            v.row("mv_btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.button(mut v, "btn_mv_prev", "Preview Move (Dry-Run)", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .PreviewMove)
+                let can_mv = !busy && s.move_preview.is_some()
+                ui.kit.button(mut v, "btn_mv_apply", "Apply Move", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: !can_mv }, th, .ApplyMove)
+                if s.move_preview.is_some() {
+                    ui.kit.button(mut v, "btn_mv_clr", "Clear Preview", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .ClearMovePreview)
+                }
+            }
+            if s.move_preview is .Some(mp) {
+                v.text("mv_prev_sum", mp.summary, ui.StyleId.none())
+                for mi in 0..mp.plan.moved.len() {
+                    let m = mp.plan.moved[mi]
+                    v.text("mv_pm_$mi", "[${m.method}] ${m.source_path} -> ${m.dest_path} (${clot.model.format_bytes_human(m.size_bytes)})", muted)
+                }
+            }
+        }
+
+        // --- Rollback section ---
+        v.col("rb_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+            v.row("rb_hdr", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.label("Rollback Transactions (${s.rollbacks.len()})")
+                v.space()
+                ui.kit.button(mut v, "btn_rb_ref", "Reload Log", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: busy }, th, .RefreshRollbacks)
+            }
+            if s.rollbacks.len() == 0 {
+                v.text("rb_empty", "No recorded rollback transactions adjacent to the active index.", muted)
+            }
+            for ri in 0..s.rollbacks.len() {
+                let entry = s.rollbacks[ri]
+                match entry.tx {
+                    .Some(tx) => {
+                        let mode_desc = if tx.was_symlink {
+                            "symlink_restore"
+                        } else if tx.backup_removed {
+                            "canonical_copy (verified)"
+                        } else {
+                            "backup_inode_swap"
+                        }
+                        let restorable = tx.status != "rolled_back" && tx.status != "failed"
+                        v.row("rb_$ri", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "rbb_$ri", tx.status, if restorable { .Accent } else { .Neutral }, th)
+                            v.col("rbi_$ri", ui.Box { gap: 2.0 }) { mut v =>
+                                v.label("${tx.tx_id} ($mode_desc)")
+                                v.text("rbp_$ri", tx.duplicate_path, muted)
+                            }
+                            v.space()
+                            if restorable {
+                                ui.kit.button(mut v, "btn_rb_$ri", "Rollback...", ui.kit.ButtonStyle { kind: .Danger, size: .Sm, disabled: busy }, th, .RequestRollback(tx.tx_id.clone()))
+                            }
+                        }
+                    }
+                    .None => {
+                        v.row("rbe_$ri", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "rbeb_$ri", "CORRUPT", .Danger, th)
+                            v.text("rbet_$ri", "${entry.file_name}: ${entry.error ?? "unreadable"}", muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_settings_tab(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
+    let busy = is_busy(s)
+
+    v.scroll("settings_scroll", ui.Box { h: .Fixed(420.0), gap: 10.0 }) { mut v =>
+        v.col("cfg_paths_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+            draw_kv(mut v, "cp_cfg", "Config file", s.config_path, muted)
+            draw_kv(mut v, "cp_idx", "Index file", s.index_path, muted)
+            v.text("cp_note", "GUI and CLI share the exact same config/index paths, advisory locks, and atomic write_durable updates.", muted)
+        }
+
+        v.col("cfg_dirs_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+            v.label("Configured Scan Directories (removing does not delete model files)")
+            v.row("add_dir_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("add_dir_input", "Directory path to scan", s.add_dir_input, ui.FieldSpec {}, { move p => .SetAddDirInput(move p) })
+                ui.kit.button(mut v, "btn_pick_folder", "Browse...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .PickFolder)
+                ui.kit.button(mut v, "btn_add_dir", "Add Folder", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy || s.add_dir_input.trim_view().is_empty() }, th, .AddConfiguredDir)
+            }
+            if !s.picker_note.is_empty() {
+                v.text("picker_note", s.picker_note, muted)
+            }
+            if s.whole_drive_warning {
+                v.row("wd_warn", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    ui.kit.badge(mut v, "wd_b", "WARN", .Warn, th)
+                    v.label("Avoid adding whole-drive or filesystem roots (/ or C:\\). Pick a model subfolder instead.")
+                }
+            }
+            if s.config.custom_dirs.len() == 0 {
+                v.text("cd_none", "No custom directories configured yet.", muted)
+            }
+            for di in 0..s.config.custom_dirs.len() {
+                let d = s.config.custom_dirs[di]
+                v.row("cd_$di", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.label(d)
+                    v.space()
+                    ui.kit.button(mut v, "btn_rm_$di", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: busy }, th, .RemoveConfiguredDir(d.clone()))
+                }
+            }
+        }
+
+        v.col("cfg_overrides_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
+            v.label("Engine Root Overrides & Ignore Patterns")
+            v.field("ov_ollama", "Ollama models dir (optional)", s.settings_ollama_dir, ui.FieldSpec {}, { move p => .SetOllamaDir(move p) })
+            v.field("ov_lms", "LM Studio models dir (optional)", s.settings_lmstudio_dir, ui.FieldSpec {}, { move p => .SetLmStudioDir(move p) })
+            v.field("ov_hf", "Hugging Face cache dir (optional)", s.settings_hf_dir, ui.FieldSpec {}, { move p => .SetHfDir(move p) })
+            v.field("ov_lcpp", "llama.cpp models dir (optional)", s.settings_llamacpp_dir, ui.FieldSpec {}, { move p => .SetLlamaCppDir(move p) })
+            v.field("ov_ign", "Ignore patterns (comma-separated globs)", s.settings_ignore, ui.FieldSpec {}, { move p => .SetIgnorePatterns(move p) })
+            ui.kit.button(mut v, "btn_save_cfg", "Save Settings Atomically", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .SaveSettings)
+            for wi in 0..s.config_warnings.len() {
+                v.text("cw_$wi", "[warn] ${s.config_warnings[wi]}", muted)
+            }
+        }
+    }
+}
+
+/// Top-level Blood UI view function shared identically by native Runner and headless Scene tests.
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let t = theme_palette(s)
+    let th = active_theme(s)
+    let root_st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(14.0) })
+    let tab_labels: [str; 6] = ["Models", "Details", "Duplicates", "Storage & Health", "Share / Move", "Settings"]
+
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        draw_header(s, mut v)
+        ui.kit.tabs(mut v, "nav_tabs", tab_labels, NavTab.index(s.tab), .Underline, th, { ix => .SelectTab(ix) })
+        draw_banners(s, mut v)
+
+        match s.tab {
+            .Models => draw_models_tab(s, mut v)
+            .Details => draw_details_tab(s, mut v)
+            .Duplicates => draw_duplicates_tab(s, mut v)
+            .Storage => draw_storage_tab(s, mut v)
+            .Operations => draw_operations_tab(s, mut v)
+            .Settings => draw_settings_tab(s, mut v)
+        }
+
+        // Confirm rollback modal overlay
+        ui.kit.dialog(mut v, "rb_confirm_dialog", s.rollback_confirm_tx.is_some(), "Confirm Rollback", th, .CancelRollbackConfirm) { mut v =>
+            let tx_id = s.rollback_confirm_tx ?? ""
+            v.label("Restore files recorded in rollback transaction '$tx_id'?")
+            v.text("rbc_note", "This modifies the filesystem via atomic backup swap or verified canonical copy.", v.style(ui.Style { color: .Some(t.muted) }))
+            v.row("rbc_btns", ui.Box { gap: 8.0 }) { mut v =>
+                ui.kit.button(mut v, "btn_rb_cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, th, .CancelRollbackConfirm)
+                ui.kit.button(mut v, "btn_rb_confirm", "Confirm Rollback", ui.kit.ButtonStyle { kind: .Danger }, th, .ConfirmRollback)
+            }
+        }
+
+        // Keyboard shortcuts (Ctrl on Linux/Windows maps to cmd; Escape dismisses dialogs/notices)
+        v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .RefreshAll)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if s.rollback_confirm_tx.is_some() { Msg.CancelRollbackConfirm } else { Msg.DismissNotice })
+    }
+}

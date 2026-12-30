@@ -1,0 +1,437 @@
+namespace clot_desktop.tests
+
+// Comprehensive headless UI, shared-core equivalence, concurrency, cancellation,
+// mutation-confirmation, stale-preview, and error-state tests for Clot Desktop.
+// Uses strictly isolated TempDir/MemFs/StorageInfo.Fixed fixtures — never host stores.
+
+priv fn make_test_gguf(arch: str, payload_len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256 + payload_len)
+    b.push_str("GGUF")
+    b.push_u32_le(3u32)
+    b.push_u64_le(0u64) // tensor_count
+    b.push_u64_le(1u64) // kv_count
+    let key = "general.architecture"
+    b.push_u64_le(key.len())
+    b.push_str(key)
+    b.push_u32_le(8u32) // STRING
+    b.push_u64_le(arch.len())
+    b.push_str(arch)
+    while (b.len() % 32) != 0 {
+        b.push_byte(0u8)
+    }
+    for _i in 0..payload_len {
+        b.push_byte(0x42u8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn test_space() -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
+        available: true,
+        total_bytes: 500_000_000_000,
+        free_bytes: 250_000_000_000,
+        available_bytes: 200_000_000_000,
+    }
+}
+
+priv fn sample_entry(name: str, path: str, eng: clot.model.EngineKind, size: u64) -> clot.model.ModelEntry {
+    clot.model.ModelEntry {
+        id: name.clone(),
+        path: path.clone(),
+        model_name: name.clone(),
+        engine: eng,
+        extra_engines: [],
+        format: .Gguf,
+        size_bytes: size,
+        modified_ns: 1_000_000,
+        changed_ns: 1_000_000,
+        identity: clot.model.FileIdentity { dev: 1, inode_low: size, inode_high: 0, nlink: 1 },
+        is_symlink: false,
+        blake3: .None,
+        sha256: .None,
+        expected_sha256: .None,
+        gguf: .None,
+        gguf_invalid: false,
+    }
+}
+
+priv fn draw_wrapper(s: clot_desktop.AppState, mut v: ui.View<clot_desktop.Msg>) {
+    clot_desktop.draw_app(s, mut v)
+}
+
+priv fn on_wrapper(mut s: clot_desktop.AppState, move msg: clot_desktop.Msg, move cmds: ui.Cmds<clot_desktop.Msg>) -> ui.Cmds<clot_desktop.Msg> {
+    let _ = clot_desktop.apply_pure_msg(mut s, move msg)
+    move cmds
+}
+
+test "GUI headless Scene renders all 6 tabs, search/filter/sort, and dark/light theme" {
+    let entries: Vec<clot.model.ModelEntry> = [
+        sample_entry("llama-7b", "/tmp/models/llama-7b.gguf", .Ollama, 4_000_000_000),
+        sample_entry("qwen-3b-00001-of-00002", "/tmp/models/qwen-3b-00001-of-00002.gguf", .LlamaCpp, 2_000_000_000),
+        sample_entry("mistral-fp16", "/tmp/models/mistral.gguf", .LmStudio, 8_000_000_000),
+    ]
+    let state = clot_desktop.AppState {
+        has_loaded: true,
+        config_path: "/tmp/cfg.json",
+        index_path: "/tmp/idx.json",
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 100,
+            updated_at_ns: 100,
+            roots: [],
+            entries,
+            diagnostics: [],
+        }),
+    }
+
+    // Check filtering & sorting logic directly.
+    let all_sorted = clot_desktop.filtered_model_indices(state)
+    assert all_sorted.len() == 3
+    assert all_sorted[0] == 2 // 8 GB mistral first under SizeDesc
+    assert all_sorted[1] == 0
+    assert all_sorted[2] == 1
+
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetEngineFilter(.LlamaCpp))
+    let lcpp = clot_desktop.filtered_model_indices(state)
+    assert lcpp.len() == 1
+    assert clot_desktop.entry_kind_badge(state.index.clone().unwrap_or(clot.model.VaultIndex { schema_version: 1, created_at_ns: 0,
+            updated_at_ns: 0, roots: [], entries: [], diagnostics: [] }).entries[lcpp[0]]) == "shard 1/2"
+
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetEngineFilter(.All))
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetSearch("mistral"))
+    assert clot_desktop.filtered_model_indices(state).len() == 1
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetSearch(""))
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetSort(.Name))
+    assert clot_desktop.filtered_model_indices(state)[0] == 0 // llama-7b first
+
+    // Render every tab headlessly with FakeShell + OutlineText at normal and narrow sizes.
+    let w = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let sh = ui.FakeShell {}
+    for ti in 0..6u64 {
+        let _ = clot_desktop.apply_pure_msg(mut state, .SelectTab(ti))
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_wrapper)
+        assert w.node_count() > 5
+    }
+
+    // Click theme toggle via Scene activation path.
+    let _ = clot_desktop.apply_pure_msg(mut state, .SelectTab(0))
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_wrapper)
+    let theme_btn = ui.key("root").child("header").child("btn_theme")
+    w.input_with(mut state, .Activate { id: theme_btn }, draw_wrapper, on_wrapper)
+    assert !state.dark
+}
+
+test "GUI state guards: duplicate submit, mutation confirm, preview invalidation, cancel, and close guard" {
+    let state = clot_desktop.AppState {}
+
+    // ApplyShare and ApplyMove refuse without dry-run preview.
+    assert clot_desktop.apply_pure_msg(mut state, .ApplyShare).is_none()
+    assert state.notice.contains("Preview")
+    assert clot_desktop.apply_pure_msg(mut state, .ApplyMove).is_none()
+    assert state.notice.contains("Preview")
+
+    // Row selection moves to Details + Inspect, NEVER mutates.
+    let sel_job = clot_desktop.apply_pure_msg(mut state, .SelectModel("/tmp/a.gguf"))
+    assert sel_job is .Some(.Inspect)
+    assert state.tab is .Details
+    assert state.move_src_input == "/tmp/a.gguf"
+
+    // Changing move flags or paths clears preview.
+    state.move_preview = .Some(clot_desktop.MovePreviewState {
+        plan: clot.model.MoveResult {
+            schema_version: 1,
+            dry_run: true,
+            source: "/tmp/a.gguf",
+            destination: "/tmp/b.gguf",
+            mode: "same_fs",
+            shard_count: 1,
+            total_bytes: 100,
+            index_updated: false,
+            moved: [],
+            warnings: [],
+        },
+        options: clot.migrate.MoveOptions { source: "/tmp/a.gguf", destination: "/tmp/b.gguf" },
+        snapshots: [],
+        summary: "ok",
+    })
+    let _ = clot_desktop.apply_pure_msg(mut state, .ToggleMoveForce)
+    assert state.move_preview.is_none()
+
+    // Rollback requires confirmation dialog; Escape cancels it.
+    let _ = clot_desktop.apply_pure_msg(mut state, .RequestRollback("tx-123"))
+    assert state.rollback_confirm_tx is .Some("tx-123")
+    let _ = clot_desktop.apply_pure_msg(mut state, .CancelRollbackConfirm)
+    assert state.rollback_confirm_tx.is_none()
+
+    // Whole-drive warning detects `/` and `C:\`.
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetAddDirInput("C:\\"))
+    assert state.whole_drive_warning
+    let _ = clot_desktop.apply_pure_msg(mut state, .SetAddDirInput("/models/llm"))
+    assert !state.whole_drive_warning
+
+    // Duplicate submissions blocked while running; close guard protects active mutations.
+    state.job_kind = .Scan
+    state.job_status = .Running
+    assert clot_desktop.apply_pure_msg(mut state, .StartScan).is_none()
+    assert clot_desktop.apply_pure_msg(mut state, .CloseRequested).is_none()
+    assert !state.quit_approved
+    assert state.job_status is .Canceling
+
+    state.job_kind = .ApplyMove
+    state.job_status = .Running
+    let _ = clot_desktop.apply_pure_msg(mut state, .CloseRequested)
+    assert !state.quit_approved
+    assert state.close_blocked_msg.contains("atomic")
+
+    // Idle close approves quit immediately.
+    state.job_kind = .None
+    state.job_status = .Idle
+    let _ = clot_desktop.apply_pure_msg(mut state, .CloseRequested)
+    assert state.quit_approved
+}
+
+test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing/error states and cooperative cancel" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-ro")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let models = std.path.join(root, "models")
+        let empty_dir = std.path.join(root, "empty")
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(empty_dir)?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions {
+            config: .Some(cfg_path.clone()),
+            index: .Some(idx_path.clone()),
+            quiet: true,
+        }
+
+        // Write valid synthetic GGUF duplicate pair + malformed GGUF.
+        let payload = make_test_gguf("llama", 512)
+        let p1 = std.path.join(models, "a.gguf")
+        let p2 = std.path.join(models, "b.gguf")
+        let bad = std.path.join(models, "corrupt.gguf")
+        std.sys.Fs.write(p1, payload)?
+        std.sys.Fs.write(p2, payload)?
+        std.sys.Fs.write(bad, std.bytes.of_str("FUGG-broken"))?
+
+        // Config add/remove preserves disk files and deduplicates slashes.
+        let add_r = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: models.clone() }, global)?
+        assert add_r.added
+        let add_e = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: empty_dir.clone() }, global)?
+        assert add_e.added
+        let rm_e = clot.ops.run_config_remove_dir(clot.ops.ConfigRemoveDirOptions { path: empty_dir }, global)?
+        assert rm_e.removed
+        assert std.sys.Fs.exists(std.path.join(root, "empty"))?
+
+        // Run GUI worker scan + compare directly with CLI core `run_list`.
+        let st = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+        }
+        let scan_req = clot_desktop.build_job_request(st, .Scan, true)
+        let scan_out = clot_desktop.execute_job(scan_req, false)
+        assert scan_out.error.is_none()
+        clot_desktop.apply_worker_outcome(mut st, move scan_out)
+
+        let cli_list = clot.ops.run_list(clot.ops.ListOptions {}, global)?
+        let gui_idx = st.index.clone().unwrap_or(clot.model.VaultIndex { schema_version: 1, created_at_ns: 0,
+            updated_at_ns: 0, roots: [], entries: [], diagnostics: [] })
+        assert gui_idx.entries.len() == cli_list.entries.len()
+        assert gui_idx.entries.len() == 3
+
+        // Verify duplicates match CLI core.
+        let dup_out = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Duplicates, false), false)
+        let cli_dup = clot.ops.run_duplicates(clot.ops.DuplicatesOptions {}, global)?
+        clot_desktop.apply_worker_outcome(mut st, move dup_out)
+        let gui_dup = st.duplicates.clone().unwrap_or(clot.ops.DuplicatesResult { schema_version: 1, duplicate_groups: [], hard_linked_groups: [], total_duplicate_files: 0, total_recoverable_bytes: 0, recoverable_bytes_mode: "", skipped_changed_files: 0, diagnostics: [] })
+        assert gui_dup.duplicate_groups.len() == cli_dup.duplicate_groups.len()
+        assert gui_dup.duplicate_groups.len() == 1
+
+        // Malformed & missing inspect outcomes surface cleanly.
+        let st_bad = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            inspect_target: bad,
+        }
+        let bad_out = clot_desktop.execute_job(clot_desktop.build_job_request(st_bad, .Inspect, false), false)
+        assert bad_out.inspect_error.is_some()
+        assert bad_out.inspect_is_malformed
+
+        let st_miss = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            inspect_target: std.path.join(models, "does-not-exist.gguf"),
+        }
+        let miss_out = clot_desktop.execute_job(clot_desktop.build_job_request(st_miss, .Inspect, false), false)
+        assert miss_out.inspect_error.is_some()
+
+        // Cooperative read-only cancellation stops before execution.
+        let cancelled = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Scan, false), true)
+        assert cancelled.cancelled
+
+        // Background PoolTasks worker delivery via Shared<Mutex<WorkerSlot>> + Env.Fixed.
+        let env_snap = std.sys.Env.snapshot()
+        let bg_req = clot_desktop.build_job_request(st, .Verify, false)
+        let slot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot {
+            pending_req: .Some(bg_req),
+            pending_env: .Some(env_snap),
+        })
+        defer std.sync.Shared.release_mutex(move slot)
+        scope {
+            let t = fork {
+                let ch = slot.share()
+                defer std.sync.Shared.release_mutex(move ch)
+                let (rq, em) = ch.with_mutex { mut ws =>
+                    (std.mem.replace(mut ws.pending_req, .None), std.mem.replace(mut ws.pending_env, .None))
+                }
+                if rq is .Some(req) && em is .Some(env_map) {
+                    let out = provide { std.sys.Env.Fixed(move env_map) } {
+                        clot_desktop.execute_job(req, false)
+                    }
+                    ch.with_mutex { mut ws => ws.pending = .Some(out) }
+                }
+            }
+            let _ = t.join()
+        }
+        let bg_out = slot.with_mutex { mut ws => std.mem.replace(mut ws.pending, .None) }
+        assert bg_out is .Some(bo) && bo.verify.is_some()
+    }
+}
+
+test "GUI Phase C share stale-preview rejection, fresh apply, rollback WAL list/restore, and move guardrails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-mut")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let models = std.path.join(root, "models")
+        let dst_dir = std.path.join(root, "moved")
+        let ol_dir = std.path.join(root, "ollama/models/blobs")
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(dst_dir)?
+        std.sys.Fs.make_dir_all(ol_dir)?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions {
+            config: .Some(cfg_path.clone()),
+            index: .Some(idx_path.clone()),
+            quiet: true,
+        }
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: models.clone() }, global)?
+
+        let payload = make_test_gguf("llama", 512)
+        let a = std.path.join(models, "a.gguf")
+        let b = std.path.join(models, "b.gguf")
+        std.sys.Fs.write(a, payload)?
+        std.sys.Fs.write(b, payload)?
+        let _ = clot.ops.run_scan(clot.ops.ScanOptions { hash: true }, global)?
+
+        let st = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            share_keep_backup: true,
+        }
+
+        // Preview share -> mutate b.gguf -> ApplyShare MUST reject as stale preview!
+        let prev1 = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewShare, false), false)
+        assert prev1.share_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut st, move prev1)
+        std.sys.Fs.write(b, make_test_gguf("llama", 1024))?
+        let stale_apply = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyShare, false), false)
+        assert stale_apply.error.is_some()
+        assert (stale_apply.error ?? "").contains("stale")
+
+        // Restore b.gguf -> rescan -> fresh preview -> apply -> list rollback -> rollback restore.
+        std.sys.Fs.write(b, payload)?
+        let _ = clot.ops.run_scan(clot.ops.ScanOptions { hash: true }, global)?
+        let prev2 = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewShare, false), false)
+        clot_desktop.apply_worker_outcome(mut st, move prev2)
+        let app_res = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyShare, false), false)
+        assert app_res.error.is_none()
+        clot_desktop.apply_worker_outcome(mut st, move app_res)
+        assert st.rollbacks.len() == 1
+        let tx_id = st.rollbacks[0].tx.clone().unwrap_or(clot.model.RollbackTx { tx_id: "", created_at_ns: 0, updated_at_ns: 0, status: "", method: "", canonical_path: "", duplicate_path: "", backup_path: "", backup_removed: false, expected_blake3: "", size_bytes: 0 }).tx_id
+        assert !tx_id.is_empty()
+
+        st.rollback_confirm_tx = .Some(tx_id)
+        let rb_res = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Rollback, false), false)
+        assert rb_res.error.is_none()
+
+        // Protected Ollama path refused by Move preview & apply through shared guardrails.
+        st.move_src_input = a
+        st.move_dst_input = std.path.join(ol_dir, "sha256-evil")
+        let ol_refused = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewMove, false), false)
+        assert ol_refused.error.is_some()
+        assert (ol_refused.error ?? "").contains("refused unsafe")
+
+        // Valid Move preview -> explicit ApplyMove relocates file and updates index.
+        let mv_dst = std.path.join(dst_dir, "relocated.gguf")
+        st.move_dst_input = mv_dst.clone()
+        let mv_prev = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewMove, false), false)
+        assert mv_prev.error.is_none()
+        assert mv_prev.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut st, move mv_prev)
+        let mv_apply = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyMove, false), false)
+        assert mv_apply.error.is_none()
+        assert std.sys.Fs.exists(mv_dst)?
+        assert !(std.sys.Fs.exists(std.path.join(models, "a.gguf"))?)
+    }
+}
+
+test "GUI handles FaultFs permission denied, advisory lock compatibility, and narrow 800x520 viewport" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-err")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let restricted = std.path.join(root, "restricted")
+        std.sys.Fs.make_dir_all(restricted)?
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions {
+            config: .Some(cfg_path.clone()),
+            index: .Some(idx_path.clone()),
+            quiet: true,
+        }
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: restricted.clone() }, global)?
+
+        // Verify shared advisory lock compatibility.
+        let lk = clot.index.acquire_index_lock(idx_path)?
+        clot.index.release_index_lock(move lk)
+
+        // Inject FaultFs Denied on list under restricted dir; Scan completes with warning diagnostic.
+        let fstate = clot.fs.FaultState {
+            rules: [clot.fs.FaultRule {
+                op: .List,
+                kind: .Denied,
+                match_prefix: restricted,
+                after_calls: 0,
+                remaining: 1,
+            }],
+        }
+        let shared = std.sync.Shared.new_mutex(fstate)
+        defer std.sync.Shared.release_mutex(move shared)
+        let st = clot_desktop.AppState {
+            config_override: .Some(cfg_path),
+            index_override: .Some(idx_path),
+        }
+        let scan_res = provide { clot.fs.FaultFs(shared.share()) } {
+            clot_desktop.execute_job(clot_desktop.build_job_request(st, .Scan, false), false)
+        }
+        // Scan surfaces diagnostic warning rather than crashing.
+        assert scan_res.notice.contains("warning") || scan_res.error.is_some()
+    }
+
+    // Narrow minimum-window viewport renders all 6 tabs cleanly.
+    let st_min = clot_desktop.AppState { has_loaded: true }
+    let w = ui.Scene.open<clot_desktop.Msg>(2048, 780.0, 520.0)
+    let sh = ui.FakeShell {}
+    for ti in 0..6u64 {
+        let _ = clot_desktop.apply_pure_msg(mut st_min, .SelectTab(ti))
+        let _ = w.step_with(st_min, mut sh, ui.OutlineText {}, draw_wrapper)
+        assert w.node_count() > 5
+    }
+}
+

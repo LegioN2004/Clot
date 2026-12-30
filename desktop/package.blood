@@ -1,0 +1,14 @@
+Package {
+    name: "clot_desktop"
+    version: "0.4.0"
+    entry: "clot_desktop.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]
+    deps: [
+        Dep { name: "clot", caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

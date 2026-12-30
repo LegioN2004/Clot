@@ -1756,3 +1756,76 @@ Core build, `blood test` (`69/69`), VM (`3/3`), `blood bench` (6/6), `share`/`ro
 - Temporary worktrees, `$WORK` dirs, `.dmg`, and `D:\mv-win-qa-xdev-*` cleaned up; persistent tiny synthetic fixture (`2,817` B) retained at `D:\modelvault-test-models` for manual checks.
 - **Unchanged Untested Scope:** Native `x86_64-apple-darwin` hardware & native `blood test`, HTTP/TLS downloads, user-facing inference benchmarking (`ADR-009`), and native APFS `getattrlist` / Linux `FIEMAP` CoW extent detection (`logical_upper_bound` remains in place).
 
+---
+
+## 21. Independent Linux Re-QA of `QA-049`–`QA-056` Remediation (`031eabc` / `5f0adfc`) — **`FAIL` (`QA-057` Extended-Length Bypass + `QA-058` Test Inode Reuse)**
+
+**Reviewed Target Commit:** `031eabcd3359393f6ac65c36ef692bdae0daf7ce` (`031eabc`; source commit `5f0adfc`, range `563efee..031eabc`, `10` files, `+504/-83`)  
+**Host / Environment:** `Linux devbox 6.18.65 x86_64` (`overlay` filesystem on `/`, `/tmp`, and `/home/antigravity`; `tmpfs` on `/dev/shm`), `blood 0.0.25 (store vintage #e480e909)` (SHA-256 verified archive `0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84`), `Ubuntu clang version 18.1.3 (1ubuntu1)`  
+**Isolation:** Detached read-only worktree `/tmp/mv-qa-031eabc` (removed after verification); synthetic temp fixtures only; real host model directories untouched.  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 21.1 Verdict Summary
+
+- **`x86_64-unknown-linux-gnu` (`031eabc`):** **`FAIL`** — `blood test` exited **`76/77`** due to **`QA-058`** (`tests/migrate_tests.blood:1336`, `overlayfs` same-path inode reuse `10/10`), and live adversarial CLI testing uncovered **`QA-057`** (`\\?\C:\custom_ol\manifests-v3\x.gguf` extended-length path bypasses `cfg.ollama_dir` guardrails with **`rc=0`**).
+- **`x86_64-pc-windows-msvc`:** **`FAIL` / Release Hold (unchanged)** — native Windows re-verification of `031eabc` (`DriveInfo`, NTFS open-handle `remove_os` rollback, `QA-056` unit tests) has **not** yet been executed (`NOT TESTED` on this Linux host), and **`QA-057`** directly affects Windows `\\?\` paths emitted by Win32 / `std.sys.Fs.resolve`.
+- **`aarch64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`:** `NOT TESTED` at `031eabc` (prior `PASS` at `563efee` remains in §19–§20).
+
+### 21.2 Canonical Gate Results (`031eabc`, `/tmp/mv-qa-031eabc`)
+
+| Gate | Command | Result | Details |
+|---|---|---|---|
+| **Toolchain Pin** | `blood --version` | **PASS** | `blood 0.0.25 (store vintage #e480e909)` |
+| **Load & Check** | `blood load . && blood check` | **PASS** | `ok: load` \| `ok: check` |
+| **Linter** | `blood lint` | **PASS** | Exit `0`; `0` errors, `0` warnings, `7` pre-existing `src/` `advice` findings |
+| **Full Test Suite** | `blood test` | **`FAIL`** | `listed=0 picked=77 executed=77 passed=76 failed=1 skipped=0 refused=0` (`tests/migrate_tests.blood:1336`, see `QA-058`) |
+| **VM Property Suite** | `blood test --engine vm -k "(VM)"` | **PASS** | `ok listed=0 picked=3 executed=3 passed=3 failed=0` (`cases=8` each) |
+| **Phase 0 Suite** | `(cd phase0 && blood load . && blood check && blood lint && blood test)` | **PASS** | `ok: load` \| `ok: check` \| `ok: 0 lint findings` \| `ok listed=0 picked=19 executed=19 passed=19 failed=0` |
+| **Release Binary** | `blood build modelvault.main --release --opt 3 -o target/modelvault` | **PASS** | `2,718,112` B; `--version` → `0.3.0`; `strings` confirms escaped `$d=[System.IO.DriveInfo]::new('` |
+| **Microbenchmarks** | `blood bench` | **`NOT TESTED`** | Skipped (no hashing/parsing/JSON hot-path changes in `5f0adfc`) |
+
+### 21.3 Verification Status of `QA-049`–`QA-056`, §18.4, and `QA-048`
+
+| Item | Status at `031eabc` | Evidence (Source Audit + Live CLI Probes) |
+|---|---|---|
+| **`QA-049`** (CRITICAL) | **Partially Fixed — `QA-057` Remains** | `24/24` backslash, relative, drive-relative (`C:Blobs\...`, `c:custom_ol\manifests-v3\z.gguf`), UNC (`\\srv\share\...`), `..`-traversal, case-variant, and protected-source probes refused (`rc=1`, `refused unsafe operation`), plus `\\?\C:\Users\u\.ollama\models\Blobs\x.gguf` refused via `/blobs/`. **Bypass:** `\\?\C:\custom_ol\manifests-v3\x.gguf` returned **`rc=0`** (`src_exists=False, moved_exists=True`), and `//?/C:/custom_ol/manifests-v3/y.gguf` bypassed guardrails (failing later `Permission denied` at `/?/C:/...`) — logged as **`QA-057`**. |
+| **`QA-050`** (HIGH) | **Code Audited (`NOT TESTED` on Windows)** | `src/fs.blood:1019-1097` and `phase0/src/fs_ops.blood:230-262` add zero-FFI PowerShell `[System.IO.DriveInfo]` fallback (`strings` confirms literal `$d=[System.IO.DriveInfo]::new('`). Gaps noted in `QA-057` (`win_drive_letter` misses `\\?\` / `//?/`, and `phase0/src/fs_ops.blood:246` parses single trimmed line instead of iterating `lines`). |
+| **`QA-051`** (HIGH) | **Verified Fixed (Linux)** | `src/migrate.blood:2378-2381`; `new_tb_dir\` creates directory with `tb.gguf` (`rc=0`), multi-shard `ms_out_bs\` creates directory with both shards (`rc=0`), and existing file `existing_f\` refuses `SafetyRefused` (`rc=1`). *(Cosmetic wording at `:2430`: says `"ends with '/'"` even for `\`.)* |
+| **`QA-052`** (MEDIUM) | **Verified by Audit & Unit Test (`NOT TESTED` on Windows NTFS)** | `src/migrate.blood:2329-2345` rolls back both already-unlinked shards (`link_os(dests[j], sources[j])` then `remove_quiet_one(dests[j])`) and still-linked shards (`linked_dsts[k]`) when `remove_os(sources[i])` fails. |
+| **`QA-053`** (MEDIUM) | **Verified Fixed (Linux)** | `src/ops.blood:2733-2743`; `config add-dir` deduplicates `C:\dir`, `C:\dir\`, and `C:/dir/` (`dirs=['C:\\dir']`). *(Minor Info: `c:\dir` vs `C:\dir` drive-letter case is not folded.)* |
+| **`QA-054`** (MEDIUM) | **Verified Fixed (Linux)** | `src/formats.blood:1565-1576`; `is_safe_shard_rel_name` rejects `C:rel.safetensors`, `model.safetensors:stream`, and `sub\m.safetensors` (`rc=1`, `refused unsafe operation`). |
+| **`QA-055`** (LOW) | **Verified Fixed (Linux, same-FS & `EXDEV`)** | `src/migrate.blood:619-745, 2590, 2825`; `move --apply --force` onto already-indexed destination passes `verify --all` (`checked: 1, ok: 1`, `rc=0`) on both same-FS and `/tmp -> /dev/shm` `EXDEV`. *(Minor Info: stale `malformed_gguf` diagnostic for overwritten destination remains in `idx.diagnostics` at `:738`.)* |
+| **`QA-056`** (LOW) | **Code Audited (`NOT TESTED` on Windows)** | `src/ops.blood:695-696, 783` (`path_is_under_root`, `diag_dedup_key`) and `src/fs.blood:489-491` (`FaultFs.rule_matches`) normalize `\` → `/`. *(Minor Info: `src/ops.blood:722-740` `root_in_list` and `src/migrate.blood:654-675` `refresh_index_paths_inner` still omit `normalize_slashes`.)* |
+| **§18.4 Info** | **Verified Fixed (Linux)** | `src/migrate.blood:192-230` (`push_ollama_root_with_resolved`); symlinked non-`ollama`-named `OLLAMA_MODELS` refuses both `real_ol/manifests-v3/via_real.gguf` and `real_ol/blobs/via_real_blob.gguf` (`rc=1`). |
+| **Overlayfs `st_dev`** | **Code Audited** | `src/migrate.blood:2262-2267` compares `src_parent` vs `dst_parent` instead of `sources[0]` vs `dst_parent` in `attempt_same_fs_move`. |
+| **`QA-048`** (Low/Info) | **Still Open / Deferred** | `trailing.safetensors` with 16 binary trailing bytes still returns `rc=0`. |
+
+### 21.4 New Findings (`QA-057`, `QA-058`)
+
+#### `QA-057` — Windows Extended-Length Prefix (`\\?\` / `//?/`) Bypasses Custom Ollama Root Guardrails & `win_drive_letter`
+- **Severity:** **Medium** (Windows Release Blocker alongside `QA-050` native re-test — `std.sys.Fs.resolve` / Win32 APIs routinely return `\\?\C:\...`)
+- **Locations:** `src/migrate.blood:134-150` (`with_leading_slash`), `src/fs.blood:1019-1032` (`win_drive_letter`), `phase0/src/fs_ops.blood:231-235`
+- **Reproduced Evidence (Linux CLI against `031eabc` with `cfg.ollama_dir = "C:\\custom_ol"`):**
+  - `move src.gguf '\\?\C:\custom_ol\manifests-v3\x.gguf' --apply --force` → **`rc=0`** (`src_exists=False`, `moved_exists=True`).
+  - `move src2.gguf '//?/C:/custom_ol/manifests-v3/y.gguf' --apply --force` → bypassed `SafetyRefused` (failed later `I/O error (Denied)` at `/?/C:/custom_ol/manifests-v3`).
+  - Root cause: `with_leading_slash` normalizes `\\?\C:\...` to `/?/C:/...`, which does not prefix-match `c:/custom_ol/`. Similarly, `win_drive_letter` checks `path.byte(1) == ':'` and returns `.None` on `\\?\C:\...` (falling back to `df.exe` on Windows).
+- **Recommended Fix:** Strip an optional leading `\\?\` / `//?/` (and `/?/` after `std.path.normalize`) in `with_leading_slash`, `win_drive_letter`, and `phase0/src/fs_ops.blood:231` when followed by a drive letter (`X:/` or `X:\`). Also iterate lines in `phase0/src/fs_ops.blood:246` matching `src/fs.blood:1071`. Add regression tests for `\\?\C:\custom_ol\manifests-v3\x.gguf` and `win_drive_letter("\\\\?\\C:\\...")`.
+
+#### `QA-058` — `tests/migrate_tests.blood:1330-1336` Fails on `overlayfs` Due to Same-Path Inode Reuse (`76/77`)
+- **Severity:** **Low** (Test Bug — production `run_rollback` behavior verified correct)
+- **Location:** `tests/migrate_tests.blood:1330-1336` (`QA-041` regular-file swap check)
+- **Reproduced Evidence:**
+  - `blood test` on Linux `overlay` (`/tmp`) fails at `tests/migrate_tests.blood:1336` (`assert rb_ino is .Err(ModelVaultError.RollbackFailed { .. })`).
+  - Controlled probe on `/tmp` (`overlay`): `unlink` + immediate `create` at the same path reused the exact same `st_ino` **`10/10` times** (`orig_ino=657276 == new_ino=657276` → `run_rollback` returned `rc=0`).
+  - Distinct-inode swap via CLI (`copy` to sibling temp → `unlink` → `rename`, `orig_ino=657269 != new_ino=657271`) was properly rejected (`rc=1`, `rollback failed`).
+- **Recommended Fix:** Create the replacement file at a sibling temp path *before* removing `bak41`, then `rename_os` it over `bak41` (guaranteeing a distinct inode on `overlayfs`, `ext4`, and `tmpfs`).
+
+### 21.5 Minor Informational Notes (Non-Blocking)
+1. **`QA-055` stale diagnostic (`src/migrate.blood:738`):** Overwriting an already-indexed malformed GGUF via `move --apply --force` drops its stale `entries` record but retains its old `malformed_gguf` entry in `diagnostics` (`count: 1`).
+2. **`root_in_list` & `refresh_index_paths_inner` slash consistency (`src/ops.blood:722-740`, `src/migrate.blood:654-675`):** Use `normalize_slashes` alongside `std.path.normalize` for parity with `path_is_under_root` / `diag_dedup_key`.
+3. **`config add-dir` drive-letter case (`src/ops.blood:2733-2743`):** `C:\dir` and `c:\dir` are not deduplicated.
+4. **`QA-051` error wording (`src/migrate.blood:2430`):** Message reads `"destination ends with '/' but exists as a non-directory"` even when input ended with `\`.
+5. **Cleanup:** Detached worktree `/tmp/mv-qa-031eabc` and all temporary probe directories removed after verification.
+
+

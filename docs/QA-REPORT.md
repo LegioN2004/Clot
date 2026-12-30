@@ -2001,6 +2001,49 @@ All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **veri
 - **Approved to tag `v0.3.0`** at **`a238f7c3e486810a587d205b4ac854cb1fb6c0f2`** (explicit user approval gates tagging/publishing).
 - **Open / Deferred (Non-Blocking):** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), `QA-024` CoW extent accounting (`logical_upper_bound`), native disk-space API / scoped FFI (**[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)**), Windows symlink tests (Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
 
+---
+
+## 27. Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA — **`PASS` (macOS / Linux `arm64` / Rosetta 2) | `FAIL` (`QA-062` Critical NTFS Bypass, `v0.3.1` Needed)**
+
+**Tested Target Commit:** `eb31dc7c65c5d268e84416661ddfa1994ed59332` (`eb31dc7`; includes `10b4991` `ModelVault` → **`Clot`** rename and `eb31dc7` README sync; tag `v0.3.0` points to `a238f7c`)  
+**Evidence Provenance:** User-supplied native macOS `arm64` (dual APFS DMGs), Rosetta 2 `x86_64-apple-darwin`, native OrbStack Linux `arm64`, and expanded native Windows `x86_64` NTFS adversarial runs, **plus independent Linux `x86_64` source audit and CLI reproduction in detached `/tmp/clot-qa-eb31dc7`** (removed after verification).  
+**GitHub Actions CI (`eb31dc7`):** [run `52728030330`](https://github.com/LegioN2004/ModelVault/actions/runs/52728030330) (`completed/success`, `2m2s`) and tag `v0.3.0` [run `52716552771`](https://github.com/LegioN2004/ModelVault/actions/runs/52716552771) (`completed/success`, `1m55s`).  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 27.1 Cross-Platform Matrix (`eb31dc7`, `clot 0.3.0`)
+
+| Target | Mode | Binary | Suites (`test` / VM / `phase0`) | Key Additions / Status |
+|---|---|---|---|---|
+| **`aarch64-apple-darwin`** (macOS `15.8.3`, APFS) | External Native | `Mach-O arm64` `2,360,097` B | `77/77`, `3/3`, `19/19` | **PASS** — 3-way digest & `inspect` parity (`15/15`), case-insensitive `EXDEV` `move --force`, **case-sensitive APFS DMG** (`blobs/` vs `Blobs/` distinct inodes refused), rename & XDG (`$XDG_CONFIG_HOME/clot/config.json`), concurrency stress (`12/12`), `bench` `BLAKE3 3,156.6 MB/s` (`JSON-1000` `35.5 MiB` RSS). |
+| **`aarch64-unknown-linux-gnu`** (OrbStack Ubuntu `24.04.5`) | External Native | `ELF aarch64` stripped `2,224,640` B | `77/77`, `3/3`, `19/19` | **PASS** — 3-way parity (`15/15`), `/tmp -> /dev/shm` `EXDEV` `move --force`, concurrency stress (`15/15`), `bench` `BLAKE3 3,225.7 MB/s` (`JSON-1000` `6.6 MiB` RSS). |
+| **`x86_64-apple-darwin`** (Rosetta 2) | Cross-Build + Rosetta 2 | `Mach-O x86_64` `2,723,776` B | `NOT TESTED` natively | **PASS (Rosetta 2)** — full 3-way digest & `inspect` parity (`15/15`). |
+| **`x86_64-pc-windows-msvc`** (NTFS `C:\` & `D:\`) | External Native | `clot.exe` `2,739,712` B | `51/77` (`26` symlink), `3/3`, `17/19` (`2` symlink) | **Prior fixes confirmed** (`QA-049`–`QA-058`), **BUT `FAIL` on expanded NTFS probes** due to **`QA-062` (CRITICAL trailing-dot bypass)** and `QA-063`–`QA-068`. `bench` `BLAKE3 1,851.1 MB/s`. |
+
+*(Rename audit clean: zero `modelvault` leftovers in `src/`, `tests/`, `.github/`, `package.blood`, or `scripts/`.)*
+
+### 27.2 New Findings (`QA-062`–`QA-068`, Recommend `v0.3.1` Patch Release)
+
+*(Note: Because `10b4991` / `eb31dc7` only renamed `ModelVault` → `Clot` and updated docs on top of `a238f7c`, these findings also apply to tag `v0.3.0`.)*
+
+| ID | Severity | Scope | Exact Location (`eb31dc7`) | Verified Root Cause & Live Evidence |
+|---|---|---|---|---|
+| **`QA-062`** | **CRITICAL** | Windows NTFS *(Patch Blocker)* | `src/migrate.blood:134-186, 232-247` (`with_leading_slash`, `guardrail_candidates`, `is_ollama_root_internal_str`) | **NTFS trailing-dot / trailing-space directory guardrail bypass.** `with_leading_slash` does not strip trailing `.` and `' '` bytes from each Win32 path segment (while preserving `.` / `..`) before matching `blobs/`, `manifests/`, `manifests-`, `metadata/`, `snapshots/`, `.locks/`. **Windows NTFS:** `clot move src.gguf C:\...\ollama_root\blobs.\tdot.gguf --apply --force` returned **`rc=0`** (**actually created `ollama_root\blobs\tdot.gguf`**); `...\Manifests.\tdot` → **`rc=0`**; `...\blobs \tspace.gguf` → `rc=1 NotFound` (reached OS). **Linux CLI repro:** `clot move src.gguf 'C:\ollama_root\blobs.\tdot.gguf' --apply --force` → **`rc=0`**. |
+| **`QA-063`** | **HIGH** | Windows | `src/index.blood:39, 60`, `src/discover.blood:486`, `src/migrate.blood:226` | **Stock Windows `USERPROFILE` ignored when `HOME` is unset.** All 4 call sites check only `HOME` / `XDG_*` (never `USERPROFILE`, `APPDATA`, or `LOCALAPPDATA`). On Windows with `HOME`/`XDG_*` unset and `USERPROFILE` set, `clot doctor` resolved config to relative `.config/clot/config.json` and index to `.local/state/clot/index.json` (and skips default `~/.ollama/models` discovery/guardrail prefix). |
+| **`QA-064`** | **MEDIUM** | Windows | `src/ops.blood:2725-2740, 2754` (`canonical_dir_cmp`, `run_config_add_dir`) | **`config add-dir` dedup misses `\\?\` prefix & non-drive path case.** `canonical_dir_cmp` lowercases only the drive letter `A`–`Z` and does not call `clot.model.strip_win_extended_prefix`. **Windows & Linux CLI repro:** `C:\dedup_dir`, `\\?\C:\dedup_dir`, and `C:\DEDUP_DIR` stored **3 entries** (`['C:\\dedup_dir', '\\\\?\\C:\\dedup_dir', 'C:\\DEDUP_DIR']`). |
+| **`QA-065`** | **MEDIUM** | Cross-Platform | `src/ops.blood:2351-2357` (`run_doctor`); also `src/migrate.blood:812, 1664, 2597` | **`clot -i "" doctor` silently falls back instead of rejecting empty flags.** `run_doctor` omits `validate_non_empty_global(global)?` (called by `scan`/`list`/`duplicates`/`inspect`/`storage`/`verify`/`config`). **macOS, Linux `arm64`, & Linux `x86_64` repro:** `clot -i "" doctor` returned **`rc=0`** (`Doctor status: warn (9 ok, 1 warn, 0 error)`). *(Audit note: `run_share`, `run_rollback`, and `run_move` at `src/migrate.blood:812, 1664, 2597` also omit empty `--config`/`--index` validation.)* |
+| **`QA-066`** | **LOW** | Windows | `src/formats.blood:1565-1576` (`is_safe_shard_rel_name`) | **Allows trailing dot/space & Win32 reserved device names.** `model.safetensors.` and `CON.safetensors` returned **`rc=0`** (`missing_shards`) on both **Windows** and **Linux `x86_64` repro** instead of `rc=1` `SafetyRefused`. Reject trailing `.`/`' '` and case-insensitive `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9` stems (before first `.`). |
+| **`QA-067`** | **LOW** | Cross-Platform | `src/ops.blood:1096` (`format_scan_human`) | **Hardcodes `[warn:${d.code}]` for `DiagnosticSeverity.Info`.** Prints `[warn:unreferenced_ollama_blob]` instead of `[info:unreferenced_ollama_blob]`. Match `d.severity` (`info` / `warn` / `error`). |
+| **`QA-068`** | **LOW / UX** | Windows | `src/ops.blood:1892-1908` (`run_storage`) | **`clot storage --path C:\` times out (>30s).** Full recursive walk across drive root `C:\` (scoped dirs finish immediately). Clarify `--path` help text and/or consider root-walk warning/guard. |
+| **`QA-048`** | **Low/Info** *(Existing)* | Cross-Platform | `src/formats.blood:707, 785-792` | Binary payload trailing bytes past tensor `data_offsets` end still accepted (`rc=0` on macOS `arm64` & Linux `arm64`). |
+
+### 27.3 Cleanup & Baseline Notes
+- Real user directories untouched across macOS (`diff -u` exit `0`) and Windows (`C:\Users\milin\.ollama` unchanged, `.lmstudio`/`.cache\huggingface\hub` missing); persistent tiny fixture intact at `D:\modelvault-test-models`.
+- Detached worktree `/tmp/clot-qa-eb31dc7` and all temporary probe directories removed.
+- Non-bug Windows note: `locked duplicate share --apply --yes` exited `rc=1` cleanly with `nlink=(1,1)` and zero leaked temp/backup files.
+- OrbStack container `modelvault-linux-arm64` (`modelvault-blood:0.0.25-arm64`) stopped and preserved by user.
+
+
 
 
 

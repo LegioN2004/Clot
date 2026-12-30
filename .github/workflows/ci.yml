@@ -340,7 +340,7 @@ jobs:
                 if ($docRc -ne 0) { throw "QA-063 doctor failed under USERPROFILE-only: rc=$docRc out=$docRaw" }
                 $docObj = $docRaw | ConvertFrom-Json
                 $cfgChk = ($docObj.checks | Where-Object { $_.name -eq "config" }).path
-                $idxChk = ($docObj.checks | Where-Object { $_.name -eq "index" }).path
+                $idxChk = ($docObj.checks | Where-Object { $_.name -eq "index_integrity" }).path
                 if ($cfgChk -notmatch "up_only" -or $cfgChk -notmatch "config\.json" -or $idxChk -notmatch "up_only" -or $idxChk -notmatch "index\.json") {
                   throw "QA-063 unexpected USERPROFILE-only paths: config=$cfgChk index=$idxChk"
                 }

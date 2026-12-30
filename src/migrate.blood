@@ -127,9 +127,26 @@ priv fn is_perm_or_emlink(err: std.sys.IoError) -> bool {
     err.kind is .Denied || err.kind is .NotPermitted || is_emlink(err)
 }
 
+priv fn is_ascii_alpha(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
 priv fn with_leading_slash(path: str) -> str {
-    let p = std.path.normalize(path)
-    if p.starts_with("/") { p } else { "/$p" }
+    let slashes = modelvault.model.normalize_slashes(path)
+    let p = modelvault.model.normalize_slashes(std.path.normalize(slashes))
+    if p.starts_with("/") {
+        return p
+    }
+    if p.len() >= 2 && p.byte(1) == ':' && is_ascii_alpha(p.byte(0)) {
+        if p.len() >= 3 && p.byte(2) == '/' {
+            return p
+        }
+        // Drive-relative Windows path like "C:blobs/x" -> "C:/blobs/x" for guardrail matching.
+        let drive: view str = p[0..2]
+        let rest: view str = p[2..p.len()]
+        return "$drive/$rest"
+    }
+    "/$p"
 }
 
 /// Resolve `path`'s parent directory via `Fs.resolve` and re-join its leaf name so
@@ -148,7 +165,8 @@ priv fn resolve_parent_plus_leaf(path: str) -> str needs { std.sys.Fs } {
 }
 
 /// Return lexical, parent-resolved+leaf, and fully symlink-resolved candidate paths,
-/// ASCII-lowercased so case-insensitive filesystems (APFS, NTFS) cannot bypass guardrails (`QA-042`).
+/// slash-normalized and ASCII-lowercased so Windows separators and case-insensitive
+/// filesystems (APFS, NTFS) cannot bypass guardrails (`QA-042`, `QA-049`).
 priv fn guardrail_candidates(path: str) -> Vec<str> needs { std.sys.Fs } {
     let cands: Vec<str> = []
     let norm = std.path.normalize(path)
@@ -171,8 +189,25 @@ priv fn ensure_trailing_slash(s: str) -> str {
     if s.ends_with("/") { s.clone() } else { "$s/" }
 }
 
-/// Collect normalized, lowercase Ollama root prefixes from config, `$OLLAMA_MODELS`,
-/// and `$HOME/.ollama/models` without touching those directories on disk (`QA-043`).
+priv fn push_ollama_root_with_resolved(
+    mut roots: Vec<str>,
+    raw_dir: str,
+) -> () needs { std.sys.Fs } {
+    let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(raw_dir)))
+    if !roots.contains(p) {
+        roots.push(p)
+    }
+    if (try std.sys.Fs.resolve(raw_dir)).ok() is .Some(res_dir) {
+        let rp = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(res_dir)))
+        if !roots.contains(rp) {
+            roots.push(rp)
+        }
+    }
+}
+
+/// Collect normalized, lowercase Ollama root prefixes (including symlink-resolved
+/// targets per §18.4) from config, `$OLLAMA_MODELS`, and `$HOME/.ollama/models`
+/// without mutating those directories on disk (`QA-043`, `QA-049`).
 priv fn collect_ollama_root_prefixes(
     global_config: Option<str>,
 ) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
@@ -181,24 +216,15 @@ priv fn collect_ollama_root_prefixes(
     if (try modelvault.index.load_config_or_default(cfg_path)).ok() is .Some(cfg) {
         if cfg.ollama_dir is .Some(od) {
             if !od.trim().is_empty() {
-                let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(od)))
-                if !roots.contains(p) {
-                    roots.push(p)
-                }
+                push_ollama_root_with_resolved(mut roots, od)
             }
         }
     }
     if std.sys.Env.var_non_empty("OLLAMA_MODELS") is .Some(om) {
-        let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(om)))
-        if !roots.contains(p) {
-            roots.push(p)
-        }
+        push_ollama_root_with_resolved(mut roots, om)
     }
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
-        let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(std.path.join(home, ".ollama/models"))))
-        if !roots.contains(p) {
-            roots.push(p)
-        }
+        push_ollama_root_with_resolved(mut roots, std.path.join(home, ".ollama/models"))
     }
     roots
 }
@@ -587,6 +613,16 @@ priv fn refresh_index_paths(
     new_paths: [str],
     mut warnings: Vec<str>,
 ) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    refresh_index_paths_inner(index_path, old_paths, new_paths, false, mut warnings)
+}
+
+priv fn refresh_index_paths_inner(
+    index_path: str,
+    old_paths: [str],
+    new_paths: [str],
+    drop_overwritten: bool,
+    mut warnings: Vec<str>,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if old_paths.is_empty() || old_paths.len() != new_paths.len() {
         return false
     }
@@ -612,10 +648,17 @@ priv fn refresh_index_paths(
 
     let old_norms: Vec<str> = []
     let old_canons: Vec<str> = []
+    let new_norms: Vec<str> = []
+    let new_canons: Vec<str> = []
     for i in 0..old_paths.len() {
         let on = std.path.normalize(old_paths[i])
         old_canons.push(resolve_parent_plus_leaf(on))
         old_norms.push(on)
+        if drop_overwritten {
+            let nn = std.path.normalize(new_paths[i])
+            new_canons.push(resolve_parent_plus_leaf(nn))
+            new_norms.push(nn)
+        }
     }
 
     let changed = false
@@ -664,6 +707,19 @@ priv fn refresh_index_paths(
                     memory_estimate: e.memory_estimate,
                     gguf_invalid: e.gguf_invalid,
                 })
+                changed = true
+                continue
+            }
+        } else if drop_overwritten {
+            // QA-055: Drop stale index entries whose path was overwritten by move --force.
+            let overwritten = for j in 0..new_norms.len() {
+                if e_norm == new_norms[j] || e_canon == new_canons[j] {
+                    break true
+                }
+            } else {
+                false
+            }
+            if overwritten {
                 changed = true
                 continue
             }
@@ -2203,8 +2259,8 @@ priv fn attempt_same_fs_move(
     if force && sources.len() > 1 {
         // Multi-shard --force uses cross-FS 2-phase protocol when devices differ,
         // and stages destination backups before renaming on the same device (QA-037).
-        let s_st = std.sys.Fs.stat_os(std.path.OsPath.from_str(sources[0])) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[0])
+        let s_st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(src_parent)) catch {
+            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, src_parent)
         }
         let d_st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dst_parent)) catch {
             std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
@@ -2270,7 +2326,23 @@ priv fn attempt_same_fs_move(
     sync_dir_best_effort(dst_parent)?
     for i in 0..sources.len() {
         std.sys.Fs.remove_os(std.path.OsPath.from_str(sources[i])) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[i])
+            std.sys.IoError { kind, path: ep } => {
+                // QA-052: Roll back extra destination hard links if removing a source fails
+                // (e.g., open read handle without FILE_SHARE_DELETE on Windows).
+                for j in 0..i {
+                    let restored = try std.sys.Fs.link_os(
+                        std.path.OsPath.from_str(dests[j]),
+                        std.path.OsPath.from_str(sources[j]),
+                    )
+                    if restored is .Ok(()) {
+                        remove_quiet_one(dests[j])
+                    }
+                }
+                for k in i..linked_dsts.len() {
+                    remove_quiet_one(linked_dsts[k])
+                }
+                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[i])
+            }
         }
     }
     sync_dir_best_effort(src_parent)?
@@ -2302,10 +2374,11 @@ pub fn run_move(
             message: "source and destination paths must be non-empty",
         }
     }
-    // QA-040: Preserve trailing slash intent before normalization strips it.
-    let dst_has_trailing_slash = options.destination.trim().ends_with("/")
+    // QA-040 / QA-051: Preserve trailing `/` or `\` intent before normalization strips it.
+    let dst_trim = options.destination.trim()
+    let dst_has_trailing_slash = dst_trim.ends_with("/") || dst_trim.ends_with("\\")
     let norm_src = std.path.normalize(options.source)
-    let norm_dst = std.path.normalize(options.destination)
+    let norm_dst = std.path.normalize(modelvault.model.strip_trailing_slashes(dst_trim))
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
     let ollama_roots = collect_ollama_root_prefixes(global.config)
 
@@ -2514,7 +2587,7 @@ pub fn run_move(
         move_bak_nonce,
     )?
     if same_res is .Some(outs) {
-        let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of(), mut warnings)
+        let idx_updated = refresh_index_paths_inner(index_path, sources.view_of(), dests.view_of(), options.force, mut warnings)
         return modelvault.model.MoveResult {
             schema_version: 1,
             dry_run: false,
@@ -2749,7 +2822,7 @@ pub fn run_move(
             shard_group: item.shard_group,
         })
     }
-    let idx_updated = refresh_index_paths(index_path, sources.view_of(), dests.view_of(), mut warnings)
+    let idx_updated = refresh_index_paths_inner(index_path, sources.view_of(), dests.view_of(), options.force, mut warnings)
     modelvault.model.MoveResult {
         schema_version: 1,
         dry_run: false,

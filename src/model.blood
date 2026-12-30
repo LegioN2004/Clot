@@ -693,6 +693,45 @@ pub fn to_lower_ascii(s: str) -> str {
     b.into_str_lossy()
 }
 
+/// Replace ASCII backslashes with forward slashes for cross-platform path comparisons.
+pub fn normalize_slashes(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\\' {
+            b.push_byte('/')
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.into_str_lossy()
+}
+
+/// Strip trailing `/` or `\` separators while preserving roots (`/`, `C:/`, `C:\`).
+pub fn strip_trailing_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 1 {
+        let c = s.byte(end - 1)
+        if c != '/' && c != '\\' {
+            break
+        }
+        // Preserve Windows drive root like "C:/" or "C:\".
+        if end == 3 && s.byte(1) == ':' {
+            let d = s.byte(0)
+            if (d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') {
+                break
+            }
+        }
+        end -= 1
+    }
+    if end == s.len() {
+        s.clone()
+    } else {
+        let seg: view str = s[0..end]
+        seg.to_owned()
+    }
+}
+
 /// Returns true iff `s` is a 64-character lowercase/uppercase hexadecimal string.
 pub fn is_hex_64(s: str) -> bool {
     if s.len() != 64 { return false }

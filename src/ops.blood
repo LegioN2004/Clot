@@ -692,8 +692,8 @@ priv fn build_root_match_sets(
 
 priv fn path_is_under_root(path: str, root: str) -> bool {
     if path.is_empty() || root.is_empty() { return false }
-    let np = std.path.normalize(path)
-    let nr = std.path.normalize(root)
+    let np = modelvault.model.normalize_slashes(std.path.normalize(path))
+    let nr = modelvault.model.normalize_slashes(std.path.normalize(root))
     if nr.is_empty() || np.is_empty() { return false }
     if np == nr { return true }
     let prefix = if nr.ends_with("/") { nr.clone() } else { "${nr}/" }
@@ -780,7 +780,7 @@ priv fn diag_covered_by_roots(
 }
 
 priv fn diag_dedup_key(code: str, path: str) -> str {
-    "${code}\n${std.path.normalize(path)}"
+    "${code}\n${modelvault.model.normalize_slashes(std.path.normalize(path))}"
 }
 
 priv fn record_hashed_entry(
@@ -2730,12 +2730,16 @@ pub fn run_config_add_dir(
         }
     }
     let config_path = modelvault.index.resolve_config_path(global.config)
-    let norm_dir = std.path.normalize(options.path)
+    let norm_dir = modelvault.model.strip_trailing_slashes(std.path.normalize(options.path))
+    let cmp_dir = modelvault.model.normalize_slashes(norm_dir)
     let lock_opt = modelvault.index.acquire_index_lock(config_path)?
     defer modelvault.index.release_index_lock(move lock_opt)
     let cfg = modelvault.index.load_config_or_default(config_path)?
     let already = for i in 0..cfg.custom_dirs.len() {
-        if std.path.normalize(cfg.custom_dirs[i]) == norm_dir {
+        let existing_cmp = modelvault.model.normalize_slashes(
+            modelvault.model.strip_trailing_slashes(std.path.normalize(cfg.custom_dirs[i])),
+        )
+        if existing_cmp == cmp_dir {
             break true
         }
     } else {

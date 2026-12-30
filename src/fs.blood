@@ -486,7 +486,9 @@ priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
         || (rule.op is .Write && op is .Link)
     if !op_ok { return false }
     if rule.match_prefix.is_empty() { return true }
-    path.starts_with(rule.match_prefix)
+    let norm_path = modelvault.model.normalize_slashes(path)
+    let norm_prefix = modelvault.model.normalize_slashes(rule.match_prefix)
+    norm_path.starts_with(norm_prefix)
 }
 
 priv fn kind_to_io_error(kind: FaultKind, move path: str) -> std.sys.IoError {
@@ -1014,11 +1016,83 @@ pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
     }
 }
 
+priv fn win_drive_letter(path: str) -> Option<u8> {
+    if path.len() >= 2 && path.byte(1) == ':' {
+        let c = path.byte(0)
+        let is_upper = c >= 'A' && c <= 'Z'
+        let is_lower = c >= 'a' && c <= 'z'
+        if is_upper || is_lower {
+            if path.len() == 2 || path.byte(2) == '\\' || path.byte(2) == '/' {
+                let upper: u8 = if is_lower { c - 32 } else { c }
+                return .Some(upper)
+            }
+        }
+    }
+    .None
+}
+
+/// Parse Windows `[System.IO.DriveInfo]` output (`<TotalSize> <TotalFreeSpace> <AvailableFreeSpace>`).
+pub fn parse_win_driveinfo_line(line: str) -> modelvault.model.DiskSpace {
+    let tokens = split_ws_tokens(line)
+    if tokens.len() < 3 {
+        return unavailable_disk_space()
+    }
+    let .Some(total_bytes) = (try std.num.parse_u64(tokens[0])).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(free_bytes) = (try std.num.parse_u64(tokens[1])).ok() else {
+        return unavailable_disk_space()
+    }
+    let .Some(available_bytes) = (try std.num.parse_u64(tokens[2])).ok() else {
+        return unavailable_disk_space()
+    }
+    modelvault.model.DiskSpace {
+        available: true,
+        total_bytes,
+        free_bytes,
+        available_bytes,
+    }
+}
+
+priv fn run_powershell_driveinfo(exe: str, letter: u8) -> modelvault.model.DiskSpace needs { std.sys.Process } {
+    // `letter` is strictly validated as ASCII 'A'..'Z' by `win_drive_letter`.
+    let db = std.bytes.Bytes.with_capacity(1)
+    db.push_byte(letter)
+    let dl = db.into_str_lossy()
+    let script = "$$d=[System.IO.DriveInfo]::new('${dl}:\\');Write-Output ($$d.TotalSize.ToString()+' '+$$d.TotalFreeSpace.ToString()+' '+$$d.AvailableFreeSpace.ToString())"
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, script)
+    let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = out_res else { return unavailable_disk_space() }
+    let lines = out.stdout.lines()
+    for i in 0..lines.len() {
+        let ds = parse_win_driveinfo_line(lines[i])
+        if ds.available {
+            return ds
+        }
+    }
+    unavailable_disk_space()
+}
+
 pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
     fn disk_space(path: str) -> modelvault.model.DiskSpace {
         let target = find_existing_ancestor(path)
         if target.is_empty() {
             return unavailable_disk_space()
+        }
+        // QA-050: Avoid POSIX `df.exe` (which reports the EFI volume on Windows).
+        if win_drive_letter(target) is .Some(letter) {
+            let ps_ds = run_powershell_driveinfo("powershell.exe", letter)
+            if ps_ds.available {
+                return ps_ds
+            }
+            let pwsh_ds = run_powershell_driveinfo("pwsh", letter)
+            if pwsh_ds.available {
+                return pwsh_ds
+            }
         }
         let cmd = std.sys.command("df")
         std.sys.arg(mut cmd, "-Pk")

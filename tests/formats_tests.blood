@@ -492,3 +492,55 @@ test "v0.3.0 watch mode stops cleanly on SIGINT delivered to open watcher" {
         assert err_sig.contains("stopped cleanly on signal")
     }
 }
+
+test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
+    // QA-050: Windows DriveInfo parser returns exact bytes and rejects malformed lines.
+    let ds = modelvault.fs.parse_win_driveinfo_line("500000000000 120000000000 110000000000")
+    assert ds.available
+    assert ds.total_bytes == 500_000_000_000
+    assert ds.free_bytes == 120_000_000_000
+    assert ds.available_bytes == 110_000_000_000
+    assert !modelvault.fs.parse_win_driveinfo_line("bad output").available
+    assert !modelvault.fs.parse_win_driveinfo_line("10 20").available
+
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Empty,
+        std.sys.Clock.Live,
+    } {
+        // QA-053: config add-dir deduplicates C:\dir, C:\dir\, and C:/dir/.
+        let g = modelvault.ops.GlobalOptions { config: .Some("/wcfg/modelvault.json") }
+        let r1 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:\\dir" }, g)?
+        assert r1.added
+        let r2 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:\\dir\\" }, g)?
+        assert !r2.added
+        let r3 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:/dir/" }, g)?
+        assert !r3.added
+        assert r3.config.custom_dirs.len() == 1
+
+        // QA-054: is_safe_shard_rel_name rejects Windows drive-relative paths and NTFS ADS colons.
+        std.sys.Fs.make_dir_all("/bad_drive")?
+        std.sys.Fs.write_atomic("/bad_drive/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"C:rel.safetensors\"}}")?
+        assert (try modelvault.formats.inspect_package_dir("/bad_drive", .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        std.sys.Fs.make_dir_all("/bad_ads")?
+        std.sys.Fs.write_atomic("/bad_ads/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"m.safetensors:stream\"}}")?
+        assert (try modelvault.formats.inspect_package_dir("/bad_ads", .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+
+        // QA-056: FaultFs match_prefix normalizes separators across POSIX/Windows forms.
+        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+            rules: [modelvault.fs.FaultRule {
+                match_prefix: "/cfg/",
+                op: modelvault.fs.FaultOp.Write,
+                kind: modelvault.fs.FaultKind.NoSpace,
+                after_calls: 0,
+                remaining: 1,
+            }],
+        })
+        let w_err = provide { modelvault.fs.FaultFs(fst.share()) } {
+            try std.sys.Fs.write_atomic("\\cfg\\x.json", "{}")
+        }
+        std.sync.Shared.release_mutex(move fst)
+        assert w_err is .Err(_)
+    }
+}
+

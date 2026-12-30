@@ -1414,3 +1414,129 @@ test "v0.3.0 QA-042 and QA-043 case-insensitive engine guardrails, full blobs su
         assert sh.applied_count == 1
     }
 }
+
+test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force index refresh" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture,
+        std.tasks.Tasks.Deterministic,
+        std.sys.Random.Fixed,
+        modelvault.fs.StorageInfo.Fixed(mig_fixed_space(10_000_000)),
+    } {
+        std.sys.Env.Test.set("HOME", "/winhome")
+        std.sys.Env.Test.set("OLLAMA_MODELS", "/ol_link")
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/modelvault.json", "{\"schema_version\":1,\"ollama_dir\":\"C:\\\\custom_ol\"}")?
+        std.sys.Fs.make_dir_all("/real_ol/manifests-v3")?
+        std.sys.Fs.write_atomic("/real_ol/manifests-v3/via_real.gguf", b"x")?
+        std.sys.Fs.symlink("/real_ol", "/ol_link")?
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/dst")?
+        let g = modelvault.ops.GlobalOptions {
+            config: .Some("/cfg/modelvault.json"),
+            index: .Some("/state/index.json"),
+        }
+
+        // QA-049: Windows backslash and drive-letter guardrail probes must all fail SafetyRefused.
+        let win_targets = [
+            "C:\\Users\\u\\.ollama\\models\\Blobs\\sha256-abc",
+            "C:\\Users\\u\\.ollama\\models\\Manifests-v2\\m.gguf",
+            "Blobs\\rel_x.gguf",
+            "C:Blobs\\rel.gguf",
+            "C:\\hf\\models--org--repo\\Blobs\\x.gguf",
+            "C:\\hf\\models--org--repo\\Snapshots\\rev\\m.gguf",
+            "\\\\srv\\share\\ollama\\metadata\\x.json",
+            "C:\\custom_ol\\manifests-v3\\x.gguf",
+            "/real_ol/manifests-v3/via_real.gguf", // §18.4 symlink-resolved OLLAMA_MODELS
+        ]
+        for wt in win_targets {
+            let res = try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions {
+                    source: wt.clone(),
+                    destination: "/dst/out.gguf",
+                    apply: true,
+                    force: true,
+                },
+                g,
+            )
+            assert res is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        }
+
+        // QA-052: remove_os(source) failure in same-FS move unlinks created destination hard link.
+        let lock_src = "/src/locked.gguf"
+        let lock_dst = "/dst/locked_moved.gguf"
+        std.sys.Fs.write_atomic(lock_src, mig_valid_gguf(64, 0x22).view_of())?
+        let f_st = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
+            rules: [modelvault.fs.FaultRule {
+                match_prefix: "/src/locked.gguf",
+                op: modelvault.fs.FaultOp.Remove,
+                kind: modelvault.fs.FaultKind.Denied,
+                after_calls: 0,
+                remaining: 1,
+            }],
+        })
+        let mv_fail = provide {
+            modelvault.fs.FaultFs(f_st.share()),
+        } {
+            try modelvault.migrate.run_move(
+                modelvault.migrate.MoveOptions {
+                    source: lock_src.clone(),
+                    destination: lock_dst.clone(),
+                    apply: true,
+                },
+                g,
+            )
+        }
+        std.sync.Shared.release_mutex(move f_st)
+        assert mv_fail is .Err(_)
+        assert std.sys.Fs.exists(lock_src)?
+        assert !std.sys.Fs.exists(lock_dst)?
+
+        // QA-055: move --apply --force onto an already-indexed destination drops stale dest entry.
+        std.sys.Fs.make_dir_all("/idx_a")?
+        std.sys.Fs.make_dir_all("/idx_b")?
+        let p_a = "/idx_a/m1.gguf"
+        let p_b = "/idx_b/m2.gguf"
+        std.sys.Fs.write_atomic(p_a, mig_valid_gguf(128, 0x33).view_of())?
+        std.sys.Fs.write_atomic(p_b, mig_valid_gguf(64, 0x44).view_of())?
+        let _ = modelvault.ops.run_scan(
+            modelvault.ops.ScanOptions { paths: ["/idx_a", "/idx_b"], hash: true },
+            g,
+        )?
+        let _ = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions {
+                source: p_a.clone(),
+                destination: p_b.clone(),
+                apply: true,
+                force: true,
+            },
+            g,
+        )?
+        let idx_after = modelvault.index.load_index("/state/index.json")?
+        assert idx_after.entries.len() == 1
+        assert idx_after.entries[0].path == p_b
+        let vres = modelvault.ops.run_verify(
+            modelvault.ops.VerifyOptions { all: true },
+            g,
+        )?
+        assert vres.checked == 1
+        assert vres.ok == 1
+
+        // QA-051: Trailing backslash denotes directory destination intent.
+        let tb_src = "/src/tb.gguf"
+        std.sys.Fs.write_atomic(tb_src, mig_valid_gguf(64, 0x55).view_of())?
+        let tb_res = modelvault.migrate.run_move(
+            modelvault.migrate.MoveOptions {
+                source: tb_src.clone(),
+                destination: "/dst_new_tb\\",
+                apply: true,
+            },
+            g,
+        )?
+        assert tb_res.moved[0].dest_path == "/dst_new_tb/tb.gguf"
+        assert std.sys.Fs.exists("/dst_new_tb/tb.gguf")?
+    }
+}
+

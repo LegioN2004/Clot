@@ -2080,6 +2080,53 @@ All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **veri
 - **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
 - **Cleanup:** Detached worktree `/tmp/clot-qa-4cefe41` and temp probe dirs removed.
 
+---
+
+## 29. `Clot` `v0.3.1` (`b27d13b`) Tag, 4-Platform CI & Native Windows NTFS Verification — **`PASS`**
+
+- **Date:** `2026-12-30`
+- **Target:** Annotated tag `v0.3.1` (`62fc3bd01364a1236e5beddacbf6df3a8cecd1a8`) -> `b27d13b4857c73607539076349f080ab04f4b1f3` (`agent/dev`; commits `85f49bc` and `b27d13b` since `4cefe41`, touching `.github/workflows/ci.yml` only: `+68/-12`). Prior `v0.3.0` tag confirmed immutable at `a238f7c3e486810a587d205b4ac854cb1fb6c0f2`.
+- **Provenance:**
+  - **Independently verified on QA host:** Git refs/tags, `4cefe41..b27d13b` diff (CI-only, zero `src/` changes since Section 28's `4cefe41` Linux `x86_64` verification), `package.blood` / `src/model.blood` version metadata, GitHub Releases (`Clot v0.3.1` Latest), open issues ([Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)), and GitHub Actions CI runs `52737074727` (`agent/dev`) and `52737574032` (`v0.3.1`).
+  - **External user-supplied run:** Native Windows `x86_64-pc-windows-msvc` NTFS full suite + Round 3 adversarial battery (below).
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 29.1 4-Platform CI Verification (Independently Checked via `gh`)
+
+| Run | Ref | Status | Jobs |
+|---|---|---|---|
+| [`52737074727`](https://github.com/LegioN2004/Clot/actions/runs/52737074727) | `agent/dev` (`b27d13b`) | **`success`** (`1m56s`) | `ubuntu-24.04` `57s`, `ubuntu-24.04-arm` `53s`, `macos-15` `1m38s`, `windows-latest` `1m51s` |
+| [`52737574032`](https://github.com/LegioN2004/Clot/actions/runs/52737574032) | `v0.3.1` tag (`b27d13b`) | **`success`** (`2m12s`) | `ubuntu-24.04` `55s`, `ubuntu-24.04-arm` `55s`, `macos-15` `1m1s`, `windows-latest` `2m8s` |
+
+- `85f49bc` + `b27d13b` added live Windows NTFS smoke probes directly to `.github/workflows/ci.yml` covering `QA-062` (including real NTFS `blobs.\tdot.gguf` non-creation check), `QA-063` (`USERPROFILE`-only `config` + `index_integrity` + `.ollama\models` guardrail), `QA-064` (`\\?\C:\dir` & `C:\DIR` dedup), `QA-065` (empty `-i ""` on `doctor`), and `QA-066` (`model.safetensors.`, `CON.safetensors`).
+- **Minor CI maintenance annotation (non-blocking):** `actions/checkout@v4` targets Node.js 20 and is currently forced onto Node.js 24 by GitHub Actions runners.
+
+### 29.2 External User-Supplied Native Windows `x86_64-pc-windows-msvc` (NTFS) Results at `b27d13b`
+
+- **Gates:**
+  - `blood load .` / `blood check` / `blood lint`: **`PASS`** (`0` errors, `0` warnings, `7` pre-existing `src/` advice items)
+  - `blood test --engine vm -k "(VM)"`: **`PASS`** (`3/3`, `cases=8` each)
+  - `blood build clot.main --release --opt 3`: **`PASS`** (`2,748,928` bytes; `clot.exe --version` -> `0.3.0`)
+  - `blood test`: **`PASS*`** (`51/77` passed; all `26` failures are allowlisted symlink `IoError (tag 1)` — Developer Mode off / Blood `0.0.25` `ENOSYS`)
+  - `phase0`: `check`/`lint` `PASS`; `test` **`17/19`** (`T6/T7` & `T9` symlink tests only)
+  - `blood bench` (`-O3`): **`PASS`** (`BLAKE3` `1920.1 MB/s`, `SHA-256` `1750.0 MB/s`, `XXH64` `12353.0 MB/s`, `GGUF parse` `525.6 MB/s`, `index 100` `170.2 MB/s`, `index 1000` `158.3 MB/s`, RSS `3.9–9.6 MiB`)
+- **Runtime & Round 3 Adversarial NTFS Battery:** **`101 PASS`, `0 FAIL`, `2 BLOCKED`** (Developer Mode off: `HF cache symlink discovery`, `QA-041 symlink backup rejected`):
+  - **`QA-062` (Closed on real NTFS):** `blobs.\`, `blobs...\`, `blobs \`, `blobs. \`, `blobs . \`, `Manifests.\`, `Manifests-v2.\`, `Metadata.\`, `hf_repo\Blobs.\`, `hf_repo\Snapshots.\`, `\\?\C:\...\blobs.\`, `\\?\C:\...\blobs \`, `blobs.\tdotf.gguf.`, ADS `::$DATA` / `:evil` all refused `rc=1` with real non-creation verified (`created=[]`).
+  - **`QA-063` (Closed on real Windows):** `USERPROFILE`-only resolves under `USERPROFILE/.config/clot/config.json` and `USERPROFILE/.local/state/clot/index.json`; `APPDATA`/`LOCALAPPDATA` take precedence; `USERPROFILE\.ollama\models\Blobs\x.gguf` refused `rc=1`.
+  - **`QA-064` (Closed on real Windows):** 8 Windows `config add-dir` variants (`\`, `/`, lower, upper, `\\?\`, `//?/`, trailing `.`, `sub\..`) deduped to `count=1`.
+  - **`QA-065` (Closed on real Windows):** Empty `-i ""` / `-c ""` rejected (`rc=1`) across `doctor`, `share`, `rollback`, `move`, `list`, and `config show`.
+  - **`QA-066` (Closed on real Windows):** All `19` shard rejections (including `model.safetensors.`, `model.safetensors `, `CON`/`con`/`CON `/`PRN`/`AUX`/`NUL`/`COM1`/`COM9`/`LPT1`/`LPT9`) refused `rc=1`.
+  - **`QA-068` (Closed on real Windows):** `storage --help` warns against scanning drive roots; distinct `C:\` vs `D:\` NTFS capacity confirmed; `doctor` `11/11 ok` (`0` warn, `0` error).
+  - **Round 3 extra NTFS probes:** 8.3 short path (`OLLAMA~1\blobs\short83.gguf` refused `rc=1`, `leaked=False`), spaces in paths (`scan`/`inspect`/`share`/`rollback` `rc=0`), and Unicode/CJK paths (`scan`/`inspect`/`move` `rc=0`) all passed.
+  - **Host baseline & cleanup (reported by user):** `C:\Users\milin\.ollama` timestamp unchanged (`2026-12-28T04:00:36.5070065Z`), `.lmstudio` / `.cache\huggingface\hub` missing, temp worktree removed, `D:\modelvault-test-models` intact.
+
+### 29.3 Verdict, Minor Release-Hygiene Note & Unchanged Deferrals
+
+- **Verdict for `Clot v0.3.1` (`b27d13b`):** **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` (APFS), and native Windows `x86_64` (NTFS). All tracked findings `QA-001`–`QA-047` and `QA-049`–`QA-068` are closed; **zero new bugs found**.
+- **Minor version-metadata note (non-blocking):** Both `package.blood` (`version: "0.3.0"`) and `CLOT_VERSION` (`src/model.blood:4`, `"0.3.0"`) intentionally stayed at `0.3.0` on tag `v0.3.1` (documented in the annotated tag message). Do not rewrite the published `v0.3.1` tag; align `package.blood` and `CLOT_VERSION` with the next release tag (`v0.3.2` / `v0.4.0`).
+- **Unchanged Deferrals:** `QA-048` (Safetensors binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
+- **Cross-Platform Manual Check Status:** No further manual hardware runs needed for `v0.3.1`; batch next manual runs for a future milestone (`v0.4.0` / Issue #3).
+
 
 
 

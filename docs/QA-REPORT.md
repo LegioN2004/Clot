@@ -1967,6 +1967,11 @@ Functional tests across Linux `x86_64`, Linux `arm64`, macOS `arm64`, and Window
   - If **Option A** (accept `df` + PowerShell): run at most **one quick read-only check** on your Mac/PC against real `~/.ollama` / `~/.lmstudio` / HF cache (isolated temp `--index` / `--config`).
   - If **Option B** (native FFI) or **Option C** (remove subprocesses): wait for CI green, then run a quick `storage` / `doctor` / `move` smoke check on real **macOS + Windows** hardware because `StorageInfo.Host` code changed.
 
+### 25.3 Decision Recorded (`QA-059` — Option A Approved)
+- **User Decision (`2026-12-30`):** Approved **Option A** for `v0.3.0` — keep zero-FFI pure Blood source and accept `df -Pk --` (Unix) + `powershell.exe`/`pwsh` (`[System.IO.DriveInfo]`, Windows) explicitly as the disk-space query exception in `ADR-001` (or a new ADR), updating all docs to state *"zero FFI; OS subprocesses used only for disk-space queries"*.
+- **Future Work Tracked in GitHub UI:** Created **[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)** (`enhancement`) — *`v0.4.0+: Replace df/PowerShell disk-space subprocesses with native std API or scoped FFI`* (`statvfs` / `GetDiskFreeSpaceExW`).
+
+
 
 
 

@@ -15,7 +15,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 > **Pre-Alpha Language & Integrity Disclaimer:**
 > - Clot (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). **`v0.3.0`** (pre-rename baseline) passed final 4-platform QA sign-off (`origin/agent/qa @ 94bb0fc`, §26; **`QA-001`–`QA-047` and `QA-049`–`QA-061` closed**, **`QA-048`** open/deferred Low/Info; Windows Release Hold lifted with Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist) and is tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0), CI runs `52699703921` & `52716552771`). The **`Clot` rename** (`10b4991`, `agent/dev`) passed all local gates and 4-platform CI ([run `52727207209`](https://github.com/LegioN2004/Clot/actions/runs/52727207209)).
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **`v0.3.0`** (pre-rename baseline) is tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0)); post-rename QA (`origin/agent/qa @ 6b90d48`, §27) passed macOS `arm64`, Linux `arm64`, and Rosetta 2 and reported **`QA-062`–`QA-068`** (affecting `v0.3.0` as well). All 7 are remediated on `agent/dev` at **`25f9119`** (**`ready_for_QA`** for `v0.3.1` patch verification; **`QA-048`** remains open/deferred Low/Info; Windows Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist).
 
 ---
 
@@ -193,7 +193,7 @@ clot storage --live --json
 clot storage --path /path/to/models
 ```
 
-Flags: `-p, --path DIR`, `--live`, `--concurrency N`.
+Flags: `-p, --path DIR` *(avoid full drive/filesystem roots like `/` or `C:\`)*, `--live`, `--concurrency N`.
 
 ---
 
@@ -292,8 +292,8 @@ Flags: `--dry-run`, `--apply`, `--yes`, `--force`, `--break-hardlink`, `--allow-
 
 Precedence order:
 
-1. **Config file:** `--config PATH` -> `$CLOT_CONFIG` -> `$XDG_CONFIG_HOME/clot/config.json` -> `$HOME/.config/clot/config.json`
-2. **Index file:** `--index PATH` -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json` -> `$HOME/.local/state/clot/index.json`
+1. **Config file:** `--config PATH` -> `$CLOT_CONFIG` -> `$XDG_CONFIG_HOME/clot/config.json` -> `$HOME/.config/clot/config.json` -> `%APPDATA%\clot\config.json` -> `%USERPROFILE%\.config\clot\config.json`
+2. **Index file:** `--index PATH` -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json` -> `$HOME/.local/state/clot/index.json` -> `%LOCALAPPDATA%\clot\index.json` -> `%USERPROFILE%\.local\state\clot\index.json`
 
 Example `config.json` (`schema_version: 1`):
 
@@ -323,4 +323,4 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.0` tagged at `a238f7c`, `Clot` rename `10b4991` CI green) |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.1` candidate `25f9119`, `QA-062`–`QA-068` `ready_for_QA`) |

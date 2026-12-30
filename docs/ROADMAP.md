@@ -6,8 +6,8 @@ Clot follows a strict **safety-first, QA-gated release progression**. Core logic
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.3.0` Shipped (`a238f7c`) + `Clot` Rename (`10b4991`, 4-Platform CI Green) — Next: `v0.4.0+`**  
-> `v0.1.x` read-only core passed final QA sign-off (`3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` + `v0.3.0` closed **`QA-001`–`QA-047` and `QA-049`–`QA-061`** (**`QA-048`** remains open/deferred Low/Info), passed final sign-off (`origin/agent/qa` @ `94bb0fc` §26), and shipped as tag **`v0.3.0`** (`a238f7c`, CI runs `52699703921` & `52716552771`). The **`Clot` rename** (`10b4991`) passed all 4 CI platforms (`52727207209`, strict Windows Win32 symlink `ENOSYS` allowlist active).
+> **Active Milestone:** **`v0.3.1` Candidate (`25f9119`, `ready_for_QA`) atop Shipped `v0.3.0` (`a238f7c`) — Next: `v0.4.0+`**  
+> `v0.1.x` read-only core passed final QA (`3951b94`, `2f318e5`). `v0.2.0` + `v0.3.0` shipped as tag **`v0.3.0`** (`a238f7c`, `origin/agent/qa` @ `94bb0fc` §26). Post-rename `Clot` QA (`10b4991`/`eb31dc7`, `origin/agent/qa` @ `6b90d48` §27) passed macOS `arm64`, Linux `arm64`, and Rosetta 2, and reported **`QA-062`–`QA-068`** (affecting `v0.3.0` too); all 7 are remediated at **`25f9119`** (`ready_for_QA` for `v0.3.1` patch; **`QA-048`** remains open/deferred Low/Info).
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.

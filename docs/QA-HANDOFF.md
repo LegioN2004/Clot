@@ -2,13 +2,51 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `a238f7c3e486810a587d205b4ac854cb1fb6c0f2` (`a238f7c`; CI `52699703921`; source identical to `afa89c2`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–26)  
+**Reviewed Target:** `agent/dev` @ `eb31dc7c65c5d268e84416661ddfa1994ed59332` (`eb31dc7`, `Clot 0.3.0`; tag `v0.3.0` @ `a238f7c`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–27)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Final `v0.3.0` Release Sign-Off (`agent/dev` @ `a238f7c`) — **`PASS` | Approved to Tag `v0.3.0`**
+## 0. Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA — **`QA-062` Critical NTFS Bypass (`v0.3.1` Patch Recommended)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Platform Decisions (`eb31dc7`, see `docs/QA-REPORT.md` Section 27 — external macOS/Linux `arm64`/Rosetta 2/Windows NTFS runs + independent Linux `x86_64` audit & CLI repro):**
+  - **`aarch64-apple-darwin` (APFS, dual DMGs):** **`PASS`** (`77/77`, `3/3` VM, `19/19` `phase0`, 3-way parity `15/15`, CS-APFS `blobs/`/`Blobs/` refused, rename/XDG clean).
+  - **`aarch64-unknown-linux-gnu` (OrbStack Ubuntu `24.04.5`):** **`PASS`** (`77/77`, `3/3` VM, `19/19` `phase0`, 3-way parity `15/15`, `EXDEV` `move --force` pass).
+  - **`x86_64-apple-darwin` (Rosetta 2):** **`PASS (Rosetta 2)`** (3-way parity `15/15`; native Intel `blood test` `NOT TESTED`).
+  - **`x86_64-pc-windows-msvc` (NTFS):** **Prior `QA-049`–`QA-058` fixes confirmed**, **BUT `FAIL` on expanded NTFS probes** due to **`QA-062` (CRITICAL)** (`51/77` `26` symlink, `3/3` VM, `17/19` `phase0` `2` symlink).
+  - *(Note: `v0.3.0` @ `a238f7c` shares these same bugs since `10b4991`/`eb31dc7` only renamed `ModelVault` → `Clot` and updated docs.)*
+
+### Required `v0.3.1` Builder Fixes (Priority Order)
+
+1. **`QA-062` (CRITICAL — Windows NTFS Patch Blocker — `src/migrate.blood:134-186, 232-247`):**
+   - **NTFS trailing-dot / trailing-space directory guardrail bypass:** `blobs.\tdot.gguf` and `Manifests.\tdot` returned **`rc=0`** (created `ollama_root\blobs\tdot.gguf` on Windows NTFS; also repro'd `rc=0` on Linux CLI); `blobs \tspace.gguf` reached the OS (`NotFound`).
+   - **Fix:** In `with_leading_slash`, strip trailing `.` and `' '` bytes from each non-`.`/non-`..` path segment before matching `blobs/`, `manifests/`, `manifests-`, `metadata/`, `snapshots/`, `.locks/`. Add regression tests for `blobs.\`, `blobs \`, `Manifests.\`, `metadata.\`, `Snapshots.\`, `.locks.\` in both `move` and `share` (and CI Windows smoke battery).
+2. **`QA-063` (HIGH — Windows — `src/index.blood:39, 60`, `src/discover.blood:486`, `src/migrate.blood:226`):**
+   - Stock Windows shells without `HOME` resolve config/index to relative `.config/clot/config.json` / `.local/state/clot/index.json` and skip default Ollama root discovery/protection.
+   - **Fix:** Add a shared home-dir helper falling back `HOME` → `USERPROFILE` (and consider `APPDATA`/`LOCALAPPDATA` for Windows config/state).
+3. **`QA-064` (MEDIUM — Windows — `src/ops.blood:2725-2740`):**
+   - `config add-dir` dedup (`canonical_dir_cmp`) misses `\\?\` prefix and non-drive ASCII case (`C:\dedup_dir`, `\\?\C:\dedup_dir`, and `C:\DEDUP_DIR` store 3 entries).
+   - **Fix:** Call `clot.model.strip_win_extended_prefix` inside `canonical_dir_cmp` and fold ASCII case for Windows drive paths.
+4. **`QA-065` (MEDIUM — Cross-Platform — `src/ops.blood:2351-2357`; also `src/migrate.blood:812, 1664, 2597`):**
+   - `clot -i "" doctor` returns **`rc=0`** instead of rejecting empty `--index` (and `run_share`/`run_rollback`/`run_move` also skip `validate_non_empty_global`).
+   - **Fix:** Reject empty `--config ""`/`--index ""` consistently across `doctor`, `share`, `rollback`, and `move`.
+5. **`QA-066` (LOW — Windows — `src/formats.blood:1565-1576`):**
+   - `is_safe_shard_rel_name` accepts `model.safetensors.` and `CON.safetensors` (`rc=0`).
+   - **Fix:** Reject trailing `.`/`' '` and case-insensitive Win32 reserved device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+6. **`QA-067` (LOW — Cross-Platform — `src/ops.blood:1096`):**
+   - `format_scan_human` hardcodes `[warn:${d.code}]` for `DiagnosticSeverity.Info` (`unreferenced_ollama_blob`). Match `d.severity` (`info` / `warn` / `error`).
+7. **`QA-068` (LOW / UX — `src/ops.blood:1892-1908`):**
+   - `clot storage --path C:\` walks the entire drive root (`>30s`). Clarify `--path` help text and/or add root-walk warning/guard.
+8. **Optional / Unchanged Deferrals:** `QA-048` (binary trailing bytes, still `rc=0`), `README.md:5` wording (`"or external runtime dependencies"`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), `ADR-009` downloads/inference benches, `QA-024` CoW extent accounting, Win32 symlink `ENOSYS` / Dev Mode, Intel macOS native `blood test`.
+
+- **Builder Next Action:** Fix `QA-062`–`QA-067` (plus optional `QA-068` / `README.md:5`) on `agent/dev`, add regression tests + Windows CI smoke probes for `blobs.\` / `USERPROFILE`, bump/prepare `v0.3.1`, and return for re-QA.
+
+---
+
+### 0.0 Prior Verdict (Superseded for `v0.3.1` by Section 0 Above): Final `v0.3.0` Release Sign-Off (`agent/dev` @ `a238f7c`) — **`PASS`**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

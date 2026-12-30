@@ -1971,6 +1971,37 @@ Functional tests across Linux `x86_64`, Linux `arm64`, macOS `arm64`, and Window
 - **User Decision (`2026-12-30`):** Approved **Option A** for `v0.3.0` — keep zero-FFI pure Blood source and accept `df -Pk --` (Unix) + `powershell.exe`/`pwsh` (`[System.IO.DriveInfo]`, Windows) explicitly as the disk-space query exception in `ADR-001` (or a new ADR), updating all docs to state *"zero FFI; OS subprocesses used only for disk-space queries"*.
 - **Future Work Tracked in GitHub UI:** Created **[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)** (`enhancement`) — *`v0.4.0+: Replace df/PowerShell disk-space subprocesses with native std API or scoped FFI`* (`statvfs` / `GetDiskFreeSpaceExW`).
 
+---
+
+## 26. Final Closure of `QA-059`–`QA-061` & `v0.3.0` Release Sign-Off (`a238f7c`) — **`PASS` (Approved to Tag `v0.3.0`)**
+
+**Reviewed Target Range:** `fe36b1e..a238f7c` (`3b24156`, `a238f7c` — `5` files, `+154/-58`; **zero `src/`, `phase0/`, or `tests/` changes** since QA-passed `afa89c2`)  
+**Changed Files:** `.github/workflows/ci.yml`, `README.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md`, `docs/HANDOFF.md`  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 26.1 Final Verdict: **`PASS` — Approved to Tag `v0.3.0`**
+
+All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **verified closed**, zero source drift exists from `afa89c2`, and GitHub Actions **[run `52699703921`](https://github.com/LegioN2004/ModelVault/actions/runs/52699703921)** passed **`completed/success`** across all 4 platforms **with the strict Windows symlink allowlist active (no `continue-on-error: true`)**:
+
+| Platform | Runner | Result | Duration | Verified Output |
+|---|---|---|---|---|
+| **Linux `x86_64`** | `ubuntu-24.04` | **`PASS`** | `52s` | `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0`, smoke |
+| **Linux `arm64`** | `ubuntu-24.04-arm` | **`PASS`** | `52s` | `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0`, smoke |
+| **macOS `arm64` (APFS)** | `macos-15` | **`PASS`** | `1m30s` | `77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0`, smoke |
+| **Windows `x86_64` (NTFS)** | `windows-latest` | **`PASS`** | `1m55s` | VM `3/3`, `QA-050`, `DriveInfo` (`available_bytes=235742334976`), release `0.3.0`, Windows CLI smoke battery, **`root blood test: OK (passed=51, allowlisted_symlink_enosys=26, picked=77)`**, **`phase0 blood test: OK (passed=17, allowlisted_symlink_enosys=2, picked=19)`** |
+
+### 26.2 Reconciliation Closure Table
+- **`QA-059` (Closed — Option A):** `docs/DECISIONS.md` (`ADR-001`), `README.md:3`, `docs/ROADMAP.md:3`, and `docs/HANDOFF.md` explicitly document *"zero FFI; OS subprocesses used only for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows)"* and link **[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)** (`v0.4.0+`).
+- **`QA-060` (Closed — Strict Allowlist CI):** `.github/workflows/ci.yml` removed `continue-on-error: true` and enforces `Assert-SymlinkOnlyFailures` (requires valid summary, `executed == picked`, `skipped == 0`, `refused == 0`, exact `std.sys.IoError (tag 1)` failure signature, and membership in the exact `26` root / `2` `phase0` allowlist; `a238f7c` adds explicit `exit 0` after assertions pass).
+- **`QA-061` (Closed — Docs Reconciled):** `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` consistently report **`QA-001`–`QA-047`, `QA-049`–`QA-061` closed; `QA-048` open/deferred (Low/Info)**, archive `QA-023` as historical `PASS`, fix `README.md:267`, and label Win32 symlink `ENOSYS` / Dev Mode limits accurately.
+- **Minor Non-Blocking Info:** `README.md:5` still says `"or external runtime dependencies"` two lines beneath line 3's disk-space subprocess clarification (safe to tighten in a future docs polish).
+
+### 26.3 Tagging & Unchanged Deferrals
+- **Approved to tag `v0.3.0`** at **`a238f7c3e486810a587d205b4ac854cb1fb6c0f2`** (explicit user approval gates tagging/publishing).
+- **Open / Deferred (Non-Blocking):** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), `QA-024` CoW extent accounting (`logical_upper_bound`), native disk-space API / scoped FFI (**[Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)**), Windows symlink tests (Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
+
+
 
 
 

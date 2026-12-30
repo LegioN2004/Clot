@@ -127,10 +127,13 @@ jobs:
           echo "built version: $ver"
           work="$(mktemp -d "$RUNNER_TEMP/mv-smoke.XXXXXX")"
           trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/cfg" "$work/state" "$work/models"
+          HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
+            ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json scan --path "$work/models" >/dev/null
           HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
             ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json doctor >/dev/null
           HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
-            ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json storage >/dev/null
+            ./target/modelvault --config "$work/cfg/modelvault.json" --index "$work/state/index.json" --json storage --path "$work" >/dev/null
 
   windows:
     name: Windows x86_64 (windows-latest)

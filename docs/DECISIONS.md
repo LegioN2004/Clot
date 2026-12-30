@@ -235,3 +235,76 @@ With `v0.2.0` (`share`, `rollback`, `move`) passing independent QA on `x86_64-un
 ### Consequences
 - **Positive:** Broad format inspection (GGUF single & split-shard, Safetensors, ONNX, MLX packages), atomic config management, and signal-safe watch mode — all 100% pure Blood `0.0.25` `std`, testable under `MemFs`, `FaultFs`, and `Signals.Test`.
 - **Negative:** Polling `--watch` uses bounded interval wakeups rather than kernel push notifications (`inotify`/`FSEvents`); HTTP/TLS downloads and inference benchmarking remain deferred to a future ADR.
+
+---
+
+## ADR-010: Replace Disk-Space Subprocesses (`df` / PowerShell) with Scoped C11 Shim FFI vs. Native `std` (Issue #3)
+
+**Status:** Proposed *(awaiting explicit user approval before modifying `package.blood` or relaxing the zero-FFI rule)*  
+**Date:** 2026-12-30  
+**Tracks:** [Issue #3](https://github.com/LegioN2004/Clot/issues/3) (`v0.4.0+`)
+
+### Context
+- Under `ADR-001`, Clot `v0.1.0`–`v0.3.2` uses zero FFI and invokes OS subprocesses exclusively inside `StorageInfo.Host` (`src/fs.blood:1059-1111`, mirrored in `phase0/src/fs_ops.blood:247-279`):
+  - `df -Pk -- <target>` on Unix (`~2–10 ms` per unique volume).
+  - `powershell.exe` / `pwsh` (`[System.IO.DriveInfo]::new('<L>:\')`) on Windows (`~150–400 ms` startup per unique volume; avoids Scoop `uutils-coreutils` `df.exe` EFI-volume bug from `QA-050`).
+- **Source audit (`rg` across `src/`):** `std.sys.Process` is **not used anywhere else** in the root Clot application — `StorageInfo.Host` is its sole consumer.
+- **Current limitations of the subprocess approach:**
+  1. **Latency & ergonomics:** `150–400 ms` PowerShell cold start per unique Windows volume on `storage`, `doctor`, and `move`.
+  2. **Enterprise policy sensitivity:** Restricted Windows environments (AppLocker, WDAC, Constrained Language Mode) can block or slow `powershell.exe` / `pwsh`, forcing `available: false` and degrading `move` pre-flight capacity checks.
+  3. **Incomplete Windows path coverage:** `win_drive_letter` (`src/fs.blood:1020-1034`) only extracts ASCII `'A'..'Z'` drive roots, so UNC shares (`\\srv\share\...`) and NTFS mounted-folder / junction volumes (e.g., `C:\mnt\vol2`) cannot resolve accurately via `[System.IO.DriveInfo]` and fall through to `df.exe`.
+  4. **Over-broad capability grant:** `package.blood` must keep `caps: [..., .Process, ...]` solely for disk-space queries.
+- **Upstream Blood check (`v0.0.25`–`v0.0.28`):** Release notes for `anomalyco/blood` `v0.0.26`, `v0.0.27`, and `v0.0.28` (`2026-12-30`) show **no** native cross-platform disk-space / `statvfs` / `GetDiskFreeSpaceExW` API added to `std.sys.Fs` or `std.sys.Stat`.
+- **Blood FFI capability (`blood guide ffi`):** `package.blood` supports `ffi: Ffi { symbols: ["clot_disk_space"], common: Link { c_sources: ["native/clot_fs_space.c"], ... } }`. Clang 16+ is already a mandatory build prerequisite for native Blood binaries (`lld-link` + Clang on Windows), so compiling a tiny C11 source file requires **zero external libraries**, **zero network fetches**, **zero `Ffi.archives`**, and **zero `std.os.Libc`**.
+
+### Options Evaluated
+
+| Option | Summary | FFI / `caps` Impact | Key Trade-Offs |
+|---|---|---|---|
+| **A. Wait for native Blood `std` API** | Keep `df -Pk --` and PowerShell `DriveInfo` until upstream Blood adds volume capacity to `std.sys.Fs`. | Zero FFI; keeps `.Process`. | Cleanest long-term purity, but no upstream ETA as of `v0.0.28`; keeps Windows latency, AppLocker sensitivity, and UNC/mount-point gaps. |
+| **B. Direct Blood FFI to `statvfs` / `GetDiskFreeSpaceExW`** | Bind raw OS symbols directly in Blood via `extern service`. | Adds FFI (`symbols: ["statvfs", "GetDiskFreeSpaceExW"]`); drops `.Process`. | **Rejected** (same rationale as `ADR-001` / `docs/BLOOD-RESEARCH.md` Topic 5): `struct statvfs` ABI offsets differ across Linux `x86_64` / `arm64` / Darwin (`fsblkcnt_t` width), and Windows requires UTF-16 `LPCWSTR` conversion in Blood. |
+| **C. Single-symbol C11 shim (`native/clot_fs_space.c`)** *(Recommended if approving FFI)* | Wrap `statvfs` (POSIX) and `GetDiskFreeSpaceExW` (Win32) behind one flat, overflow-checked C11 function compiled directly via `Ffi.common.c_sources`. | Tightly scoped FFI (`1` symbol: `clot_disk_space`); **drops `.Process`** from `package.blood` `caps`. | `< 0.01 ms` per query, zero C struct layout exposure in Blood, full UNC/`\\?\`/NTFS mount-point support, removes subprocess spawning entirely, offline-reproducible. Costs ~45 lines of audited C11 and relaxes the strict zero-FFI rule. |
+
+### Recommended Decision (Option C — Proposed)
+If approved, replace subprocess execution inside `StorageInfo.Host` with a single-symbol C11 shim while keeping `StorageInfo.Fixed` unchanged:
+
+1. **Minimal C ABI (`native/clot_fs_space.c`, ~45 lines C11):**
+   ```c
+   // Returns 0 on success (writes total/free/available byte counts).
+   // Returns non-zero errno / Win32 error code on failure (never allocates, never spawns processes).
+   int32_t clot_disk_space(
+       const uint8_t *path_utf8,
+       size_t path_len,
+       uint64_t *total_bytes,
+       uint64_t *free_bytes,
+       uint64_t *available_bytes
+   );
+   ```
+   - **POSIX (`#if !defined(_WIN32)`):** Rejects embedded NULs and paths exceeding buffer limit; calls `statvfs(buf, &st)`; selects `unit = st.f_frsize ? st.f_frsize : st.f_bsize`; computes `total = st.f_blocks * unit`, `free = st.f_bfree * unit`, `available = st.f_bavail * unit` using overflow-checked multiplication (returning non-zero on overflow or error).
+   - **Windows (`#if defined(_WIN32)`):** Defines `WIN32_LEAN_AND_MEAN`; rejects embedded NULs; converts UTF-8 to UTF-16 via `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ...)` (supports stack buffer with bounded length limit, no heap allocation or fallback error); calls `GetDiskFreeSpaceExW(wpath, &avail, &total, &free)` (`kernel32.dll`, already linked on Win32); handles drive paths, `\\?\` extended-length paths, UNC shares, and NTFS mounted folders / junctions natively.
+   - **Security guarantees:** Zero shell/process execution, zero dynamic memory allocation, zero untrusted interpolation, strict NUL-byte rejection, strict overflow checks, and `WIN32_LEAN_AND_MEAN`.
+2. **Manifest & Blood boundary:**
+   - Add `ffi: Ffi { symbols: ["clot_disk_space"], common: Link { c_sources: ["native/clot_fs_space.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] } }` to root `package.blood` (note: validate exact Windows Clang `c_flags` syntax in the spike PR, e.g., `/W4` vs `-Wall` since Blood invokes Clang on Windows).
+   - **Drop `.Process` from `package.blood` `caps`** (`[.Fs, .Env, .Stdio, .Clock, .Random, .Scheduler]`), strictly reducing runtime privileges (Clot loses the ability to spawn external processes altogether).
+   - Declare `extern service DiskSpaceSys { fn clot_disk_space(...) -> i32 = "clot_disk_space"; }` privately inside `src/fs.blood` (avoiding `std.os.Libc` and keeping `std.Unsafe` unused — `@ptr` slice + scalar `mut u64` outputs require no raw pointer arithmetic).
+   - Keep `pub shareable service StorageInfo` and `StorageInfo.Fixed` **unchanged** so `MemFs`, `FaultFs`, `SimFs`, and all existing tests remain isolated and deterministic.
+   - Keep `find_existing_ancestor` (fixing `is_abs` on Windows drive/UNC roots so nonexistent nested subdirs walk up properly on Windows too!) and preserve graceful `available: false` fallback on failure.
+   - Retain `win_drive_letter` (still used for path parsing); decide during implementation PR whether to keep or remove dead `parse_df_pk_line` / `parse_win_driveinfo_line` unit-test helpers (`QA-050` regression tests).
+3. **Explicit non-goals & scope boundaries:**
+   - **Keep `phase0/` zero-FFI:** Leave `phase0/package.blood` unchanged as the historical zero-FFI feasibility archive.
+   - **Do not bundle Blood `v0.0.28` upgrade:** Evaluate Blood `v0.0.28` separately (it introduces `std.ffi` pointer-origin rules, `std.cli.report` exit `1` on stdout errors, and expanded `banned_knob_name` lint rules).
+   - **Do not bundle `QA-024` CoW extent accounting:** `st_blocks` / APFS `getattrlist` / Linux `FIEMAP` belong in a separate ADR if ever requested, keeping `clot_disk_space` strictly single-purpose and easy to audit.
+
+### Implementation & Verification Gates (If Approved)
+1. **Verify VM compatibility:** Confirm `blood test --engine vm -k "(VM)"` still passes with `ffi:` declared in `package.blood` (no VM test calls `StorageInfo.Host`).
+2. **Verify `blood check` / `blood lint` / `caps`:** Confirm zero `std.sys.Process` references remain and `.Process` is removed from `package.blood`.
+3. **Cross-platform CI proof (all 4 runners):**
+   - Linux `x86_64` & `arm64`, macOS `arm64` (APFS): positive `total`/`free`/`available` matching `df -Pk` within rounding, plus nonexistent-child ancestor fallback, dash-prefixed directory (`-dir`), spaces, Unicode, and embedded-NUL rejection (`available: false`).
+   - Windows `x86_64` (NTFS): positive `total`/`free`/`available` matching `DriveInfo` on `C:\`, `\\?\C:\...`, spaces/Unicode, and nonexistent nested path under `C:\`; confirm **zero** `powershell.exe` / `df.exe` invocations and measure latency improvement (`< 1 ms` vs `150–400 ms`).
+4. **Docs update:** Revise `ADR-001` status note (superseded in part by `ADR-010`), update `AGENTS.md` §1.3, `README.md`, `docs/ROADMAP.md`, and close [Issue #3](https://github.com/LegioN2004/Clot/issues/3) after QA sign-off.
+5. **Fallback if CI reveals toolchain friction:** If Blood `0.0.25` Windows `c_sources` compilation hits a compiler bug, hold Option C until Blood `v0.0.28+` evaluation and keep Option A intact with zero regressions.
+
+### Consequences (If Option C Approved)
+- **Positive:** Eliminates all runtime subprocess spawning (`df`, `powershell.exe`, `pwsh`); drops `.Process` capability (stronger least-privilege security posture); cuts Windows capacity query latency by ~1000×; fixes UNC, `\\?\`, and NTFS mounted-folder volume reporting; preserves 100% offline reproducible builds and `StorageInfo.Fixed` test isolation.
+- **Negative:** Relaxes the strict zero-FFI rule with one ~45-line C11 source file (`native/clot_fs_space.c`) requiring C-level audit on review (mitigated by single-symbol scope, zero heap allocation, strict `-Wall -Wextra -Werror`, and zero third-party deps).
+

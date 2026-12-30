@@ -15,11 +15,11 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 > **Pre-Alpha Language & Integrity Disclaimer:**
 > - Clot is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest release: [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1)** (`b27d13b`, `origin/agent/qa @ dbbb5af` §29 **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and native Windows `x86_64` NTFS; `v0.3.1` binary reports `0.3.0`, aligned to `0.3.2` on `agent/dev` for the next release tag). Pre-rename **`v0.3.0`** remains tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0)). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest release: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2)** (`f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS; `clot --version` → `0.3.2`; `actions/checkout@v7`). Earlier tags: [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`) and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); [ADR-010](docs/DECISIONS.md) (`Proposed`) evaluates replacing disk-space subprocesses ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
 
 ---
 
-## Features (`v0.1.x`–`v0.3.1`)
+## Features (`v0.1.x`–`v0.3.2`)
 
 - **Multi-Engine Model Discovery (`scan`, `list`):**
   - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
@@ -46,7 +46,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 - **Extended Formats, Config & Watch Workflows (`v0.3.0`):**
   - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
-  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.3.1`: runs `52737074727`, `52737574032`).
+  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.3.2`: run `52785099378`).
 
 ---
 
@@ -318,9 +318,9 @@ Example `config.json` (`schema_version: 1`):
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and `share`/`rollback`/`move` protocol design |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0`–`v0.3.1` extended formats & 4-platform CI, and `v0.4.0+` |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0`–`v0.3.2` extended formats & 4-platform CI, and `v0.4.0+` |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`, plus proposed `ADR-010` for Issue #3) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest release: `v0.3.1` `b27d13b`, §29 **`PASS`**; `agent/dev` at `0.3.2` polish) |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest release: `v0.3.2` `f33d291`, §30 **`PASS`**; `ADR-010` proposed) |

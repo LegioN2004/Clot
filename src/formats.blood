@@ -818,6 +818,9 @@ priv fn parse_safetensors_header_bytes(
         }
     }
 
+    // QA-048: Trailing binary payload bytes past the highest tensor data_offsets end are
+    // intentionally accepted and ignored (e.g., padded or sparse files). Trailing garbage
+    // inside the JSON header itself remains strictly rejected above.
     let q_label = dominant_dtype_label(dtype_buckets.view_of())
     SafetensorsParseResult {
         summary: SafetensorsSummary {

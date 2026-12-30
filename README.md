@@ -8,18 +8,18 @@ Somewhere on your SSD right now, Ollama, LM Studio, and Hugging Face are quietly
 
 ### The Serious Part
 
-**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`), zero FFI, and OS subprocesses solely for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3)).
+**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`) and zero FFI. *(Runtime note: zero FFI does not mean zero OS tools — Clot invokes `df -Pk --` on Unix or PowerShell `[System.IO.DriveInfo]` on Windows solely for disk-space queries; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3).)*
 
 Clot discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons or servers.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
-> - Clot (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
+> - Clot is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **`v0.3.0`** (pre-rename baseline) is tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0)); post-rename QA (`origin/agent/qa @ 6b90d48`, §27) passed macOS `arm64`, Linux `arm64`, and Rosetta 2 and reported **`QA-062`–`QA-068`** (affecting `v0.3.0` as well). All 7 are remediated on `agent/dev` at **`25f9119`** (**`ready_for_QA`** for `v0.3.1` patch verification; **`QA-048`** remains open/deferred Low/Info; Windows Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist).
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest release: [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1)** (`b27d13b`, `origin/agent/qa @ dbbb5af` §29 **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and native Windows `x86_64` NTFS; `v0.3.1` binary reports `0.3.0`, aligned to `0.3.2` on `agent/dev` for the next release tag). Pre-rename **`v0.3.0`** remains tagged at `a238f7c` ([Release `v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0)). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
 
 ---
 
-## Features (`v0.1.x`–`v0.3.0`)
+## Features (`v0.1.x`–`v0.3.1`)
 
 - **Multi-Engine Model Discovery (`scan`, `list`):**
   - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
@@ -46,7 +46,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 - **Extended Formats, Config & Watch Workflows (`v0.3.0`):**
   - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
-  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI smoke checks (all green on `10b4991`, run `52727207209`).
+  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.3.1`: runs `52737074727`, `52737574032`).
 
 ---
 
@@ -318,9 +318,9 @@ Example `config.json` (`schema_version: 1`):
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and `share`/`rollback`/`move` protocol design |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0` extended formats & 4-platform CI, and `v0.3.0+` |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0`–`v0.3.1` extended formats & 4-platform CI, and `v0.4.0+` |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
 | [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.1` candidate `25f9119`, `QA-062`–`QA-068` `ready_for_QA`) |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest release: `v0.3.1` `b27d13b`, §29 **`PASS`**; `agent/dev` at `0.3.2` polish) |

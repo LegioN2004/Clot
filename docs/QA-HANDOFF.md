@@ -3,12 +3,27 @@
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
 **Reviewed Target:** `agent/dev` @ `fe36b1e49b70a6ddd21f5a17704c2787d65c6f64` (`fe36b1e`; CI green @ `63b264d`; source identical to `afa89c2`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–24)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–25)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Final `v0.3.0` Release Sign-Off (`agent/dev` @ `fe36b1e` / CI `52696770825`) — **`PASS` Across All 4 Platforms | Approved to Tag `v0.3.0`**
+## 0. Pre-Release Reconciliation (`agent/dev` @ `fe36b1e`) — **`CONDITIONAL PASS` | Hold `v0.3.0` Tag Pending `QA-059`–`QA-061`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Test Status (Valid, Unchanged):** All 4 platforms pass runnable checks (`run 52696770825` @ `63b264d` & `run 52697448295` @ `fe36b1e`): Linux `x86_64` (`77/77`, `19/19`), Linux `arm64` (`77/77`, `19/19`), macOS `arm64` APFS (`77/77`, `19/19`), Windows `x86_64` NTFS (`QA-050`, VM `3/3`, guardrail CLI smoke; `51/77` unit & `17/19` `phase0` with `26` + `2` Win32 symlink `ENOSYS` / Dev Mode failures).
+- **Accurate Finding Status:** **`QA-001`–`QA-047` and `QA-049`–`QA-058` closed.** **`QA-048` remains open/deferred (Low/Info — trailing binary bytes).** **`QA-059`–`QA-061` open (pre-tag reconciliation).**
+- **3 Pre-Tag Items to Resolve Before Publishing `v0.3.0`:**
+  1. **`QA-059` (Policy / Medium — `src/fs.blood:1059-1103`, `phase0/src/fs_ops.blood:247-279`, `docs/DECISIONS.md:20, 28`):** ModelVault is zero-FFI pure Blood *source*, **not** zero-external-OS-tools at runtime — `StorageInfo.Host` shells out to `df -Pk --` (Unix, covered by `ADR-001`) and `powershell.exe` / `pwsh` (`[System.IO.DriveInfo]`, Windows, **not yet recorded in an ADR**). Blood `0.0.25` `std` exposes no native `statvfs` / `GetDiskFreeSpaceExW`. **Needs user decision:** (A, recommended) accept `df` + PowerShell explicitly in `ADR-001` / new ADR; (B) approve a minimal scoped FFI ADR; or (C) drop subprocesses and return `available: false`.
+  2. **`QA-060` (CI / Medium — `.github/workflows/ci.yml:317-329`):** Replace bare `continue-on-error: true` on the full Windows `blood test` / `phase0` step with an explicit PowerShell allowlist check asserting **every** failure is in the documented Win32 symlink `ENOSYS` list (`26` root + `2` `phase0`) and failing CI immediately on any unexpected failure.
+  3. **`QA-061` (Docs / Low–Medium — `README.md:10, 267`, `docs/HANDOFF.md:4, 21`, `docs/ROADMAP.md:10, 14, 38, 120-122`):** Reconcile `"QA-001–QA-058 closed"` vs deferred `QA-048`; remove/archive obsolete `v0.1.x` *"pending `QA-023` macOS Sequoia + real Ollama `0.40.17`"* gate text in `docs/ROADMAP.md:14, 120-122`; update `"deferred share/move design"` in `README.md:267`; label Windows symlink `ENOSYS` / Dev Mode accurately at `docs/ROADMAP.md:38`.
+- **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`), Windows symlink tests (Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test`.
+- **Builder Next Action:** Once the user chooses Option A/B/C for `QA-059`, resolve `QA-059`–`QA-061` on `agent/dev`, wait for green CI (with strict Windows allowlist), then return for final `v0.3.0` tag approval.
+
+---
+
+### 0.0 Prior Verdict (Superseded by Section 0 Above): Final `v0.3.0` Release Sign-Off (`agent/dev` @ `fe36b1e` / CI `52696770825`)
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 
@@ -18,9 +33,9 @@
   - **Linux `arm64` (`ubuntu-24.04-arm`, `39s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0`, smoke)
   - **macOS `arm64` (`macos-15` APFS, `1m33s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, release `0.3.0`, smoke)
   - **Windows `x86_64` (`windows-latest` NTFS, `2m16s`):** **`PASS`** (`load`/`check`/`lint`, VM `3/3`, `QA-050`, release `0.3.0`, `DriveInfo` `157511204864` B free, guardrail CLI smoke; informational `51/77` & `17/19` — symlink-only `ENOSYS` / Dev Mode off)
-- **All Findings Closed:** `QA-001`–`QA-058`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, `PERF-1`, Section 18.4, and Section 21.5 #1–#4.
+- **All Findings Closed *(corrected in Section 0 — `QA-048` remained open/deferred)*:** `QA-001`–`QA-047`, `QA-049`–`QA-058`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, `PERF-1`, Section 18.4, and Section 21.5 #1–#4.
 - **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`), Windows symlink tests (Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test`.
-- **Builder Next Action:** **Approved to tag/finalize `v0.3.0`** once the user gives final approval. (Optional final local read-only smoke check against real Ollama/LM Studio/HF cache with isolated temp `--index`/`--config` before tagging.)
+- **Builder Next Action:** **Superseded by Section 0 above** (hold tagging until `QA-059`–`QA-061` are resolved).
 
 ---
 

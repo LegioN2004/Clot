@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `agent/dev` @ `eb31dc7c65c5d268e84416661ddfa1994ed59332` (`eb31dc7`, `Clot 0.3.0`; tag `v0.3.0` @ `a238f7c`)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–27)  
+**Reviewed Target:** `agent/dev` @ `4cefe414174564c60a5565385eae9ad32392461f` (`4cefe41`; source commit `25f9119`; CI `52731952693`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–28)  
 **Date:** 2026-12-30  
 
 ---
 
-## 0. Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA — **`QA-062` Critical NTFS Bypass (`v0.3.1` Patch Recommended)**
+## 0. `Clot` `QA-062`–`QA-068` Re-QA (`agent/dev` @ `4cefe41` / `25f9119`) — **`PASS` | Ready to Bump & Tag `v0.3.1`**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+- **Verdict (`4cefe41`, see `docs/QA-REPORT.md` Section 28):** **`PASS`** across independent Linux `x86_64` QA (`77/77`, VM `3/3`, `phase0` `19/19`, **`35/35`** live adversarial CLI probes) and 4-platform zero-bill CI ([run `52731952693`](https://github.com/LegioN2004/Clot/actions/runs/52731952693)):
+  - **Linux `x86_64` (`ubuntu-24.04`, `59s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **Linux `arm64` (`ubuntu-24.04-arm`, `56s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **macOS `arm64` (`macos-15` APFS, `1m19s`):** **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - **Windows `x86_64` (`windows-latest` NTFS, `1m51s`):** **`PASS`** (VM `3/3`, `QA-050`, `DriveInfo` `235742322688` B, smoke battery, strict allowlist `51/77` `26` symlink `ENOSYS` & `17/19` `2` symlink `ENOSYS`)
+- **All `QA-062`–`QA-068` Verified Closed:**
+  - `QA-062` (CRITICAL — `9/9` trailing dot/space probes refused `rc=1`), `QA-063` (HIGH — `USERPROFILE`/`APPDATA`/`LOCALAPPDATA` + `USERPROFILE\.ollama\models` guardrail), `QA-064` (MEDIUM — `7/7` Windows `add-dir` variants deduped; POSIX case preserved), `QA-065` (MEDIUM — `8/8` empty `-i ""`/`-c ""` refused `rc=1`), `QA-066` (LOW — `9/9` trailing dot/space & reserved device shards refused `rc=1`), `QA-067` (LOW — `[info:unreferenced_ollama_blob]`), `QA-068` (LOW/UX — `storage --help` root warning).
+- **Optional Before Tagging `v0.3.1`:** Add explicit `blobs.\tdot.gguf`, `USERPROFILE`-only, and `CON.safetensors` assertions to the Windows job in `.github/workflows/ci.yml` (or run a 10-second spot check on local Windows NTFS). No Mac or Linux `arm64` manual re-run needed.
+- **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
+- **Builder Next Action:** On explicit user approval, bump version to **`0.3.1`** (`package.blood`, `CLOT_VERSION`, `README.md`), optionally add the 3 Windows CI smoke probes above, wait for green CI, and tag/release **`v0.3.1`** (leaving `v0.3.0` immutable at `a238f7c`).
+
+---
+
+### 0.0 Prior Verdict (Superseded by Section 0 Above): Post-Rename `Clot` (`eb31dc7`) Cross-Platform Adversarial QA
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
 

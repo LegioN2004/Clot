@@ -1,11 +1,11 @@
-namespace modelvault.tests
+namespace clot.tests
 
 // v0.3.0 test suite:
 // - Safetensors bounded parser & adversarial header checks
 // - ONNX protobuf wire header parser & adversarial checks
 // - MLX / Safetensors package directory inspector (config.json, shard index, MLX qualification, missing/traversal shards)
-// - Split-shard GGUF aggregation in `modelvault inspect`
-// - `modelvault config` (`init`, `show`, `add-dir`, `validate`, FaultFs)
+// - Split-shard GGUF aggregation in `clot inspect`
+// - `clot config` (`init`, `show`, `add-dir`, `validate`, FaultFs)
 // - `scan --watch` & `verify --watch` with `std.sys.Signals.Test`
 // - CLI E2E JSON & human output coverage
 
@@ -147,14 +147,14 @@ priv fn fmt_run_cli(args: Vec<str>) -> (u8, str, str) needs {
     std.sys.Random,
     std.sys.Signals,
 } fails { std.Malformed } {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 10_000_000_000,
         free_bytes: 5_000_000_000,
         available_bytes: 5_000_000_000,
     }
-    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(sp) } {
-        let code = modelvault.cli.run_args(args)
+    provide { std.sys.Stdio.Capture, clot.fs.StorageInfo.Fixed(sp) } {
+        let code = clot.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?
         (code, out, err)
@@ -171,7 +171,7 @@ priv fn fmt_close_td(move td: std.r#test.TempDir) needs { std.sys.Fs } {
 test "v0.3.0 Safetensors header parser and adversarial bounds" {
     let hdr = "{\"__metadata__\":{\"format\":\"pt\"},\"w\":{\"dtype\":\"BF16\",\"shape\":[2,4],\"data_offsets\":[0,16]},\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[16,24]}}"
     let valid = fmt_make_safetensors(hdr, 24, 0x33)
-    let res = modelvault.formats.parse_safetensors_bytes(valid.view_of(), "valid.safetensors", true)?
+    let res = clot.formats.parse_safetensors_bytes(valid.view_of(), "valid.safetensors", true)?
     assert res.summary.tensor_count == 2
     assert res.summary.total_elements == 10
     assert res.summary.total_tensor_bytes == 24
@@ -181,31 +181,31 @@ test "v0.3.0 Safetensors header parser and adversarial bounds" {
     assert res.tensors.len() == 2
 
     // Short (<8 bytes)
-    assert (try modelvault.formats.parse_safetensors_bytes(b"1234", "short.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(b"1234", "short.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Zero header_len
     let zero_hdr = fmt_make_safetensors("", 0, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(zero_hdr.view_of(), "z.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(zero_hdr.view_of(), "z.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Huge header_len > MAX_SAFETENSORS_HEADER_BYTES
     let huge = std.bytes.Bytes.new()
-    huge.push_u64_le(modelvault.formats.MAX_SAFETENSORS_HEADER_BYTES + 1)
-    assert (try modelvault.formats.parse_safetensors_bytes(huge.view_of(), "huge.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    huge.push_u64_le(clot.formats.MAX_SAFETENSORS_HEADER_BYTES + 1)
+    assert (try clot.formats.parse_safetensors_bytes(huge.view_of(), "huge.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Truncated payload (data_offsets exceed EOF)
     let trunc_p = fmt_make_safetensors(hdr, 12, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(trunc_p.view_of(), "trunc.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(trunc_p.view_of(), "trunc.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Overlapping tensor spans
     let ov_hdr = "{\"a\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]},\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[4,12]}}"
     let ov = fmt_make_safetensors(ov_hdr, 16, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(ov.view_of(), "ov.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(ov.view_of(), "ov.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Shape*dtype byte mismatch
     let bad_sz_hdr = "{\"a\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,4]}}"
     let bad_sz = fmt_make_safetensors(bad_sz_hdr, 8, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(bad_sz.view_of(), "sz.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(bad_sz.view_of(), "sz.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Non-object JSON root
     let arr = fmt_make_safetensors("[]", 0, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(arr.view_of(), "arr.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(arr.view_of(), "arr.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Trailing garbage after JSON object
     let trail = fmt_make_safetensors("{} trailing", 0, 0)
-    assert (try modelvault.formats.parse_safetensors_bytes(trail.view_of(), "tr.st", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_safetensors_bytes(trail.view_of(), "tr.st", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Streaming read on sparse 2 GiB TempDir file reads header only without OOM
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("mv_st_sparse_")?
@@ -217,7 +217,7 @@ test "v0.3.0 Safetensors header parser and adversarial bounds" {
         let fd = std.sys.Fs.open(sp, std.sys.OpenHow.ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)
         let _ = std.sys.Fs.write_at(fd, 2_000_000_000, [0x99u8])?
-        let st_res = modelvault.formats.inspect_safetensors_file(sp, true)?
+        let st_res = clot.formats.inspect_safetensors_file(sp, true)?
         assert st_res.summary.tensor_count == 1
         assert st_res.summary.total_tensor_bytes == 16
     }
@@ -225,7 +225,7 @@ test "v0.3.0 Safetensors header parser and adversarial bounds" {
 
 test "v0.3.0 ONNX protobuf header parser and adversarial bounds" {
     let valid = fmt_build_sample_onnx()
-    let res = modelvault.formats.parse_onnx_bytes(valid.view_of(), "m.onnx", true)?
+    let res = clot.formats.parse_onnx_bytes(valid.view_of(), "m.onnx", true)?
     assert res.summary.ir_version == 8
     assert res.summary.model_version == 3
     assert res.summary.producer_name == "pytorch"
@@ -245,15 +245,15 @@ test "v0.3.0 ONNX protobuf header parser and adversarial bounds" {
     assert res.tensors[1].name == "b1"
 
     // Empty
-    assert (try modelvault.formats.parse_onnx_bytes(b"", "e.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_onnx_bytes(b"", "e.onnx", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Deprecated group wire type 3 (field 1, wire 3 -> tag 0x0B)
-    assert (try modelvault.formats.parse_onnx_bytes([0x0Bu8], "g.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_onnx_bytes([0x0Bu8], "g.onnx", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Invalid field number 0
-    assert (try modelvault.formats.parse_onnx_bytes([0x00u8], "f0.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_onnx_bytes([0x00u8], "f0.onnx", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Truncated length-delimited string
-    assert (try modelvault.formats.parse_onnx_bytes([0x12u8, 0x20u8, 0x41u8], "t.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_onnx_bytes([0x12u8, 0x20u8, 0x41u8], "t.onnx", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
     // Truncated varint
-    assert (try modelvault.formats.parse_onnx_bytes([0x08u8, 0x80u8], "v.onnx", false)) is .Err(modelvault.model.ModelVaultError.MalformedFormat { .. })
+    assert (try clot.formats.parse_onnx_bytes([0x08u8, 0x80u8], "v.onnx", false)) is .Err(clot.model.ClotError.MalformedFormat { .. })
 }
 
 test "v0.3.0 MLX and Safetensors package directory inspector" {
@@ -271,7 +271,7 @@ test "v0.3.0 MLX and Safetensors package directory inspector" {
         std.sys.Fs.write_atomic("$pkg/s1.safetensors", s1.view_of())?
         std.sys.Fs.write_atomic("$pkg/s2.safetensors", s2.view_of())?
 
-        let res = modelvault.formats.inspect_package_dir(pkg, .None, 2, 512)?
+        let res = clot.formats.inspect_package_dir(pkg, .None, 2, 512)?
         assert !res.mlx_qualified
         assert res.format is .Safetensors
         assert res.has_config && res.has_tokenizer_config && res.has_shard_index
@@ -283,7 +283,7 @@ test "v0.3.0 MLX and Safetensors package directory inspector" {
 
         // 2. Missing shard reported explicitly
         std.sys.Fs.remove("$pkg/s2.safetensors")?
-        let res_miss = modelvault.formats.inspect_package_dir(pkg, .None, 2, 512)?
+        let res_miss = clot.formats.inspect_package_dir(pkg, .None, 2, 512)?
         assert res_miss.shard_count == 1
         assert res_miss.missing_shards.len() == 1
         assert res_miss.missing_shards[0] == "s2.safetensors"
@@ -292,14 +292,14 @@ test "v0.3.0 MLX and Safetensors package directory inspector" {
         let bad_pkg = "/pkg_bad"
         std.sys.Fs.make_dir_all(bad_pkg)?
         std.sys.Fs.write_atomic("$bad_pkg/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"../evil.safetensors\"}}")?
-        assert (try modelvault.formats.inspect_package_dir(bad_pkg, .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert (try clot.formats.inspect_package_dir(bad_pkg, .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
 
         // 4. MLX quantized package: mlx_qualified == true
         let mlx_pkg = "/pkg_mlx"
         std.sys.Fs.make_dir_all(mlx_pkg)?
         std.sys.Fs.write_atomic("$mlx_pkg/config.json", "{\"model_type\":\"qwen2\",\"quantization\":{\"bits\":4,\"group_size\":64}}")?
         std.sys.Fs.write_atomic("$mlx_pkg/model.safetensors", s1.view_of())?
-        let res_mlx = modelvault.formats.inspect_package_dir(mlx_pkg, .None, 2, 512)?
+        let res_mlx = clot.formats.inspect_package_dir(mlx_pkg, .None, 2, 512)?
         assert res_mlx.mlx_qualified
         assert res_mlx.format is .Mlx
         assert res_mlx.config.quant_bits == .Some(4)
@@ -324,7 +324,7 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         std.sys.Fs.write_atomic("/shards/demo-00002-of-00002.gguf", sh2.view_of())?
         let (rc_sh, out_sh, _) = fmt_run_cli(["--json", "inspect", "/shards/demo-00001-of-00002.gguf"])?
         assert rc_sh == 0
-        let insp = std.json.decode<modelvault.ops.InspectResult>(out_sh)?
+        let insp = std.json.decode<clot.ops.InspectResult>(out_sh)?
         assert insp.shard_group is .Some(_)
         let .Some(sg_v) = insp.shard_group else {
             assert false
@@ -341,9 +341,9 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         // Missing shard + arch mismatch
         let inc1 = fmt_build_shard_gguf("llama", "a", 4)
         std.sys.Fs.write_atomic("/shards/inc-00001-of-00003.gguf", inc1.view_of())?
-        let inc_r = modelvault.ops.run_inspect(
-            modelvault.ops.InspectOptions { target: "/shards/inc-00001-of-00003.gguf" },
-            modelvault.ops.GlobalOptions {},
+        let inc_r = clot.ops.run_inspect(
+            clot.ops.InspectOptions { target: "/shards/inc-00001-of-00003.gguf" },
+            clot.ops.GlobalOptions {},
         )?
         let .Some(inc_sg) = inc_r.shard_group else {
             assert false
@@ -354,9 +354,9 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         let mm2 = fmt_build_shard_gguf("qwen3", "b", 4)
         std.sys.Fs.write_atomic("/shards/mm-00001-of-00002.gguf", inc1.view_of())?
         std.sys.Fs.write_atomic("/shards/mm-00002-of-00002.gguf", mm2.view_of())?
-        let mm_r = modelvault.ops.run_inspect(
-            modelvault.ops.InspectOptions { target: "/shards/mm-00001-of-00002.gguf" },
-            modelvault.ops.GlobalOptions {},
+        let mm_r = clot.ops.run_inspect(
+            clot.ops.InspectOptions { target: "/shards/mm-00001-of-00002.gguf" },
+            clot.ops.GlobalOptions {},
         )?
         let .Some(mm_sg) = mm_r.shard_group else {
             assert false
@@ -369,21 +369,21 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         std.sys.Fs.write_atomic("/shards/one.safetensors", st_bytes.view_of())?
         let (rc_st, out_st, _) = fmt_run_cli(["--json", "inspect", "/shards/one.safetensors", "--tensors"])?
         assert rc_st == 0
-        let st_j = std.json.decode<modelvault.ops.SafetensorsInspectResult>(out_st)?
+        let st_j = std.json.decode<clot.ops.SafetensorsInspectResult>(out_st)?
         assert st_j.safetensors.tensor_count == 1
 
         let onnx_bytes = fmt_build_sample_onnx()
         std.sys.Fs.write_atomic("/shards/one.onnx", onnx_bytes.view_of())?
         let (rc_ox, out_ox, _) = fmt_run_cli(["--json", "inspect", "/shards/one.onnx"])?
         assert rc_ox == 0
-        let ox_j = std.json.decode<modelvault.ops.OnnxInspectResult>(out_ox)?
+        let ox_j = std.json.decode<clot.ops.OnnxInspectResult>(out_ox)?
         assert ox_j.onnx.initializer_count == 2
 
-        // 3. modelvault config init / show / add-dir / validate
-        let cfg_p = "/cfg/modelvault.json"
+        // 3. clot config init / show / add-dir / validate
+        let cfg_p = "/cfg/clot.json"
         let (rc_ci, out_ci, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "init"])?
         assert rc_ci == 0
-        assert (std.json.decode<modelvault.ops.ConfigInitResult>(out_ci)?).created
+        assert (std.json.decode<clot.ops.ConfigInitResult>(out_ci)?).created
 
         // Refuse overwrite without --force
         let (rc_ci_ref, _, _) = fmt_run_cli(["--config", cfg_p.clone(), "config", "init"])?
@@ -392,24 +392,24 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
         // Add dir (normalized + deduplicated)
         let (rc_ad1, out_ad1, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "add-dir", "/shards/."])?
         assert rc_ad1 == 0
-        let ad1 = std.json.decode<modelvault.ops.ConfigAddDirResult>(out_ad1)?
+        let ad1 = std.json.decode<clot.ops.ConfigAddDirResult>(out_ad1)?
         assert ad1.added
         assert ad1.added_dir == "/shards"
         let (rc_ad2, out_ad2, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "add-dir", "/shards"])?
         assert rc_ad2 == 0
-        assert !(std.json.decode<modelvault.ops.ConfigAddDirResult>(out_ad2)?).added
+        assert !(std.json.decode<clot.ops.ConfigAddDirResult>(out_ad2)?).added
 
         // Add missing dir -> validate succeeds with warning
         let _ = fmt_run_cli(["--config", cfg_p.clone(), "config", "add-dir", "/does_not_exist"])?
         let (rc_cv, out_cv, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "validate"])?
         assert rc_cv == 0
-        let cv = std.json.decode<modelvault.ops.ConfigValidateResult>(out_cv)?
+        let cv = std.json.decode<clot.ops.ConfigValidateResult>(out_cv)?
         assert cv.valid
         assert cv.warnings.len() == 1
 
         let (rc_cs, out_cs, _) = fmt_run_cli(["--config", cfg_p.clone(), "--json", "config", "show"])?
         assert rc_cs == 0
-        assert (std.json.decode<modelvault.ops.ConfigShowResult>(out_cs)?).exists
+        assert (std.json.decode<clot.ops.ConfigShowResult>(out_cs)?).exists
 
         // Corrupt config fails validate
         std.sys.Fs.write_atomic("/cfg/bad.json", "{\"schema_version\":99}")?
@@ -428,27 +428,27 @@ test "v0.3.0 split-shard GGUF inspect aggregation, config CLI, and watch mode" {
 
         let (rc_sw, out_sw, _) = fmt_run_cli(["--index", idx_p.clone(), "--json", "scan", "--path", "/shards", "--watch", "--interval-ms", "10", "--max-cycles", "2"])?
         assert rc_sw == 0
-        assert (std.json.decode<modelvault.ops.ScanResult>(out_sw)?).models_found >= 1
+        assert (std.json.decode<clot.ops.ScanResult>(out_sw)?).models_found >= 1
 
         let (rc_vw, out_vw, _) = fmt_run_cli(["--index", idx_p.clone(), "--json", "verify", "--all", "--watch", "--interval-ms", "10", "--max-cycles", "2"])?
         assert (rc_vw == 0 || rc_vw == 1)
-        assert (std.json.decode<modelvault.ops.VerifyResult>(out_vw)?).checked >= 1
+        assert (std.json.decode<clot.ops.VerifyResult>(out_vw)?).checked >= 1
 
         // FaultFs NoSpace on config init --force leaves prior config intact
         let before_cfg = std.sys.Fs.read_text(cfg_p)?
-        let fault_st = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
-            rules: [modelvault.fs.FaultRule {
+        let fault_st = std.sync.Shared.new_mutex(clot.fs.FaultState {
+            rules: [clot.fs.FaultRule {
                 match_prefix: "/cfg/",
-                op: modelvault.fs.FaultOp.Write,
-                kind: modelvault.fs.FaultKind.NoSpace,
+                op: clot.fs.FaultOp.Write,
+                kind: clot.fs.FaultKind.NoSpace,
                 after_calls: 0,
                 remaining: 1,
             }],
         })
-        let ci_fault = provide { modelvault.fs.FaultFs(fault_st.share()) } {
-            try modelvault.ops.run_config_init(
-                modelvault.ops.ConfigInitOptions { force: true },
-                modelvault.ops.GlobalOptions { config: .Some(cfg_p.clone()) },
+        let ci_fault = provide { clot.fs.FaultFs(fault_st.share()) } {
+            try clot.ops.run_config_init(
+                clot.ops.ConfigInitOptions { force: true },
+                clot.ops.GlobalOptions { config: .Some(cfg_p.clone()) },
             )
         }
         std.sync.Shared.release_mutex(move fault_st)
@@ -495,22 +495,22 @@ test "v0.3.0 watch mode stops cleanly on SIGINT delivered to open watcher" {
 
 test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
     // QA-050: Windows DriveInfo parser returns exact bytes and rejects malformed lines.
-    let ds = modelvault.fs.parse_win_driveinfo_line("500000000000 120000000000 110000000000")
+    let ds = clot.fs.parse_win_driveinfo_line("500000000000 120000000000 110000000000")
     assert ds.available
     assert ds.total_bytes == 500_000_000_000
     assert ds.free_bytes == 120_000_000_000
     assert ds.available_bytes == 110_000_000_000
-    assert !modelvault.fs.parse_win_driveinfo_line("bad output").available
-    assert !modelvault.fs.parse_win_driveinfo_line("10 20").available
+    assert !clot.fs.parse_win_driveinfo_line("bad output").available
+    assert !clot.fs.parse_win_driveinfo_line("10 20").available
 
     // QA-057: win_drive_letter handles standard and Windows extended-length paths.
-    assert modelvault.fs.win_drive_letter("C:\\models") == .Some('C')
-    assert modelvault.fs.win_drive_letter("c:/models") == .Some('C')
-    assert modelvault.fs.win_drive_letter("\\\\?\\C:\\custom_ol\\x.gguf") == .Some('C')
-    assert modelvault.fs.win_drive_letter("//?/d:/models") == .Some('D')
-    assert modelvault.fs.win_drive_letter("\\\\?\\UNC\\srv\\share") == .None
-    assert modelvault.fs.win_drive_letter("/tmp/models") == .None
-    assert modelvault.fs.win_drive_letter("C:rel.gguf") == .None
+    assert clot.fs.win_drive_letter("C:\\models") == .Some('C')
+    assert clot.fs.win_drive_letter("c:/models") == .Some('C')
+    assert clot.fs.win_drive_letter("\\\\?\\C:\\custom_ol\\x.gguf") == .Some('C')
+    assert clot.fs.win_drive_letter("//?/d:/models") == .Some('D')
+    assert clot.fs.win_drive_letter("\\\\?\\UNC\\srv\\share") == .None
+    assert clot.fs.win_drive_letter("/tmp/models") == .None
+    assert clot.fs.win_drive_letter("C:rel.gguf") == .None
 
     provide {
         std.sys.MemFs,
@@ -518,36 +518,36 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
         std.sys.Clock.Live,
     } {
         // QA-053: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, and c:\dir.
-        let g = modelvault.ops.GlobalOptions { config: .Some("/wcfg/modelvault.json") }
-        let r1 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:\\dir" }, g)?
+        let g = clot.ops.GlobalOptions { config: .Some("/wcfg/clot.json") }
+        let r1 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "C:\\dir" }, g)?
         assert r1.added
-        let r2 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:\\dir\\" }, g)?
+        let r2 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "C:\\dir\\" }, g)?
         assert !r2.added
-        let r3 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "C:/dir/" }, g)?
+        let r3 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "C:/dir/" }, g)?
         assert !r3.added
-        let r4 = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path: "c:\\dir" }, g)?
+        let r4 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "c:\\dir" }, g)?
         assert !r4.added
         assert r4.config.custom_dirs.len() == 1
 
         // QA-054: is_safe_shard_rel_name rejects Windows drive-relative paths and NTFS ADS colons.
         std.sys.Fs.make_dir_all("/bad_drive")?
         std.sys.Fs.write_atomic("/bad_drive/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"C:rel.safetensors\"}}")?
-        assert (try modelvault.formats.inspect_package_dir("/bad_drive", .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert (try clot.formats.inspect_package_dir("/bad_drive", .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
         std.sys.Fs.make_dir_all("/bad_ads")?
         std.sys.Fs.write_atomic("/bad_ads/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"m.safetensors:stream\"}}")?
-        assert (try modelvault.formats.inspect_package_dir("/bad_ads", .None, 2, 512)) is .Err(modelvault.model.ModelVaultError.SafetyRefused { .. })
+        assert (try clot.formats.inspect_package_dir("/bad_ads", .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
 
         // QA-056: FaultFs match_prefix normalizes separators across POSIX/Windows forms.
-        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState {
-            rules: [modelvault.fs.FaultRule {
+        let fst = std.sync.Shared.new_mutex(clot.fs.FaultState {
+            rules: [clot.fs.FaultRule {
                 match_prefix: "/cfg/",
-                op: modelvault.fs.FaultOp.Write,
-                kind: modelvault.fs.FaultKind.NoSpace,
+                op: clot.fs.FaultOp.Write,
+                kind: clot.fs.FaultKind.NoSpace,
                 after_calls: 0,
                 remaining: 1,
             }],
         })
-        let w_err = provide { modelvault.fs.FaultFs(fst.share()) } {
+        let w_err = provide { clot.fs.FaultFs(fst.share()) } {
             try std.sys.Fs.write_atomic("\\cfg\\x.json", "{}")
         }
         std.sync.Shared.release_mutex(move fst)

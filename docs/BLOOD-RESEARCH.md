@@ -3,7 +3,7 @@
 **Date:** 2026-12-28  
 **Pinned Compiler:** `blood 0.0.25 (store vintage #e480e909)` (`/home/dev/.blood/bin/blood`)  
 **Host Hardware / OS:** Linux `5.15.167.4-microsoft-standard-WSL2` `x86_64`, AMD Ryzen 5 3500U (8 CPUs), `clang 21.1.8`, `ld.bfd 2.46` (no `github.com` DNS; zero external `pkg/*` dependencies)  
-**Experiment Package:** `/workspace/modelvault/phase0` (`phase0/package.blood`, `phase0/src/*.blood`, `phase0/tests/phase0_tests.blood`)
+**Experiment Package:** `/workspace/clot/phase0` (`phase0/package.blood`, `phase0/src/*.blood`, `phase0/tests/phase0_tests.blood`)
 
 ---
 
@@ -15,7 +15,7 @@ All **19 feasibility topics** in `SPEC.md` §4 were implemented as real, executa
 
 1. **Zero-FFI `package.blood` (`StorageInfo.Host` via `df -Pk`):**
    - A probe of `ffi: Ffi { symbols: ["statvfs"] }` with an `extern service` compiled and passed `blood check`, `blood lint`, and native `blood test` on Linux `x86_64`.
-   - However, `struct statvfs` has platform-dependent field widths (`sizeof = 112`, `fsblkcnt_t` is 8 bytes on Linux `x86_64` vs 4 bytes on Darwin, and absent on Windows). Keeping root `package.blood` **zero-FFI** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`) and querying disk space in `StorageInfo.Host` via `std.sys.Process.run` (`df -Pk <path>`) with graceful fallback avoids C struct ABI fragility while keeping ModelVault 100% pure Blood.
+   - However, `struct statvfs` has platform-dependent field widths (`sizeof = 112`, `fsblkcnt_t` is 8 bytes on Linux `x86_64` vs 4 bytes on Darwin, and absent on Windows). Keeping root `package.blood` **zero-FFI** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`) and querying disk space in `StorageInfo.Host` via `std.sys.Process.run` (`df -Pk <path>`) with graceful fallback avoids C struct ABI fragility while keeping Clot 100% pure Blood.
 2. **Forwarding `FaultFs` Layer Semantics:**
    - `pub layer FaultFs(move state: Shared<Mutex<FaultState>>): std.sys.Fs needs { std.sys.Fs } { ... .. }` compiles and forwards unimplemented operations cleanly via `..`.
    - **Rule 1 (Omit `from {}`):** Layer operation signatures MUST omit `from {}` even when `std.sys.Fs` declares `from {}` (`open`, `open_mode_os`, `mmap_ro_os`, `mmap_ro_fd`).
@@ -39,7 +39,7 @@ All **19 feasibility topics** in `SPEC.md` §4 were implemented as real, executa
 ### `phase0` Gate (`check`, `lint`, `test`, `run`)
 
 ```sh
-cd /workspace/modelvault/phase0
+cd /workspace/clot/phase0
 blood check
 blood lint
 blood test
@@ -234,7 +234,7 @@ T17 cli: before=true after=true ctx=true exit=2
   - Malformed JSON (`{"schema_version": 1, "name": }`) reports `bad_off=30` and formatted context via `b.format_in(src)`.
 
 ### Topic 19: Native Compilation & Cross-Architecture Targets
-All builds were executed on `phase0.main` from `/workspace/modelvault/phase0`:
+All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
 
 | Command / Target | Compile / IR Status | Link / Run Outcome | Exact Observed Output / Constraint |
 |---|---|---|---|

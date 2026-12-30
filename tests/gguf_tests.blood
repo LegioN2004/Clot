@@ -1,4 +1,4 @@
-namespace modelvault.tests
+namespace clot.tests
 
 priv fn push_gguf_len(mut b: std.bytes.Bytes, version: u32, val: u64) {
     if version == 1 {
@@ -86,7 +86,7 @@ priv fn build_synthetic_gguf(version: u32, ggml_type: u32, file_type: u32, dims0
     push_gguf_kv_u32(mut b, version, "llama.attention.head_count_kv", 8)
     push_gguf_kv_str_array(mut b, version, "tokenizer.ggml.tokens", 128, "tok")
 
-    let kind = modelvault.model.QuantKind.from_ggml_type(ggml_type)
+    let kind = clot.model.QuantKind.from_ggml_type(ggml_type)
     let t0_elems = dims0 * dims1
     let t0_bytes = (t0_elems / kind.block_elements()) * kind.block_bytes()
     // Align second tensor offset to 32 inside data section
@@ -108,7 +108,7 @@ priv fn build_synthetic_gguf(version: u32, ggml_type: u32, file_type: u32, dims0
 test "M2 GGUF v1, v2, and v3 valid parsing with Q4_K_M, Q8_0, and F16" {
     // v1 with Q8_0 (ggml_type=8, file_type=7)
     let v1_bytes = build_synthetic_gguf(1, 8, 7, 64, 4)
-    let r1 = modelvault.gguf.parse_gguf_bytes(v1_bytes.view_of(), "v1.gguf", true)?
+    let r1 = clot.gguf.parse_gguf_bytes(v1_bytes.view_of(), "v1.gguf", true)?
     assert r1.summary.version == 1
     assert r1.summary.architecture == "llama"
     assert r1.summary.name == "synthetic-llama-test"
@@ -122,15 +122,15 @@ test "M2 GGUF v1, v2, and v3 valid parsing with Q4_K_M, Q8_0, and F16" {
     assert r1.summary.tensor_count == 2
     assert r1.tensors.len() == 2
     assert r1.tensors[0].name == "blk.0.attn_q.weight"
-    assert r1.tensors[0].kind == modelvault.model.QuantKind.Q8_0
+    assert r1.tensors[0].kind == clot.model.QuantKind.Q8_0
     assert r1.tensors[0].elements == 256
     assert r1.tensors[0].bytes == (256 / 32) * 34
-    assert r1.tensors[1].kind == modelvault.model.QuantKind.F32
+    assert r1.tensors[1].kind == clot.model.QuantKind.F32
     assert r1.tensors[1].bytes == 64 * 4
 
     // v2 with F16 (ggml_type=1, file_type=1)
     let v2_bytes = build_synthetic_gguf(2, 1, 1, 32, 4)
-    let r2 = modelvault.gguf.parse_gguf_bytes(v2_bytes.view_of(), "v2.gguf", false)?
+    let r2 = clot.gguf.parse_gguf_bytes(v2_bytes.view_of(), "v2.gguf", false)?
     assert r2.summary.version == 2
     assert r2.summary.quantization_label == "F16"
     assert r2.summary.vocab_size == .Some(128)
@@ -139,7 +139,7 @@ test "M2 GGUF v1, v2, and v3 valid parsing with Q4_K_M, Q8_0, and F16" {
 
     // v3 with Q4_K (ggml_type=12, file_type=15 -> Q4_K_M)
     let v3_bytes = build_synthetic_gguf(3, 12, 15, 256, 2)
-    let r3 = modelvault.gguf.parse_gguf_bytes(v3_bytes.view_of(), "v3.gguf", true)?
+    let r3 = clot.gguf.parse_gguf_bytes(v3_bytes.view_of(), "v3.gguf", true)?
     assert r3.summary.version == 3
     assert r3.summary.quantization_label == "Q4_K_M"
     assert r3.summary.quant_breakdown.len() == 2
@@ -179,7 +179,7 @@ test "M2 GGUF skips scalar, STRING, and nested ARRAY payloads iteratively withou
     push_gguf_kv_str_array(mut b, 3, "tokenizer.ggml.tokens", 512, "token")
     push_gguf_kv_str(mut b, 3, "general.architecture", "qwen2")
 
-    let res = modelvault.gguf.parse_gguf_bytes(b.view_of(), "arrays.gguf", false)?
+    let res = clot.gguf.parse_gguf_bytes(b.view_of(), "arrays.gguf", false)?
     assert res.summary.architecture == "qwen2"
     assert res.summary.vocab_size == .Some(512)
     assert res.summary.quantization_label == "UNKNOWN"
@@ -193,10 +193,10 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
     fugg.push_u64_le(0)
     fugg.push_u64_le(0)
     let is_fugg = try {
-        let _ = modelvault.gguf.parse_gguf_bytes(fugg.view_of(), "fugg.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(fugg.view_of(), "fugg.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
+        clot.model.ClotError.UnsupportedGguf { .. } => true
         other => fail other
     }
     assert is_fugg
@@ -204,10 +204,10 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
     // 2. Bad magic
     let bad_magic = std.bytes.of_str("NOT_A_GGUF_FILE_12345")
     let is_bad_magic = try {
-        let _ = modelvault.gguf.parse_gguf_bytes(bad_magic.view_of(), "bad.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(bad_magic.view_of(), "bad.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     }
     assert is_bad_magic
@@ -219,10 +219,10 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
     v99.push_u64_le(0)
     v99.push_u64_le(0)
     let is_v99 = try {
-        let _ = modelvault.gguf.parse_gguf_bytes(v99.view_of(), "v99.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(v99.view_of(), "v99.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.UnsupportedGguf { .. } => true
+        clot.model.ClotError.UnsupportedGguf { .. } => true
         other => fail other
     }
     assert is_v99
@@ -232,10 +232,10 @@ test "M2 GGUF rejects FUGG big-endian, unsupported versions, and truncated input
     let trunc_points: [u64; 4] = [0, 10, 40, valid.len() - 4]
     for tp in trunc_points {
         let is_trunc = try {
-            let _ = modelvault.gguf.parse_gguf_bytes(valid.view_range(0, tp), "trunc.gguf", false)?
+            let _ = clot.gguf.parse_gguf_bytes(valid.view_range(0, tp), "trunc.gguf", false)?
             false
         } catch {
-            modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+            clot.model.ClotError.MalformedGguf { .. } => true
             other => fail other
         }
         assert is_trunc
@@ -250,10 +250,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     b_kv.push_u64_le(0)
     b_kv.push_u64_le(std.u64.MAX)
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_kv.view_of(), "adv_kv.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_kv.view_of(), "adv_kv.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 
@@ -265,10 +265,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     b_sl.push_u64_le(1)
     b_sl.push_u64_le(std.u64.MAX)
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_sl.view_of(), "adv_slen.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_sl.view_of(), "adv_slen.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 
@@ -283,10 +283,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     b_utf8.push_u32_le(4)
     b_utf8.push_u32_le(1)
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_utf8.view_of(), "adv_utf8.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_utf8.view_of(), "adv_utf8.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 
@@ -303,10 +303,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
         b_nd.push_u32_le(0)
         b_nd.push_u64_le(0)
         assert (try {
-            let _ = modelvault.gguf.parse_gguf_bytes(b_nd.view_of(), "adv_nd.gguf", false)?
+            let _ = clot.gguf.parse_gguf_bytes(b_nd.view_of(), "adv_nd.gguf", false)?
             false
         } catch {
-            modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+            clot.model.ClotError.MalformedGguf { .. } => true
             other => fail other
         })
     }
@@ -321,10 +321,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     pad_to_align(mut b_div, 32)
     for _i in 0..512 { b_div.push_byte(0) }
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_div.view_of(), "adv_div.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_div.view_of(), "adv_div.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 
@@ -338,10 +338,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     pad_to_align(mut b_oob, 32)
     for _i in 0..128 { b_oob.push_byte(0) }
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_oob.view_of(), "adv_oob.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_oob.view_of(), "adv_oob.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 
@@ -361,10 +361,10 @@ test "M2 GGUF adversarial bounds: u64.MAX counts/lengths, bad UTF-8, dims, and O
     b_nest.push_u64_le(1)
     b_nest.push_u32_le(42)
     assert (try {
-        let _ = modelvault.gguf.parse_gguf_bytes(b_nest.view_of(), "adv_nest.gguf", false)?
+        let _ = clot.gguf.parse_gguf_bytes(b_nest.view_of(), "adv_nest.gguf", false)?
         false
     } catch {
-        modelvault.model.ModelVaultError.MalformedGguf { .. } => true
+        clot.model.ClotError.MalformedGguf { .. } => true
         other => fail other
     })
 }
@@ -397,12 +397,12 @@ test "M2 sparse multi-GiB GGUF file performs header-only bounded read via FaultF
         }
 
         // Wrap with FaultFs (no failing rules) to count intercepted read ops!
-        let fstate = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [] })
+        let fstate = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [] })
         let state_check = fstate.share()
         defer std.sync.Shared.release_mutex(move state_check)
 
-        let inspected = provide { modelvault.fs.FaultFs(move fstate) } {
-            modelvault.gguf.inspect_gguf_file(path, true)?
+        let inspected = provide { clot.fs.FaultFs(move fstate) } {
+            clot.gguf.inspect_gguf_file(path, true)?
         }
 
         assert inspected.summary.architecture == "llama"
@@ -420,7 +420,7 @@ test "M2 memory estimator exact GQA KV cache vs fallback heuristic and overrides
     // 1. Exact KV formula: L=32, D=4096, H=32, H_kv=8 -> head_dim=128
     // kv_per_tok (F16, 2B) = 2 * 32 * 8 * 128 * 2 = 131_072 bytes/token
     // at ctx=8192: kv_cache = 131_072 * 8192 = 1_073_741_824 (1 GiB)
-    let exact_sum = modelvault.model.GgufSummary {
+    let exact_sum = clot.model.GgufSummary {
         version: 3,
         tensor_count: 100,
         kv_count: 10,
@@ -432,12 +432,12 @@ test "M2 memory estimator exact GQA KV cache vs fallback heuristic and overrides
         head_count_kv: .Some(8),
         total_tensor_bytes: 4_000_000_000,
     }
-    let def_a = modelvault.gguf.default_assumptions(exact_sum)
+    let def_a = clot.gguf.default_assumptions(exact_sum)
     assert def_a.context_len == 8192
     assert def_a.context_from_metadata
     assert def_a.kv_dtype_bytes == 2
 
-    let est_f16 = modelvault.gguf.estimate_memory(exact_sum, def_a)
+    let est_f16 = clot.gguf.estimate_memory(exact_sum, def_a)
     assert est_f16.kv_cache_exact
     assert est_f16.weights_bytes == 4_000_000_000
     assert est_f16.kv_cache_bytes == 1_073_741_824
@@ -445,26 +445,26 @@ test "M2 memory estimator exact GQA KV cache vs fallback heuristic and overrides
     assert est_f16.total_bytes == est_f16.weights_bytes + est_f16.kv_cache_bytes + est_f16.runtime_overhead_bytes
 
     // Q8_0 KV cache (kv_dtype_bytes=1) halves KV cache
-    let q8_a = modelvault.model.MemoryAssumptions {
+    let q8_a = clot.model.MemoryAssumptions {
         context_len: 4096,
         context_from_metadata: false,
         kv_dtype_bytes: 1,
     }
-    let est_q8 = modelvault.gguf.estimate_memory(exact_sum, q8_a)
+    let est_q8 = clot.gguf.estimate_memory(exact_sum, q8_a)
     assert est_q8.kv_cache_exact
     assert est_q8.kv_cache_bytes == 1_073_741_824 / 4
 
     // 2. Fallback heuristic when attention head metadata is missing
-    let sparse_sum = modelvault.model.GgufSummary {
+    let sparse_sum = clot.model.GgufSummary {
         version: 3,
         tensor_count: 10,
         kv_count: 1,
         total_tensor_bytes: 8_000_000_000,
     }
-    let fb_a = modelvault.gguf.default_assumptions(sparse_sum)
+    let fb_a = clot.gguf.default_assumptions(sparse_sum)
     assert fb_a.context_len == 4096
     assert !fb_a.context_from_metadata
-    let est_fb = modelvault.gguf.estimate_memory(sparse_sum, fb_a)
+    let est_fb = clot.gguf.estimate_memory(sparse_sum, fb_a)
     assert !est_fb.kv_cache_exact
     assert est_fb.kv_cache_bytes == 1_000_000_000
 }
@@ -504,7 +504,7 @@ test "M2 property test: Tape random GGUF byte mutations never trap (VM)" (seed: 
         }
     }
 
-    let res = try modelvault.gguf.parse_gguf_bytes(raw.view_range(0, end_limit), "fuzz_${seed}.gguf", true)
+    let res = try clot.gguf.parse_gguf_bytes(raw.view_range(0, end_limit), "fuzz_${seed}.gguf", true)
     let valid_outcome = match res {
         .Ok(_) => true
         .Err(e) => match e {
@@ -526,7 +526,7 @@ test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and e
     push_gguf_str(mut align_buf, 3, "general.alignment")
     align_buf.push_u32_le(10) // UINT64
     align_buf.push_u64_le(1u64 << 63)
-    let align_res = try modelvault.gguf.parse_gguf_bytes(align_buf.view_of(), "huge_align.gguf", false)
+    let align_res = try clot.gguf.parse_gguf_bytes(align_buf.view_of(), "huge_align.gguf", false)
     assert align_res.is_err()
 
     // 2. QA-013: overlapping tensor offsets (4 x 64 B all at offset 0) must be rejected
@@ -544,7 +544,7 @@ test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and e
     }
     while (ov_buf.len() % 32) != 0 { ov_buf.push_byte(0) }
     for _p in 0..64 { ov_buf.push_byte(1) }
-    let ov_res = try modelvault.gguf.parse_gguf_bytes(ov_buf.view_of(), "overlap.gguf", false)
+    let ov_res = try clot.gguf.parse_gguf_bytes(ov_buf.view_of(), "overlap.gguf", false)
     assert ov_res.is_err()
 
     // 3. QA-025: Qwen3 explicit key_length=128 & value_length=128 -> exact 4,697,620,480 B KV cache
@@ -571,15 +571,15 @@ test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and e
         q3.push_u32_le(4)
         q3.push_u32_le(q3_vals[i])
     }
-    let q3_parsed = modelvault.gguf.parse_gguf_bytes(q3.view_of(), "qwen3.gguf", false)?
+    let q3_parsed = clot.gguf.parse_gguf_bytes(q3.view_of(), "qwen3.gguf", false)?
     assert q3_parsed.summary.key_length == .Some(128)
     assert q3_parsed.summary.value_length == .Some(128)
-    let q3_est = modelvault.gguf.estimate_memory(q3_parsed.summary, modelvault.gguf.default_assumptions(q3_parsed.summary))
+    let q3_est = clot.gguf.estimate_memory(q3_parsed.summary, clot.gguf.default_assumptions(q3_parsed.summary))
     assert q3_est.kv_cache_exact
     assert q3_est.kv_cache_bytes == 4_697_620_480
 
     // 4. QA-014: zero head_count_kv falls back to heuristic (not exact=true with 0 bytes)
-    let zero_kv_summary = modelvault.model.GgufSummary {
+    let zero_kv_summary = clot.model.GgufSummary {
         version: 3,
         tensor_count: 1,
         kv_count: 4,
@@ -591,7 +591,7 @@ test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and e
         data_offset: 64,
         total_tensor_bytes: 1_048_576,
     }
-    let zero_est = modelvault.gguf.estimate_memory(zero_kv_summary, modelvault.model.MemoryAssumptions {})
+    let zero_est = clot.gguf.estimate_memory(zero_kv_summary, clot.model.MemoryAssumptions {})
     assert !zero_est.kv_cache_exact
     assert zero_est.kv_cache_bytes > 0
 
@@ -612,6 +612,6 @@ test "QA M2 GGUF alignment cap, overlap rejection, Qwen3 key/value_length, and e
     push_gguf_str(mut pre, 3, "general.architecture")
     pre.push_u32_le(8)
     push_gguf_str(mut pre, 3, "llama")
-    let pre_parsed = modelvault.gguf.parse_gguf_bytes(pre.view_of(), "pre_arch.gguf", false)?
+    let pre_parsed = clot.gguf.parse_gguf_bytes(pre.view_of(), "pre_arch.gguf", false)?
     assert pre_parsed.summary.context_length == .Some(8192)
 }

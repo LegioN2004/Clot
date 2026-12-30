@@ -1,4 +1,4 @@
-# ModelVault Progress & Baseline Benchmark Log (`docs/PROGRESS.md`)
+# Clot Progress & Baseline Benchmark Log (`docs/PROGRESS.md`)
 
 **Branch:** `agent/dev`  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
@@ -40,19 +40,19 @@ Executed via `blood bench` over `needs`-free CPU and in-memory kernels in `tests
 ```text
 name                                      median ns/iter  p95 ns/iter     MB/s  peak RSS
 ----------------------------------------------------------------------------------------
-modelvault.tests.bench_blake3_1mb                 587385       839694   1785.2   2.8 MiB
-modelvault.tests.bench_gguf_parse_header           16827        17529   1103.0   2.1 MiB
-modelvault.tests.bench_index_json_100            1120181      1934343    194.5   2.8 MiB
-modelvault.tests.bench_index_json_1000          10771771     15188068    202.3   8.9 MiB
-modelvault.tests.bench_sha256_1mb                 633961       639610   1654.0   3.0 MiB
-modelvault.tests.bench_xxh64_1mb                   85873        99793  12210.8   2.9 MiB
+clot.tests.bench_blake3_1mb                 587385       839694   1785.2   2.8 MiB
+clot.tests.bench_gguf_parse_header           16827        17529   1103.0   2.1 MiB
+clot.tests.bench_index_json_100            1120181      1934343    194.5   2.8 MiB
+clot.tests.bench_index_json_1000          10771771     15188068    202.3   8.9 MiB
+clot.tests.bench_sha256_1mb                 633961       639610   1654.0   3.0 MiB
+clot.tests.bench_xxh64_1mb                   85873        99793  12210.8   2.9 MiB
 ```
 
 ---
 
 ## 4. End-to-End Baseline Benchmarks (`./scripts/bench.sh`)
 
-Executed against a fresh `blood build modelvault.main --release --opt 3` binary over isolated `mktemp -d` synthetic fixtures on `tmpfs` (`HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `MODELVAULT_CONFIG`, and `MODELVAULT_INDEX` redirected inside the temp directory; real host model directories never touched):
+Executed against a fresh `blood build clot.main --release --opt 3` binary over isolated `mktemp -d` synthetic fixtures on `tmpfs` (`HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLOT_CONFIG`, and `CLOT_INDEX` redirected inside the temp directory; real host model directories never touched):
 
 ### Metric 1 — Directory Scanning Performance
 - **1,000 files** (multi-engine, cold/first-pass): `22.44 ms` (`44,554.2 files/s`)
@@ -84,15 +84,15 @@ Executed against a fresh `blood build modelvault.main --release --opt 3` binary 
 - `--concurrency 4`: `279.55 ms` (`1,831.53 MiB/s`, `2.29x` vs `c=1`)
 - `--concurrency auto (0)`: `225.60 ms` (`2,269.50 MiB/s`, `2.84x` vs `c=1`)
 
-### Metric 7 — Binary Size (`modelvault.main`)
+### Metric 7 — Binary Size (`clot.main`)
 - `--dev`: `5,756,368 bytes` (`5.49 MiB`)
 - `--release`: `1,948,040 bytes` (`1.86 MiB`)
 - `--release --opt 3`: `1,948,040 bytes` (`1.86 MiB`)
 - `--release --opt 3 (stripped)`: `1,948,040 bytes` (`1.86 MiB`)
 
 ### Metric 8 — Startup Time (`20` runs each)
-- `modelvault --version`: `min=1.38 ms`, `median=1.75 ms`, `IQR=0.27 ms`, `max=2.22 ms`
-- `modelvault list --json` (`10` entries): `min=1.56 ms`, `median=1.90 ms`, `IQR=0.34 ms`, `max=2.45 ms`
+- `clot --version`: `min=1.38 ms`, `median=1.75 ms`, `IQR=0.27 ms`, `max=2.22 ms`
+- `clot list --json` (`10` entries): `min=1.56 ms`, `median=1.90 ms`, `IQR=0.34 ms`, `max=2.45 ms`
 
 ---
 
@@ -124,7 +124,7 @@ All findings from `origin/agent/qa:docs/QA-REPORT.md` (`QA-001`–`QA-028`) and 
 - `blood lint` -> PASS (exit `0`; `0` errors, `0` warnings, `7` pre-existing expected `advice` items)
 - `blood test` -> PASS (`36 passed, 0 failed, 0 skipped, 0 refused`, including 5 new QA regression test suites)
 - `blood test --engine vm -k "(VM)"` -> PASS (`3 passed`, `cases=8` each)
-- `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`2,070,920` bytes / `1.98 MiB`, `--version` -> `0.1.0`)
+- `blood build clot.main --release --opt 3 -o target/clot` -> PASS (`2,070,920` bytes / `1.98 MiB`, `--version` -> `0.1.0`)
 - `blood bench -k bench_gguf_parse_header` -> PASS (`median=18,839 ns/iter`, `p95=21,119 ns/iter`, `523.2 MB/s` header/table, `2.1 MiB` peak RSS)
 - `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `19 passed, 0 failed`)
 
@@ -139,7 +139,7 @@ Follow-up closure of the remaining non-blocking items from `540e24a`:
 - **Nit 1 (`docs/ARCHITECTURE.md`):** Updated Ollama table description to `manifests/** and manifests-v2/**`.
 - **Nit 2 (`src/ops.blood`):** Validated `blake3:<64-hex>` syntax in `run_inspect` and `run_verify` before calling `load_index`, ensuring malformed `blake3:` targets return `InvalidConfig` even when no index exists yet.
 - **Nit 3 (`src/gguf.blood`):** Checked `r.pos - meta_end > MAX_TENSOR_TABLE_BYTES` after each tensor entry (as well as loop top) to prevent final-entry overshoot.
-- **Verification (`QA-029` + nits):** `blood check` (`ok: check`), `blood lint` (`0` errors, `0` warnings, `7` pre-existing `advice`), `blood test` (`36 passed, 0 failed`), `blood test --engine vm -k "(VM)"` (`3 passed`, `cases=8` each), `blood build modelvault.main --release --opt 3 -o target/modelvault` (`ok: built`).
+- **Verification (`QA-029` + nits):** `blood check` (`ok: check`), `blood lint` (`0` errors, `0` warnings, `7` pre-existing `advice`), `blood test` (`36 passed, 0 failed`), `blood test --engine vm -k "(VM)"` (`3 passed`, `cases=8` each), `blood build clot.main --release --opt 3 -o target/clot` (`ok: built`).
 - **Remaining External Item:** One macOS Sequoia smoke check of `agent/dev` against real Ollama `0.40.17` (`QA-023`). Mutating `v0.2.0` (`share`/`move`) remains gated on user approval / macOS check confirmation.
 
 ---
@@ -171,23 +171,23 @@ All 6 `origin/agent/qa` (`e928b0d`) follow-up items were resolved with 12 new fo
 - `blood lint` -> PASS (exit `0`; `0` findings in `tests/*.blood`; `7` pre-existing non-blocking `advice` items in `src/*.blood`, `0` errors, `0` warnings)
 - `blood test` -> PASS (`picked=54 executed=46 passed=54 failed=0 skipped=0 refused=0 cached=8`, `15s`; `blood test --list` -> `54` tests: `50` `native` + `4` `vm`)
 - `blood test --engine vm -k "(VM)"` -> PASS (`picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`, `cases=8` each)
-- `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`ok: built modelvault.main.main -> target/modelvault`, `--version` -> `0.1.0`, `2,115,976` bytes / `2.02 MiB`)
+- `blood build clot.main --release --opt 3 -o target/clot` -> PASS (`ok: built clot.main.main -> target/clot`, `--version` -> `0.1.0`, `2,115,976` bytes / `2.02 MiB`)
 - `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `ok listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3`, `18` native + `1` vm)
 
 ### Updated `v0.1.x` Microbenchmarks (`blood bench`, `-O3`)
 
 | Benchmark | Median (ns/iter) | p95 (ns/iter) | Throughput (MB/s) | Peak RSS |
 |---|---:|---:|---:|---:|
-| `modelvault.tests.bench_blake3_1mb` | `556948` | `708613` | `1882.7` | `2.9 MiB` |
-| `modelvault.tests.bench_gguf_parse_header` | `18026` | `18803` | `546.8` | `2.2 MiB` |
-| `modelvault.tests.bench_index_json_100` | `1077058` | `1767360` | `210.3` | `2.9 MiB` |
-| `modelvault.tests.bench_index_json_1000` | `11207070` | `13401332` | `202.2` | `10.8 MiB` |
-| `modelvault.tests.bench_sha256_1mb` | `614405` | `617068` | `1706.7` | `2.8 MiB` |
-| `modelvault.tests.bench_xxh64_1mb` | `84462` | `123218` | `12414.8` | `2.8 MiB` |
+| `clot.tests.bench_blake3_1mb` | `556948` | `708613` | `1882.7` | `2.9 MiB` |
+| `clot.tests.bench_gguf_parse_header` | `18026` | `18803` | `546.8` | `2.2 MiB` |
+| `clot.tests.bench_index_json_100` | `1077058` | `1767360` | `210.3` | `2.9 MiB` |
+| `clot.tests.bench_index_json_1000` | `11207070` | `13401332` | `202.2` | `10.8 MiB` |
+| `clot.tests.bench_sha256_1mb` | `614405` | `617068` | `1706.7` | `2.8 MiB` |
+| `clot.tests.bench_xxh64_1mb` | `84462` | `123218` | `12414.8` | `2.8 MiB` |
 
 ### Updated `v0.1.x` End-to-End Benchmarks (`./scripts/bench.sh`, `2026-12-29T07:10:37Z`)
 
-Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duration `55s`, `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, AMD Ryzen 5 3500U):
+Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s`, `Linux 5.15.167.4-microsoft-standard-WSL2 x86_64`, AMD Ryzen 5 3500U):
 
 | Metric | Measurement |
 |---|---|
@@ -198,7 +198,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 | **Metric 4: Indexing (`write_durable` + load)** | `100` entries: `9.45 ms` / `3.78 ms` (`116,222 B`) \| `1,000` entries: `29.27 ms` / `16.99 ms` (`1,159,807 B`) \| `5,000` entries: `111.53 ms` / `75.84 ms` (`5,805,029 B`) |
 | **Metric 5: Sparse `2 GiB` GGUF `inspect --json`** | `3.49 ms`, Max RSS `3776 KiB` (`3.69 MiB`), header `1120 B` vs file size `2,147,483,648 B` |
 | **Metric 6: Sequential vs Concurrent (`16 x 32 MiB`)** | `--concurrency 1`: `630.76 ms` (`811.72 MiB/s`, `1.00x`) \| `--concurrency 4`: `302.15 ms` (`1694.52 MiB/s`, `2.09x`) \| `--concurrency auto`: `222.56 ms` (`2300.47 MiB/s`, `2.83x`) |
-| **Metric 7: Binary Size (`modelvault.main`)** | `--dev`: `6,084,576 B` (`5.80 MiB`) \| `--release`: `2,115,976 B` (`2.02 MiB`) \| `--release --opt 3`: `2,115,976 B` (`2.02 MiB`) \| stripped: `2,115,976 B` (`2.02 MiB`) |
+| **Metric 7: Binary Size (`clot.main`)** | `--dev`: `6,084,576 B` (`5.80 MiB`) \| `--release`: `2,115,976 B` (`2.02 MiB`) \| `--release --opt 3`: `2,115,976 B` (`2.02 MiB`) \| stripped: `2,115,976 B` (`2.02 MiB`) |
 | **Metric 8: Startup Time (`20` runs each)** | `--version`: `min=1.32 ms`, `median=1.48 ms`, `IQR=0.32 ms`, `max=2.37 ms` \| `list --json` (`10` entries): `min=1.57 ms`, `median=1.88 ms`, `IQR=0.49 ms`, `max=2.46 ms` |
 
 #### Honest `PERF-1` Before (`5c3a6e5` / `63a14b2`) vs. After (`6e468d8`) Comparison
@@ -219,7 +219,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 - `blood test` -> PASS (`ok listed=0 picked=58 executed=50 passed=58 failed=0 skipped=0 refused=0 cached=8`; `54` `native` + `4` `vm`)
 - `blood test --engine vm -k "(VM)"` -> PASS (`ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`, `cases=8` each)
 - `blood bench` -> PASS (`6/6` benchmarks, `-O3`)
-- `blood build modelvault.main --release --opt 3 -o target/modelvault` -> PASS (`ok: built modelvault.main.main -> target/modelvault`, `--version` -> `0.1.0`)
+- `blood build clot.main --release --opt 3 -o target/clot` -> PASS (`ok: built clot.main.main -> target/clot`, `--version` -> `0.1.0`)
 - `(cd phase0 && blood check && blood lint && blood test)` -> PASS (`ok: check`, `ok: 0 lint findings`, `19/19`: `picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3`)
 - **Gate 2 Independent Cross-Checks:** Isolated scratch `QA-v01x` suite (`7/7` pass) and live adversarial CLI probes (symlinked root, `sym_parent/sub` vs `real_parent/sub`, retargeted & dangling symlinks, prefix-collision isolation) passed against the updated `agent/dev` build.
 
@@ -232,22 +232,22 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 ## `v0.2.0` — Safe Interoperability & Migration (`ready_for_QA`, 2026-12-29)
 
 - **Scope Delivered:**
-  - `src/model.blood`: Added `ShareAction`, `ShareResult`, `RollbackTx`, `RollbackResult`, `MoveFileOutcome`, `MoveResult`, and `ModelVaultError.{CrossDevice, SafetyRefused, InsufficientSpace, HashMismatch, RollbackFailed}`.
+  - `src/model.blood`: Added `ShareAction`, `ShareResult`, `RollbackTx`, `RollbackResult`, `MoveFileOutcome`, `MoveResult`, and `ClotError.{CrossDevice, SafetyRefused, InsufficientSpace, HashMismatch, RollbackFailed}`.
   - `src/fs.blood`: Added `EMLINK_ERRNO = 31`, `FaultKind.{Emlink, Exists}`, and `FaultOp.Link` (matched by `FaultOp.Write` for backward compatibility).
   - `src/discover.blood`: Exported canonical `ShardInfo` and `parse_shard_info` reused by `parse_llamacpp_name_tag` and `src/migrate.blood`.
-  - `src/index.blood`: Updated exhaustive `ModelVaultError` match in `cleanup_stale_temp_files`.
+  - `src/index.blood`: Updated exhaustive `ClotError` match in `cleanup_stale_temp_files`.
   - `src/migrate.blood`: Implemented `run_share`, `run_rollback`, and `run_move` strictly via `std.sys.Fs` (`ADR-008`), defaulting `share`/`move` to `--dry-run`, isolating rollback WALs adjacent to `--index`, enforcing Ollama/HF/LM Studio `.part` guardrails, handling `EXDEV`/`EMLINK`/`EPERM`/`NoSpace`/`Io`/`Exists`/`MutateOnRead`, running 2-phase cross-FS copy+sync+re-read-BLAKE3+stability-gate+commit for single files and llama.cpp split-shard groups, and refreshing both `canon.path` and `dup.path` in `VaultIndex` after hard-link staging/cleanup.
   - `src/cli.blood` & `package.blood`: Bumped version to `0.2.0` and wired `share`, `rollback`, and `move` subcommands (preserving global `--json` / `--config` / `--index` / `-q` / `-v`).
   - `tests/migrate_tests.blood` & `tests/cli_e2e_tests.blood`: Added `7` `v0.2.0` tests (`58 -> 65` root tests total) covering dry-run defaults, `backup_inode_swap` & `canonical_copy` rollback, engine guardrails, `FaultFs` (`EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`), `StorageInfo.Fixed` capacity gates, split-shard atomicity, `SimFs` `sim_fs_cut_sweep` (`ShareCutTarget`, `MoveCutTarget`), and CLI `--json` E2E.
 - **Bugs Caught & Fixed During `v0.2.0` Test Development:**
   1. Refreshing only `dup.path` after `share`/`rollback` left `canon.path` (`ctime`/`nlink`) stale in `index.json`, causing subsequent `dedup.find_duplicates` runs to exclude `canon` as `file_changed_mid_scan`. Fixed by refreshing both `canon.path` and `dup.path` on commit, rollback, and post-`link_os` failure cleanup (`ADR-008`).
-  2. `FaultOp.Write` collided with `<dst>.mv-tmp-*` during Phase A when targeting Phase C `link_os(tmp, dst)`. Resolved cleanly by adding `FaultOp.Link`.
+  2. `FaultOp.Write` collided with `<dst>.clot-tmp-*` during Phase A when targeting Phase C `link_os(tmp, dst)`. Resolved cleanly by adding `FaultOp.Link`.
 - **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
   - `blood check` -> `ok: check` (exit `0`)
   - `blood lint` -> exit `0` (`0` errors, `0` warnings, `0` findings in `src/migrate.blood` & `tests/migrate_tests.blood`; `7` pre-existing `advice` items)
   - `blood test` -> `65/65` passed (`ok listed=0 picked=65 executed=57 passed=65 failed=0 skipped=0 refused=0 cached=8`)
   - `blood test --engine vm -k "(VM)"` -> `3/3` passed (`cases=8` each)
-  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `2,361,736` B (`2.25 MiB`, `--version` -> `0.2.0`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> `2,361,736` B (`2.25 MiB`, `--version` -> `0.2.0`)
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, `19/19` passed
 - **`blood bench` (`-O3`, `v0.2.0`):**
   - `bench_blake3_1mb`: `566,732 ns` (`p95 699,104 ns`, `1,850.2 MB/s`, `2.9 MiB`)
@@ -268,7 +268,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 - **Fixes Applied (`src/migrate.blood` + `4` new regression tests in `tests/migrate_tests.blood`, `65 -> 69` root tests total):**
   1. **`QA-035` (High):** `run_move` now enforces `is_move_protected_engine_path` on `norm_dst` and every `dests[i]` (including symlinks resolving into managed Ollama/HF dirs) even with `--force`.
   2. **`QA-036` (High):** Added `with_leading_slash`, `resolve_parent_plus_leaf`, and `guardrail_candidates` so all `is_ollama_*`/`is_hf_*` predicates catch relative paths, symlinked parents, snapshot symlinks, and symlinks targeting managed blobs in both `run_move` and `run_share`.
-  3. **`QA-037` (Medium):** Added `commit_multi_shard_force_with_backups` staging sibling `.mv-dstbak-*` hard links (and recording symlink targets) before multi-shard `--force` renames in both `attempt_same_fs_move` and cross-FS Phase C, restoring overwritten destinations (and same-FS sources) on partial failure; returns `CrossDevice` on `EXDEV` at index `0` for cross-FS fallback. Covered by deterministic `FaultFs` tests for both same-FS and EXDEV Phase C.
+  3. **`QA-037` (Medium):** Added `commit_multi_shard_force_with_backups` staging sibling `.clot-dstbak-*` hard links (and recording symlink targets) before multi-shard `--force` renames in both `attempt_same_fs_move` and cross-FS Phase C, restoring overwritten destinations (and same-FS sources) on partial failure; returns `CrossDevice` on `EXDEV` at index `0` for cross-FS fallback. Covered by deterministic `FaultFs` tests for both same-FS and EXDEV Phase C.
   4. **`QA-038` (Medium):** `run_move` checks canonical `resolve_parent_plus_leaf` equality and same-inode `FileIdKey` before `--force` rename, refusing POSIX rename no-ops with `SafetyRefused`.
   5. **`QA-039` (Low):** `refresh_index_paths` now matches normalized and canonical `resolve_parent_plus_leaf` paths (handling symlinked roots even after move/unlink) and appends explicit warnings on lock/load/save failures instead of silently dropping them.
   6. **`QA-040` (Low):** `run_move` captures `options.destination.trim().ends_with("/")` before `std.path.normalize`, creating a directory for trailing-slash targets and refusing trailing slashes on existing non-directories.
@@ -280,7 +280,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
   - `blood bench` -> **`6/6` passed** (`-O3`)
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `0` lint findings, **`19/19` passed**
-  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> `0.2.0` (`2,382,216` B / `2.27 MiB`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> `0.2.0` (`2,382,216` B / `2.27 MiB`)
 - **QA Verdict (`origin/agent/qa` @ `b4970fa`, `docs/QA-REPORT.md` §15):** **`PASS` on `x86_64-unknown-linux-gnu`** for `v0.2.0` (`116079ebfcb88f473a2cdfed095f2fd46d61f477`): `69/69` tests, `3/3` VM, `19/19` `phase0`, `0` lint err/warn, all 7 findings (`QA-035`–`QA-041`) verified fixed via live adversarial CLI battery. macOS Sequoia APFS `v0.2.0` and other architectures remain `NOT TESTED` (required before tagging a `v0.2.0` release).
 - **Post-PASS Hardening (`2e219a3`):** Closed both §15.4 notes in `commit_multi_shard_force_with_backups` (`src/migrate.blood`), strengthened `bad_ts` with non-same-path + symlink-to-file cases and added asymmetric `restore_src` `FaultFs` test (`tests/migrate_tests.blood`, `11/11` passing).
 
@@ -289,10 +289,10 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 ## `v0.3.0` — Extended Formats & Workflow Ergonomics (`ready_for_QA`, 2026-12-29)
 
 - **Scope Delivered (`ADR-009`, 100% pure Blood `0.0.25` `std`, zero external deps, zero FFI):**
-  - `src/model.blood`: Added `ModelVaultError.MalformedFormat`.
+  - `src/model.blood`: Added `ClotError.MalformedFormat`.
   - `src/formats.blood`: New bounded inspectors for **Safetensors** (`<= 64 MiB` JSON header via zero-copy `std.json.Cursor`, zero-alloc Keiser-Lemire `std.bytes.validate_utf8`, overflow-checked `shape * dtype` validation, overlapping span rejection, `<= 64 KiB` fast path via `parse_safetensors_bytes`), **ONNX** (bounded iterative protobuf wire header decoder over `OnnxSource` with `64 KiB` `read_at` windows + offset skipping, `<= 64 KiB` fast path via `parse_onnx_bytes`), and **MLX / Safetensors package directories** (`config.json`, `model.safetensors.index.json` with traversal guard, missing-shard reporting, `gguf.estimate_memory_with_file_size` reuse, explicit `mlx_qualified` rule), plus `ShardGroupSummary`.
   - `src/index.blood`: Added `save_config` (atomic `write_durable(..., SyncMode.Ordered)` + sibling advisory lock, `schema_version = 1`) and `MalformedFormat` match arm.
-  - `src/ops.blood`: Added split-shard GGUF aggregation (`shard_group` optional `@std.Json(omit_empty)` field preserving backward-compatible `InspectResult.gguf`), `run_inspect_any` dispatch + human formatters, `modelvault config` (`init`, `show`, `add-dir`, `validate`), bounded cross-platform polling `run_scan_watch` & `run_verify_watch` (`std.sys.Signals` `SIGINT`/`SIGTERM`, 10 ms early-wakeup/non-blocking mock safeguard in `wait_watch_interval`, metadata fingerprinting), and bumped `doctor` version string to `0.3.0`.
+  - `src/ops.blood`: Added split-shard GGUF aggregation (`shard_group` optional `@std.Json(omit_empty)` field preserving backward-compatible `InspectResult.gguf`), `run_inspect_any` dispatch + human formatters, `clot config` (`init`, `show`, `add-dir`, `validate`), bounded cross-platform polling `run_scan_watch` & `run_verify_watch` (`std.sys.Signals` `SIGINT`/`SIGTERM`, 10 ms early-wakeup/non-blocking mock safeguard in `wait_watch_interval`, metadata fingerprinting), and bumped `doctor` version string to `0.3.0`.
   - `src/cli.blood` & `package.blood`: Bumped version to `0.3.0`, added `ConfigSubCmd`, wired `run_inspect_any`, and added `--watch`/`--interval-ms`/`--max-cycles` to `scan` and `verify`.
   - `tests/formats_tests.blood` (`5` new tests; `69 -> 74` root tests total), `tests/cli_e2e_tests.blood` (`0.3.0` + `Signals.Test`), and `tests/migrate_tests.blood` (`Signals.Test`).
 - **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
@@ -300,7 +300,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `blood lint` -> exit `0` (**`0` errors, `0` warnings, `0` new advice**; only the `7` pre-existing `src/` advice items)
   - `blood test` -> **`74/74` passed** (`executed=66 cached=8 failed=0 skipped=0 refused=0`)
   - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
-  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> **`2,709,896` B (`2.58 MiB`)**, `--version` -> **`0.3.0`**
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`2,709,896` B (`2.58 MiB`)**, `--version` -> **`0.3.0`**
   - `blood bench` (`-O3`, prior run `task-941` before lint-only cleanup): `bench_blake3_1mb` `571,401 ns` (`1,835.1 MB/s`, `2.9 MiB`), `bench_gguf_parse_header` `19,584 ns` (`503.3 MB/s`, `2.3 MiB`), `bench_index_json_100` `1,101,712 ns` (`205.6 MB/s`, `2.8 MiB`), `bench_index_json_1000` `11,682,553 ns` (`194.0 MB/s`, `8.7 MiB`), `bench_sha256_1mb` `612,604 ns` (`1,711.7 MB/s`, `2.9 MiB`), `bench_xxh64_1mb` `83,487 ns` (`12,559.8 MB/s`, `2.9 MiB`)
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, **`19/19` passed**
 - **Known Limitations & Deferred Scope:**
@@ -312,10 +312,10 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
 
 - **Reviewed QA Baseline:** `origin/agent/qa` @ `d4f5354` (`4f3afd2` + `d4f5354`, `docs/QA-REPORT.md` §16–§17). New `v0.3.0` features (`2e219a3`, `d29699b`) passed Linux `x86_64` review (`38/38` live CLI probes), while macOS Sequoia APFS (`116079e`) and Linux (`c37ce81`) held release on `QA-042` (High), `QA-043` (Medium), and `QA-045` (Low, APFS).
 - **Fixes Applied (`74 -> 75` root tests total):**
-  1. **`QA-042` (High — `src/migrate.blood`):** ASCII-lowercased all candidate paths in `guardrail_candidates` via `modelvault.model.to_lower_ascii` so case-insensitive filesystems (APFS/NTFS) cannot bypass any `is_ollama_*` / `is_hf_*` guardrail.
+  1. **`QA-042` (High — `src/migrate.blood`):** ASCII-lowercased all candidate paths in `guardrail_candidates` via `clot.model.to_lower_ascii` so case-insensitive filesystems (APFS/NTFS) cannot bypass any `is_ollama_*` / `is_hf_*` guardrail.
   2. **`QA-043` (Medium — `src/migrate.blood`):** Broadened `is_ollama_blob_path` to protect the entire `/blobs/` subtree (not just `/blobs/sha256-`), protected `/ollama/metadata/` and `/.ollama/metadata/`, and added `collect_ollama_root_prefixes` + `is_ollama_root_internal` protecting `blobs/`, `manifests/`, `manifests-*/`, and `metadata/` under configured `ollama_dir`, `$OLLAMA_MODELS`, and `$HOME/.ollama/models` in both `run_move` and `run_share` without touching `~/.ollama` on disk.
   3. **`QA-045` (Low — `phase0/tests/phase0_tests.blood`):** Mirrored `e38bc3d` portability pattern in `phase0.tests.T2` (`MockNonUtf8ListFs` on `MemFs` plus graceful `Host` skip when APFS rejects `0xFF` filenames).
-  4. **`QA-044` (Low — `src/model.blood`, `src/cli.blood`, `src/ops.blood`):** Added `MODELVAULT_VERSION = "0.3.0"` as a shared runtime version constant used by `cli.parse_versioned` and `doctor`.
+  4. **`QA-044` (Low — `src/model.blood`, `src/cli.blood`, `src/ops.blood`):** Added `CLOT_VERSION = "0.3.0"` as a shared runtime version constant used by `cli.parse_versioned` and `doctor`.
   5. **`QA-046` (Low — `src/ops.blood`):** Added `MAX_WATCH_INTERVAL_MS = 86_400_000` (24 hours) and `validate_watch_interval_ms`, rejecting `0` and values above `MAX_WATCH_INTERVAL_MS` in both `run_scan_watch` and `run_verify_watch` so `timeout_ns.to_i64()` cannot wrap negative.
   6. **`QA-047` (Info/Low — `src/ops.blood`):** Acquired the sibling advisory lock in `run_config_init` across both the `exists_os` check and `save_config(..., false)` (preventing self-deadlock while matching `run_config_add_dir`).
   7. **APFS Clone `saved_bytes` Note (`src/model.blood`, `src/migrate.blood`):** Added `saved_bytes_mode: str = "logical_upper_bound"` to `ShareResult` and qualified `format_share_human` output as `(logical upper bound)`.
@@ -325,7 +325,7 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - `blood lint` -> exit `0` (**`0` errors, `0` warnings, `0` new advice**; only the `7` pre-existing `src/` advice items)
   - `blood test` -> **`75/75` passed** (`executed=66 cached=9 failed=0 skipped=0 refused=0`)
   - `blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
-  - `blood build modelvault.main --release --opt 3 -o target/modelvault` -> **`2,718,088` B (`2.59 MiB`)**, `--version` -> **`0.3.0`**
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`2,718,088` B (`2.59 MiB`)**, `--version` -> **`0.3.0`**
   - `(cd phase0 && blood check && blood lint && blood test)` -> `ok: check`, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
 - **QA Verdict (`origin/agent/qa` @ `b3cb5db`, `docs/QA-REPORT.md` §18):** **`PASS` on `x86_64-unknown-linux-gnu`** for **`v0.2.0` + `v0.3.0`** at `563efee68a77c07aad2d5281b79ca07849a47ed5` (`75/75` tests, `3/3` VM, `19/19` `phase0`, `0` lint err/warn, `2,718,088` B / `0.3.0`, **`29/29`** live adversarial CLI probes passed, `QA-042`–`QA-047` verified fixed).
   - **Pending External Platform Gate:** macOS Sequoia (`aarch64-apple-darwin`, case-insensitive APFS) re-verification of `563efee` (`QA-042`, `QA-043`, `QA-045`, `v0.2.0` mutating commands, `v0.3.0` inspectors/`config`/`--watch`) before tagging `v0.3.0`.
@@ -336,4 +336,4 @@ Executed over isolated `tmpfs` fixtures (`/tmp/modelvault-bench.oz8ORA`, duratio
   - All `QA-001`–`QA-047`, `REG-1`/`REG-2`, `OBS-1`–`OBS-3`, and `PERF-1` closed on both platforms; real host model dirs untouched (`diff -u` exit `0`).
   - **Non-blocking queued notes:** `QA-048` (Low/Info — optional strict trailing binary payload byte check in `src/formats.blood`) and §18.4 (`Fs.resolve(...)` for symlinked non-`ollama`-named `OLLAMA_MODELS`/`cfg.ollama_dir` roots in `src/migrate.blood`).
   - **Still `NOT TESTED`:** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and real cross-volume macOS `EXDEV` `move`.
-  - **`aarch64-unknown-linux-gnu` cross-compile probe (`origin/agent/qa` @ `80e1e7c`):** `blood build modelvault.main --release --opt 3 --target aarch64-unknown-linux-gnu` completed compilation/codegen cleanly with zero ModelVault/Blood errors, stopping only at link (`ld.bfd: unrecognised emulation mode: aarch64linux`; no `aarch64` cross-linker or `qemu-aarch64` on the `x86_64` WSL2 host). Native `arm64` Linux build + execution remains `BLOCKED` / `NOT TESTED`.
+  - **`aarch64-unknown-linux-gnu` cross-compile probe (`origin/agent/qa` @ `80e1e7c`):** `blood build clot.main --release --opt 3 --target aarch64-unknown-linux-gnu` completed compilation/codegen cleanly with zero Clot/Blood errors, stopping only at link (`ld.bfd: unrecognised emulation mode: aarch64linux`; no `aarch64` cross-linker or `qemu-aarch64` on the `x86_64` WSL2 host). Native `arm64` Linux build + execution remains `BLOCKED` / `NOT TESTED`.

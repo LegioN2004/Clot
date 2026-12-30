@@ -1,4 +1,4 @@
-namespace modelvault.dedup
+namespace clot.dedup
 
 // Deduplication engine: hard-link identity collapse, size grouping, XXH64 prefilter,
 // mandatory streaming BLAKE3 verification, live stat freshness checks, and
@@ -7,8 +7,8 @@ namespace modelvault.dedup
 /// Complete deduplication and physical-vs-logical accounting report.
 @derive(Eq, Show, std.Json)
 pub struct DedupReport {
-    pub duplicate_groups: Vec<modelvault.model.DuplicateGroup>
-    pub hard_linked_groups: Vec<modelvault.model.HardLinkedGroup>
+    pub duplicate_groups: Vec<clot.model.DuplicateGroup>
+    pub hard_linked_groups: Vec<clot.model.HardLinkedGroup>
     pub total_duplicate_files: u64
     pub total_recoverable_bytes: u64
     pub recoverable_bytes_mode: str = "logical_upper_bound"
@@ -18,7 +18,7 @@ pub struct DedupReport {
     pub skipped_changed_files: u64
     pub files_prefiltered: u64
     pub files_hashed: u64
-    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+    pub diagnostics: Vec<clot.model.ScanDiagnostic>
 }
 
 struct PhysicalGroup {
@@ -39,7 +39,7 @@ struct VerifiedCandidate {
     blake3: str
 }
 
-priv fn physical_key(entry: modelvault.model.ModelEntry) -> str {
+priv fn physical_key(entry: clot.model.ModelEntry) -> str {
     if entry.identity.key() is .Some(fk) {
         return "inode:${fk.dev}:${fk.inode_high}:${fk.inode_low}"
     }
@@ -47,7 +47,7 @@ priv fn physical_key(entry: modelvault.model.ModelEntry) -> str {
     "path:$canon"
 }
 
-priv fn live_stat_matches_entry(entry: modelvault.model.ModelEntry) -> bool needs { std.sys.Fs } {
+priv fn live_stat_matches_entry(entry: clot.model.ModelEntry) -> bool needs { std.sys.Fs } {
     let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(entry.path))
     let st = match st_res {
         .Ok(s) => s
@@ -57,12 +57,12 @@ priv fn live_stat_matches_entry(entry: modelvault.model.ModelEntry) -> bool need
     if st.len != entry.size_bytes { return false }
     if st.modified.ns != entry.modified_ns { return false }
     if st.changed.ns != entry.changed_ns { return false }
-    modelvault.model.FileIdKey.from_stat(st) == entry.identity.key()
+    clot.model.FileIdKey.from_stat(st) == entry.identity.key()
 }
 
-priv fn mid_scan_diag(move path: str, move detail: str) -> modelvault.model.ScanDiagnostic {
-    modelvault.model.ScanDiagnostic {
-        severity: modelvault.model.DiagnosticSeverity.Warning,
+priv fn mid_scan_diag(move path: str, move detail: str) -> clot.model.ScanDiagnostic {
+    clot.model.ScanDiagnostic {
+        severity: clot.model.DiagnosticSeverity.Warning,
         code: "file_changed_mid_scan",
         path,
         message: detail,
@@ -83,8 +83,8 @@ priv fn cmp_str_asc(a: str, b: str) -> std.Ordering {
 }
 
 priv fn digest_matches_entry(
-    d: modelvault.hash.HashDigest,
-    entry: modelvault.model.ModelEntry,
+    d: clot.hash.HashDigest,
+    entry: clot.model.ModelEntry,
 ) -> bool {
     d.size_bytes == entry.size_bytes
         && d.modified_ns == entry.modified_ns
@@ -93,10 +93,10 @@ priv fn digest_matches_entry(
 }
 
 priv fn build_physical_groups(
-    entries: [modelvault.model.ModelEntry],
+    entries: [clot.model.ModelEntry],
 ) -> Step1State needs { std.sys.Random } {
-    let seen_paths: std.SecureMap<str, bool> = modelvault.model.new_secure_map()
-    let phys_map: std.SecureMap<str, u64> = modelvault.model.new_secure_map()
+    let seen_paths: std.SecureMap<str, bool> = clot.model.new_secure_map()
+    let phys_map: std.SecureMap<str, u64> = clot.model.new_secure_map()
     let phys_groups: Vec<PhysicalGroup> = []
     let total_logical_bytes: u64 = 0
     let unique_physical_bytes: u64 = 0
@@ -142,7 +142,7 @@ priv fn build_physical_groups(
 /// each unique-path regular entry (including hard links) plus one `rep_idx` per symlink-only
 /// physical group (`reg_paths.is_empty()`).
 pub fn logical_entry_indices(
-    entries: [modelvault.model.ModelEntry],
+    entries: [clot.model.ModelEntry],
 ) -> Vec<u64> needs { std.sys.Random } {
     let step1 = build_physical_groups(entries)
     let indices: Vec<u64> = []
@@ -172,12 +172,12 @@ pub fn logical_entry_indices(
 ///    `Blake3` in parallel with per-file `FileChangedMidScan` recovery.
 /// 5. Group verified files by `(size_bytes, blake3)` and compute `(k - 1) * size_bytes`.
 pub fn find_duplicates(
-    entries: [modelvault.model.ModelEntry],
+    entries: [clot.model.ModelEntry],
     concurrency: u64,
 ) -> DedupReport needs { std.sys.Fs, std.tasks.Tasks, std.sys.Random } {
-    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
-    let hard_linked_groups: Vec<modelvault.model.HardLinkedGroup> = []
-    let duplicate_groups: Vec<modelvault.model.DuplicateGroup> = []
+    let diagnostics: Vec<clot.model.ScanDiagnostic> = []
+    let hard_linked_groups: Vec<clot.model.HardLinkedGroup> = []
+    let duplicate_groups: Vec<clot.model.DuplicateGroup> = []
 
     // Step 1: Hard-link identity collapse (and avoid double-counting symlink aliases)
     let Step1State { phys_groups, total_logical_bytes, unique_physical_bytes } = build_physical_groups(entries)
@@ -206,13 +206,13 @@ pub fn find_duplicates(
         } else if reg_paths.len() >= 2 && max_nlink >= 2 {
             let saved = (reg_paths.len() - 1).saturating_mul(pg.size_bytes)
             hard_linked_saved_bytes = hard_linked_saved_bytes.saturating_add(saved)
-            let hl_id = modelvault.model.FileIdentity {
+            let hl_id = clot.model.FileIdentity {
                 dev: rep.identity.dev,
                 inode_low: rep.identity.inode_low,
                 inode_high: rep.identity.inode_high,
                 nlink: max_nlink,
             }
-            hard_linked_groups.push(modelvault.model.HardLinkedGroup {
+            hard_linked_groups.push(clot.model.HardLinkedGroup {
                 identity: hl_id,
                 size_bytes: pg.size_bytes,
                 paths: reg_paths,
@@ -221,7 +221,7 @@ pub fn find_duplicates(
     }
 
     // Step 2: Group unique physical files (> 0 bytes) by size
-    let size_buckets: std.SecureMap<u64, Vec<u64>> = modelvault.model.new_secure_map()
+    let size_buckets: std.SecureMap<u64, Vec<u64>> = clot.model.new_secure_map()
     for pidx in 0..phys_groups.len() {
         let sz = phys_groups[pidx].size_bytes
         if sz == 0 { continue }
@@ -245,10 +245,10 @@ pub fn find_duplicates(
     }
 
     // Step 3: XXH64 prefilter on size-colliding files
-    let prefilter_buckets: std.SecureMap<str, Vec<u64>> = modelvault.model.new_secure_map()
+    let prefilter_buckets: std.SecureMap<str, Vec<u64>> = clot.model.new_secure_map()
     for pidx in size_candidates {
         let rep = entries[phys_groups[pidx].rep_idx]
-        let pf_res = try modelvault.hash.compute_prefilter_xxh64(rep.path)
+        let pf_res = try clot.hash.compute_prefilter_xxh64(rep.path)
         match pf_res {
             .Ok(xxh) => {
                 files_prefiltered += 1
@@ -265,8 +265,8 @@ pub fn find_duplicates(
                         "file changed during prefilter scan; excluded from deduplication",
                     ))
                 } else {
-                    diagnostics.push(modelvault.model.ScanDiagnostic {
-                        severity: modelvault.model.DiagnosticSeverity.Warning,
+                    diagnostics.push(clot.model.ScanDiagnostic {
+                        severity: clot.model.DiagnosticSeverity.Warning,
                         code: "prefilter_error",
                         path: rep.path.clone(),
                         message: e.message(),
@@ -287,7 +287,7 @@ pub fn find_duplicates(
                 let rep = entries[phys_groups[pidx].rep_idx]
                 let reused = false
                 if rep.blake3 is .Some(cached_b3) {
-                    if modelvault.model.normalize_hex_64(cached_b3) is .Some(norm_b3) {
+                    if clot.model.normalize_hex_64(cached_b3) is .Some(norm_b3) {
                         if live_stat_matches_entry(rep) {
                             verified.push(VerifiedCandidate {
                                 phys_idx: pidx,
@@ -307,7 +307,7 @@ pub fn find_duplicates(
     }
 
     if !need_hash_paths.is_empty() {
-        let outcomes = modelvault.hash.hash_candidates_parallel(need_hash_paths.view_of(), false, concurrency)
+        let outcomes = clot.hash.hash_candidates_parallel(need_hash_paths.view_of(), false, concurrency)
         for i in 0..outcomes.len() {
             let pidx = need_hash_phys[i]
             let outcome_view = outcomes.get_view(i)
@@ -336,8 +336,8 @@ pub fn find_duplicates(
                     "file changed mid-scan; excluded from deduplication",
                 ))
             } else if outcome.error is .Some(err) {
-                diagnostics.push(modelvault.model.ScanDiagnostic {
-                    severity: modelvault.model.DiagnosticSeverity.Warning,
+                diagnostics.push(clot.model.ScanDiagnostic {
+                    severity: clot.model.DiagnosticSeverity.Warning,
                     code: "hash_error",
                     path: outcome.path.clone(),
                     message: err.message(),
@@ -347,7 +347,7 @@ pub fn find_duplicates(
     }
 
     // Step 5: Group verified files by (size_bytes, blake3) and compute recoverable bytes
-    let digest_buckets: std.SecureMap<str, Vec<u64>> = modelvault.model.new_secure_map()
+    let digest_buckets: std.SecureMap<str, Vec<u64>> = clot.model.new_secure_map()
     for v in verified {
         let dkey = "${v.size_bytes}:${v.blake3}"
         let cur = digest_buckets.remove(dkey) ?? []
@@ -373,12 +373,12 @@ pub fn find_duplicates(
                 b3_hex = tail.to_owned()
             }
 
-            let members: Vec<modelvault.model.DuplicateMember> = []
+            let members: Vec<clot.model.DuplicateMember> = []
             for pidx in phys_list {
                 let pg = phys_groups[pidx]
                 for mi in pg.member_indices {
                     let e = entries[mi]
-                    members.push(modelvault.model.DuplicateMember {
+                    members.push(clot.model.DuplicateMember {
                         id: e.id.clone(),
                         path: e.path.clone(),
                         engine: e.engine,
@@ -389,7 +389,7 @@ pub fn find_duplicates(
                 }
             }
             total_duplicate_files += members.len()
-            duplicate_groups.push(modelvault.model.DuplicateGroup {
+            duplicate_groups.push(clot.model.DuplicateGroup {
                 blake3: b3_hex,
                 size_bytes: sz,
                 distinct_inodes,

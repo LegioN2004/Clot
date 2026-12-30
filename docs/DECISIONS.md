@@ -1,4 +1,4 @@
-# ModelVault Architectural Decision Records (`docs/DECISIONS.md`)
+# Clot Architectural Decision Records (`docs/DECISIONS.md`)
 
 This document captures the foundational architectural decisions made during Phase 0 research and `v0.1.0` implementation, along with their trade-offs and codebase references.
 
@@ -10,13 +10,13 @@ This document captures the foundational architectural decisions made during Phas
 **Date:** 2026-12-28
 
 ### Context
-- `ORIGINAL_REQUEST.md` (`R1`) requires writing ModelVault entirely in Blood with a pinned compiler version and no silent language substitution.
+- `ORIGINAL_REQUEST.md` (`R1`) requires writing Clot entirely in Blood with a pinned compiler version and no silent language substitution.
 - In the development and build environment, `github.com` DNS is unreachable, and Blood's precompiled `std-store` (`~/.blood/toolchains/v0.0.25/std-store`) bundles `std` modules (`std.sys`, `std.hash`, `std.crypto`, `std.bytes`, `std.json`, `cli`, `std.tasks`, `std.sim`, `std.r#test`, `std.Tape`, `std.perf`) without external `pkg/*` packages (`gguf`, `walk`, `verify`, etc.).
 - Phase 0 Topic 5 also evaluated `ffi: Ffi { symbols: ["statvfs"] }` for disk capacity queries: while `statvfs` compiled on Linux `x86_64`, `struct statvfs` has ABI-fragile field widths across OSes (`fsblkcnt_t` is 8 bytes on Linux `x86_64` vs 4 bytes on Darwin, absent on Windows).
 
 ### Decision
 1. Pin `toolchain: "0.0.25"` (`store vintage #e480e909`) in `package.blood` and `phase0/package.blood`.
-2. Build ModelVault with **zero external `pkg/*` dependencies** and **zero FFI symbols** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`), implementing GGUF parsing, iterative directory walking, fault injection, and discovery directly over `std`.
+2. Build Clot with **zero external `pkg/*` dependencies** and **zero FFI symbols** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`), implementing GGUF parsing, iterative directory walking, fault injection, and discovery directly over `std`.
 3. Implement `StorageInfo.Host` (`src/fs.blood`, mirrored in `phase0/src/fs_ops.blood`) using `std.sys.Process.run` with **zero FFI**: `df -Pk --` on Unix and `powershell.exe` / `pwsh` (`[System.IO.DriveInfo]` with a strictly ASCII-validated `'A'..'Z'` drive letter) on Windows (`QA-050`, `QA-059` Option A), with a graceful `available: false` fallback instead of `statvfs` / `GetDiskFreeSpaceExW` C-struct FFI. Replacing these subprocesses with a native `std` API or scoped FFI is tracked in GitHub Issue #3 (`v0.4.0+`).
 
 ### Alternatives Considered
@@ -26,7 +26,7 @@ This document captures the foundational architectural decisions made during Phas
 
 ### Consequences
 - **Positive:** 100% offline reproducible builds; single self-contained zero-FFI Blood codebase; accurate disk capacity on both Unix and Windows (no Scoop `df.exe` EFI-volume bug).
-- **Negative:** We maintain our own GGUF parser (`src/gguf.blood`) and traversal (`src/fs.blood`), and ModelVault is **zero FFI, not zero external OS tools at runtime**: `StorageInfo.Host` invokes `df -Pk --` on Unix or `powershell.exe`/`pwsh` on Windows solely for disk-space queries (mitigated by `StorageInfo.Fixed` in tests and `available: false` fallback).
+- **Negative:** We maintain our own GGUF parser (`src/gguf.blood`) and traversal (`src/fs.blood`), and Clot is **zero FFI, not zero external OS tools at runtime**: `StorageInfo.Host` invokes `df -Pk --` on Unix or `powershell.exe`/`pwsh` on Windows solely for disk-space queries (mitigated by `StorageInfo.Fixed` in tests and `available: false` fallback).
 
 ---
 
@@ -36,7 +36,7 @@ This document captures the foundational architectural decisions made during Phas
 **Date:** 2026-12-28
 
 ### Context
-ModelVault must test permission errors, broken symlinks, symlink loops, `ENOSPC`, `EIO`, `EXDEV`, mid-scan file mutation, and unexpected process termination deterministically without corrupting host filesystems or relying on fragile `chmod 000` / root-only tricks.
+Clot must test permission errors, broken symlinks, symlink loops, `ENOSPC`, `EIO`, `EXDEV`, mid-scan file mutation, and unexpected process termination deterministically without corrupting host filesystems or relying on fragile `chmod 000` / root-only tricks.
 
 ### Decision
 1. Require **every** filesystem operation below `src/main.blood` to declare `needs { std.sys.Fs }` (never calling raw `std.os` filesystem paths directly).
@@ -67,7 +67,7 @@ Implement a 5-stage pipeline in `src/dedup.blood` (`find_duplicates`) and `src/h
 2. **Size Grouping:** Skip `0`-byte files and unique-size singletons without reading file contents.
 3. **XXH64 Partial Prefilter (`compute_prefilter_xxh64`):** Hash full file if `<= 192 KiB`, or three `64 KiB` windows (head, mid, tail) via `Fs.read_at` plus `u64` length tag. Prefilters **only** eliminate non-matching candidates and **never** declare files identical.
 4. **Mandatory Full Streaming BLAKE3 + Live `stat` Freshness:** Candidates surviving prefiltering must have a verified full streaming BLAKE3 digest (`1 MiB` reusable `Bytes` buffer, `0` loop allocations, parallelized via `hash_candidates_parallel`). Cached `blake3` entries in `VaultIndex` are reused **only** if a live `Fs.stat_follow_os` check matches `size_bytes`, `modified_ns`, `changed_ns`, and `FileIdKey`.
-5. **Mid-Scan Mutation Guard:** `compute_full_hashes_with_buf` compares `pre_stat` (`stat_fd`), `post_stat` (`stat_fd`), and `stat_follow_os` before/after streaming. Any mismatch fails with `ModelVaultError.FileChangedMidScan`, which `find_duplicates` and `run_scan` record per-file in `diagnostics` (`skipped_changed_files`) without aborting sibling files or caching stale hashes.
+5. **Mid-Scan Mutation Guard:** `compute_full_hashes_with_buf` compares `pre_stat` (`stat_fd`), `post_stat` (`stat_fd`), and `stat_follow_os` before/after streaming. Any mismatch fails with `ClotError.FileChangedMidScan`, which `find_duplicates` and `run_scan` record per-file in `diagnostics` (`skipped_changed_files`) without aborting sibling files or caching stale hashes.
 
 ### Alternatives Considered
 - *Full-file hashing of every discovered file:* Wastes I/O on unique-size models.
@@ -100,7 +100,7 @@ In `src/gguf.blood`:
 
 ### Consequences
 - **Positive:** Immune to KV HashDoS, constant-bounded memory even on multi-GiB GGUF files, pure `parse_gguf_bytes` benchmarkable and fuzzable under `std.Tape` (VM).
-- **Negative:** Inspecting arbitrary non-standard GGUF KV keys beyond ModelVault's target schema requires extending the direct key matcher in `src/gguf.blood`.
+- **Negative:** Inspecting arbitrary non-standard GGUF KV keys beyond Clot's target schema requires extending the direct key matcher in `src/gguf.blood`.
 
 ---
 
@@ -110,14 +110,14 @@ In `src/gguf.blood`:
 **Date:** 2026-12-28
 
 ### Context
-ModelVault's index (`index.json`) caches discovered roots, model identities, GGUF summaries, and hashes. An interrupted write or concurrent `scan` must never leave a truncated or partially overwritten `index.json`, and corrupt indexes must be surfaced explicitly rather than silently discarded.
+Clot's index (`index.json`) caches discovered roots, model identities, GGUF summaries, and hashes. An interrupted write or concurrent `scan` must never leave a truncated or partially overwritten `index.json`, and corrupt indexes must be surfaced explicitly rather than silently discarded.
 
 ### Decision
 In `src/index.blood`:
 1. Persist `VaultIndex` (`schema_version = 1`) as pretty-printed RFC 8259 JSON (`std.json.encode_pretty`) for human inspectability and straightforward external QA auditing.
 2. Wrap writes in an exclusive sibling advisory lock (`<index_path>.lock` via `Fs.with_lock(..., FlockMode.Exclusive)`), falling back cleanly **only** when the underlying FS layer reports `ENOTSUP`, `ENOSYS`, or `Invalid` (e.g., `MemFs` / `SimFs`).
 3. Write via `std.sys.Fs.write_durable(..., SyncMode.Ordered)` (`O_EXCL` sibling temp file -> write -> flush -> atomic rename -> parent dir sync).
-4. On load (`load_index`), fail with `ModelVaultError.IndexCorrupt` on empty/truncated/bad-UTF-8/wrong-schema files (directing users to `modelvault scan --rebuild`) and provide `find_stale_temp_files` / `cleanup_stale_temp_files` to detect and clean interrupted write artifacts.
+4. On load (`load_index`), fail with `ClotError.IndexCorrupt` on empty/truncated/bad-UTF-8/wrong-schema files (directing users to `clot scan --rebuild`) and provide `find_stale_temp_files` / `cleanup_stale_temp_files` to detect and clean interrupted write artifacts.
 
 ### Alternatives Considered
 - *SQLite or custom binary index:* Adds FFI/C dependency (`bsqlite`) or obscures index state from manual inspection, violating `ADR-001`.
@@ -138,7 +138,7 @@ In `src/index.blood`:
 Model weights are multi-gigabyte user assets often managed by external runtimes (Ollama manifests/blobs, Hugging Face snapshot symlinks/locks, LM Studio folders, llama.cpp split shards). Mutating user directories before the core discovery, hashing, GGUF, and crash-recovery primitives undergo external QA and security review poses unacceptable data-loss risk — especially on a pre-alpha `0.0.25` language runtime.
 
 ### Decision
-1. Restrict `v0.1.0` strictly to read-only and analytical commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`), writing only ModelVault's own config/index/lock files.
+1. Restrict `v0.1.0` strictly to read-only and analytical commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`), writing only Clot's own config/index/lock files.
 2. Research and document the full safety boundaries (`FileIdentity.dev` checks, Ollama/HF immutability rules, `EXDEV` copy+verify+atomic-commit protocol, and rollback tokens) in `docs/ARCHITECTURE.md` §7 and `docs/ROADMAP.md` §2, deferring implementation of `share` and `move` to `v0.2.0` after external QA sign-off.
 
 ### Alternatives Considered
@@ -192,22 +192,22 @@ In `src/discover.blood`:
 **Date:** 2026-12-29
 
 ### Context
-With `v0.1.x` approved for release (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5` including external macOS Sequoia `QA-023` sign-off), Phase 2 (`v0.2.0`) implements `modelvault share`, `modelvault rollback`, and `modelvault move` per `docs/ARCHITECTURE.md` §7. Checking Blood `0.0.25` `std` APIs surfaced four concrete design constraints:
+With `v0.1.x` approved for release (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5` including external macOS Sequoia `QA-023` sign-off), Phase 2 (`v0.2.0`) implements `clot share`, `clot rollback`, and `clot move` per `docs/ARCHITECTURE.md` §7. Checking Blood `0.0.25` `std` APIs surfaced four concrete design constraints:
 1. `std.sys.Fs` omits `fchmod`/`chmod` (`std.os.fchmod` requires `std.os.Libc`, which is not granted in `package.blood` `caps` and would bypass `FaultFs`/`SimFs`).
 2. `std.os` omits `EMLINK` (standard errno `31` on both Linux and Darwin).
 3. `std.sys.Stat` and `std.sys.Fs` expose no `st_blocks`, APFS `getattrlist`, or Linux `FIEMAP` extent-sharing metadata (`QA-024`).
-4. On POSIX, staging/unlinking a hard link (`<dup>.mv-bak-*` or `<dup>.mv-link-*`) bumps `ctime` (`changed_ns`) on **both** `dup` and `canon`, which would cause subsequent `dedup.find_duplicates` runs against the index to report `file_changed_mid_scan` if `index.json` were not refreshed.
+4. On POSIX, staging/unlinking a hard link (`<dup>.clot-bak-*` or `<dup>.clot-link-*`) bumps `ctime` (`changed_ns`) on **both** `dup` and `canon`, which would cause subsequent `dedup.find_duplicates` runs against the index to report `file_changed_mid_scan` if `index.json` were not refreshed.
 
 ### Decision
-1. **100% `std.sys.Fs` mutation path:** All `share`, `rollback`, and `move` mutations run strictly through `std.sys.Fs` (`open_mode_os`, `write_all`, `sync`, `sync_dir_os`, `link_os`, `symlink`, `rename_os`, `remove_os`, `write_durable`), keeping `FaultFs` and `SimFs` `sim_fs_cut_sweep` airtight. When aliasing an immutable Ollama/HF blob into a writable engine (`--allow-mutable-alias`), ModelVault checks `Stat.mode` and warns explicitly if writable bits (`0o222`) are set instead of calling raw `std.os.fchmod`.
+1. **100% `std.sys.Fs` mutation path:** All `share`, `rollback`, and `move` mutations run strictly through `std.sys.Fs` (`open_mode_os`, `write_all`, `sync`, `sync_dir_os`, `link_os`, `symlink`, `rename_os`, `remove_os`, `write_durable`), keeping `FaultFs` and `SimFs` `sim_fs_cut_sweep` airtight. When aliasing an immutable Ollama/HF blob into a writable engine (`--allow-mutable-alias`), Clot checks `Stat.mode` and warns explicitly if writable bits (`0o222`) are set instead of calling raw `std.os.fchmod`.
 2. **`FaultOp.Link` & `EMLINK_ERRNO = 31`:** Add `EMLINK_ERRNO = 31` and `FaultKind.{Emlink, Exists}` plus `FaultOp.Link` (still matched by `FaultOp.Write` for backward compatibility) in `src/fs.blood` so Phase C `link_os` faults can be injected without colliding with Phase A temp-file writes.
-3. **Preview-by-default & isolated rollback WAL:** Both `share` and `move` default to `--dry-run` and require explicit `--apply` or `--yes`. Rollback WAL records (`rollback/<tx_id>.json`, `schema_version = 1`) are stored adjacent to the active index path (`resolve_rollback_dir`), ensuring `--index`, `MODELVAULT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` never touch real host state. Transaction IDs are restricted to 1..128 ASCII `[A-Za-z0-9_-]` characters.
+3. **Preview-by-default & isolated rollback WAL:** Both `share` and `move` default to `--dry-run` and require explicit `--apply` or `--yes`. Rollback WAL records (`rollback/<tx_id>.json`, `schema_version = 1`) are stored adjacent to the active index path (`resolve_rollback_dir`), ensuring `--index`, `CLOT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` never touch real host state. Transaction IDs are restricted to 1..128 ASCII `[A-Za-z0-9_-]` characters.
 4. **Refresh both `canon` and `dup` metadata after hard-link staging:** `run_share` and `run_rollback` pass both `canon.path` and `dup.path` to `refresh_index_paths` after commit, rollback, and any post-`link_os` cleanup failure so `index.json` stays consistent with kernel `ctime`/`nlink`.
 5. **Keep `QA-024` as `logical_upper_bound`:** Without C-struct FFI or upstream Blood `std` support for `st_blocks`/APFS/FIEMAP, exact CoW clone extent accounting remains unimplemented; `recoverable_bytes_mode: "logical_upper_bound"` remains honestly reported.
 
 ### Consequences
 - **Positive:** Zero FFI or `Libc` escape hatches; deterministic `FaultFs` + `SimFs` cut-sweep coverage for every mutating path; safe retries after transient `EXDEV`/`EMLINK`/`EPERM`/`EIO` failures without rescanning.
-- **Negative:** ModelVault warns rather than `chmod`-locking writable Ollama/HF blobs on `--allow-mutable-alias`, and `logical_upper_bound` remains an upper bound on CoW filesystems (APFS/Btrfs/ZFS).
+- **Negative:** Clot warns rather than `chmod`-locking writable Ollama/HF blobs on `--allow-mutable-alias`, and `logical_upper_bound` remains an upper bound on CoW filesystems (APFS/Btrfs/ZFS).
 
 ---
 
@@ -225,7 +225,7 @@ With `v0.2.0` (`share`, `rollback`, `move`) passing independent QA on `x86_64-un
    - **ONNX:** Implement a bounded iterative protobuf wire decoder over an `OnnxSource` service (`FileOnnxSource` using `64 KiB` `read_at` windows + offset skipping; `DummyOnnxSource` for pure slice `parse_onnx_bytes`), extracting IR/model version, producer, opsets, graph counts, and initializer metadata without loading tensor payloads into RAM.
    - **MLX / Safetensors package directories:** Parse `config.json` and `model.safetensors.index.json` (rejecting traversal filenames in `weight_map` with `SafetyRefused`), detect missing shards, reuse `gguf.estimate_memory_with_file_size` for exact GQA KV cache when architecture metadata is present, and set `mlx_qualified = true` **only** when `.mlx` files, `quantization.bits`, or explicit MLX metadata are present (never from `.safetensors` alone).
    - **Backward-compatible `inspect` dispatch:** Keep `InspectResult.gguf` non-optional for existing callers/QA scripts (adding optional `@std.Json(omit_empty) shard_group` for split-shard GGUF aggregation), while `run_inspect_any` in `src/ops.blood` dispatches `.safetensors`, `.onnx`, and package directories to their own clean JSON structs.
-2. **Atomic `modelvault config` (`init`, `show`, `add-dir`, `validate`):** Reuse `acquire_index_lock` and `Fs.write_durable(..., SyncMode.Ordered)` via `index.save_config`, enforcing `schema_version = 1`, overwrite refusal without `--force`, normalized path deduplication, and explicit validation warnings/errors.
+2. **Atomic `clot config` (`init`, `show`, `add-dir`, `validate`):** Reuse `acquire_index_lock` and `Fs.write_durable(..., SyncMode.Ordered)` via `index.save_config`, enforcing `schema_version = 1`, overwrite refusal without `--force`, normalized path deduplication, and explicit validation warnings/errors.
 3. **Cross-platform bounded polling `--watch` (`scan --watch`, `verify --watch`):** Use `std.sys.Signals` (`SIGINT`/`SIGTERM` via `Signals.open` + `Signals.wait`) with configurable `--interval-ms` and `--max-cycles` instead of platform-specific `std.sys.pal_watch_*` bindings. `scan --watch` compares a lightweight metadata fingerprint before re-scanning/rewriting `index.json`, keeping unmodified inodes un-hashed and avoiding lock churn.
 4. **Honest deferral of downloads, inference runner, and cross-arch CI:**
    - **Resumable verified HTTP/TLS downloads:** Although `std.sys.Net.Live`, `std.sys.Dns.Live`, and `std.sys.TlsRoots.Live` exist inside `std.sys.Host`, building an audited HTTP/1.1 + TLS 1.3 client over raw sockets with unaudited `std.crypto` exceeds the pure-`std` `v0.3.0` scope and requires a dedicated ADR. Remains deferred.

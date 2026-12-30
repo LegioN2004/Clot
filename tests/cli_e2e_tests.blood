@@ -1,4 +1,4 @@
-namespace modelvault.tests
+namespace clot.tests
 
 priv fn make_test_gguf(arch: str, name: str, ctx_len: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(512)
@@ -71,7 +71,7 @@ priv fn make_test_gguf(arch: str, name: str, ctx_len: u64) -> Vec<u8> {
 priv fn sha256_hex_of(bytes: [u8]) -> str {
     let h = std.crypto.Sha256.new()
     h.update(bytes)
-    modelvault.model.to_hex_lower(h.finish())
+    clot.model.to_hex_lower(h.finish())
 }
 
 struct E2eFixture {
@@ -140,8 +140,8 @@ priv fn setup_synthetic_ecosystem(root: str) -> E2eFixture needs { std.sys.Fs } 
     std.sys.Fs.link_os(std.path.OsPath.from_str(llamacpp_shard_path), std.path.OsPath.from_str(custom_hardlink_path))?
 
     // Write VaultConfig JSON pointing solely to synthetic temp directories
-    let cfg = modelvault.model.VaultConfig {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    let cfg = clot.model.VaultConfig {
+        schema_version: clot.index.SCHEMA_VERSION,
         custom_dirs: [custom_dir],
         ollama_dir: .Some(ollama_dir),
         lmstudio_dir: .Some(lms_dir),
@@ -170,10 +170,10 @@ priv fn setup_synthetic_ecosystem(root: str) -> E2eFixture needs { std.sys.Fs } 
 
 priv fn run_cli_captured(
     args: Vec<str>,
-    fixed_space: modelvault.model.DiskSpace,
+    fixed_space: clot.model.DiskSpace,
 ) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture, modelvault.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed, std.sys.Signals.Test } {
-        let code = modelvault.cli.run_args(args)
+    provide { std.sys.Stdio.Capture, clot.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed, std.sys.Signals.Test } {
+        let code = clot.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?
         (code, out, err)
@@ -181,7 +181,7 @@ priv fn run_cli_captured(
 }
 
 test "M3 CLI usage errors, --version, --help, and global flags before/after subcommands" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -226,7 +226,7 @@ test "M3 CLI usage errors, --version, --help, and global flags before/after subc
         )?
         assert c_before == 0
         assert err_before.is_empty()
-        let d_before = std.json.decode<modelvault.ops.DoctorResult>(out_before)?
+        let d_before = std.json.decode<clot.ops.DoctorResult>(out_before)?
 
         let (c_after, out_after, err_after) = run_cli_captured(
             ["doctor", "--index", "/none/idx.json", "--config", "/none/cfg.json", "--json", "--quiet"],
@@ -234,19 +234,19 @@ test "M3 CLI usage errors, --version, --help, and global flags before/after subc
         )?
         assert c_after == 0
         assert err_after.is_empty()
-        let d_after = std.json.decode<modelvault.ops.DoctorResult>(out_after)?
+        let d_after = std.json.decode<clot.ops.DoctorResult>(out_after)?
         assert d_before.status == d_after.status
     }
 }
 
 test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama.cpp, and custom dirs" {
-    let healthy_sp = modelvault.model.DiskSpace {
+    let healthy_sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 200_000_000_000,
         free_bytes: 100_000_000_000,
         available_bytes: 80_000_000_000,
     }
-    let low_sp = modelvault.model.DiskSpace {
+    let low_sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 200_000_000_000,
         free_bytes: 10_000_000,
@@ -271,7 +271,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
         )?
         assert c_no_idx == 1
         assert out_no_idx.is_empty()
-        assert err_no_idx.contains("modelvault scan")
+        assert err_no_idx.contains("clot scan")
 
         // 1. scan --hash --sha256 --json (with --quiet suppressing stderr)
         let (c_scan, out_scan, err_scan) = run_cli_captured(
@@ -280,7 +280,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
         )?
         assert c_scan == 0
         assert err_scan.is_empty()
-        let scan_res = std.json.decode<modelvault.ops.ScanResult>(out_scan)?
+        let scan_res = std.json.decode<clot.ops.ScanResult>(out_scan)?
         assert scan_res.schema_version == 1
         assert scan_res.models_found == 5
         assert scan_res.hashed_count == 5
@@ -304,7 +304,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_list == 0
-        let list_res = std.json.decode<modelvault.ops.ListResult>(out_list)?
+        let list_res = std.json.decode<clot.ops.ListResult>(out_list)?
         assert list_res.count == 1
         assert list_res.total_bytes == fx.gguf_len
         assert list_res.entries[0].path == fx.lms_gguf_path
@@ -321,7 +321,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_list_live == 0
-        assert (std.json.decode<modelvault.ops.ListResult>(out_list_live)?).count == 1
+        assert (std.json.decode<clot.ops.ListResult>(out_list_live)?).count == 1
 
         // 3. duplicates (JSON + human)
         let (c_dup, out_dup, _) = run_cli_captured(
@@ -329,7 +329,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_dup == 0
-        let dup_res = std.json.decode<modelvault.ops.DuplicatesResult>(out_dup)?
+        let dup_res = std.json.decode<clot.ops.DuplicatesResult>(out_dup)?
         assert dup_res.duplicate_groups.len() == 1
         assert dup_res.duplicate_groups[0].distinct_inodes == 2
         assert dup_res.duplicate_groups[0].recoverable_bytes == fx.gguf_len
@@ -352,7 +352,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_insp == 0
-        let insp_res = std.json.decode<modelvault.ops.InspectResult>(out_insp)?
+        let insp_res = std.json.decode<clot.ops.InspectResult>(out_insp)?
         assert insp_res.gguf.architecture == "llama"
         assert insp_res.gguf.name == "tiny-llama"
         assert insp_res.memory_estimate.kv_cache_exact
@@ -368,7 +368,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_insp_id == 0
-        let insp_id_res = std.json.decode<modelvault.ops.InspectResult>(out_insp_id)?
+        let insp_id_res = std.json.decode<clot.ops.InspectResult>(out_insp_id)?
         assert insp_id_res.gguf.architecture == "llama"
         assert insp_id_res.tensors.is_none()
 
@@ -393,7 +393,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_stor == 0
-        let stor_res = std.json.decode<modelvault.ops.StorageResult>(out_stor)?
+        let stor_res = std.json.decode<clot.ops.StorageResult>(out_stor)?
         let expected_logical = fx.gguf_len * 2 + fx.hf_len + fx.shard_len * 2
         let expected_phys = fx.gguf_len * 2 + fx.hf_len + fx.shard_len
         assert stor_res.logical_bytes == expected_logical
@@ -418,7 +418,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_ver_ok == 0
-        let ver_ok = std.json.decode<modelvault.ops.VerifyResult>(out_ver_ok)?
+        let ver_ok = std.json.decode<clot.ops.VerifyResult>(out_ver_ok)?
         assert ver_ok.checked == 5
         assert ver_ok.ok == 5
         assert ver_ok.failures.is_empty()
@@ -441,7 +441,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_doc_ok == 0
-        let doc_ok = std.json.decode<modelvault.ops.DoctorResult>(out_doc_ok)?
+        let doc_ok = std.json.decode<clot.ops.DoctorResult>(out_doc_ok)?
         assert doc_ok.status == "ok"
         assert doc_ok.summary.error_count == 0
 
@@ -450,7 +450,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             low_sp,
         )?
         assert c_doc_low == 0
-        let doc_low = std.json.decode<modelvault.ops.DoctorResult>(out_doc_low)?
+        let doc_low = std.json.decode<clot.ops.DoctorResult>(out_doc_low)?
         assert doc_low.status == "warn"
 
         // Tamper LM Studio file (same length, different last byte) -> verify must fail with exit 1
@@ -467,7 +467,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_ver_fail == 1
-        let ver_fail = std.json.decode<modelvault.ops.VerifyResult>(out_ver_fail)?
+        let ver_fail = std.json.decode<clot.ops.VerifyResult>(out_ver_fail)?
         assert ver_fail.missing == 1
         assert ver_fail.hash_mismatch >= 1 || ver_fail.modified >= 1
         assert ver_fail.failures.len() >= 2
@@ -486,7 +486,7 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
             healthy_sp,
         )?
         assert c_doc_err == 1
-        let doc_err = std.json.decode<modelvault.ops.DoctorResult>(out_doc_err)?
+        let doc_err = std.json.decode<clot.ops.DoctorResult>(out_doc_err)?
         assert doc_err.status == "error"
 
             let (c_rebuild, out_rebuild, _) = run_cli_captured(
@@ -494,14 +494,14 @@ test "M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama
                 healthy_sp,
             )?
             assert c_rebuild == 0
-            let rebuild_res = std.json.decode<modelvault.ops.ScanResult>(out_rebuild)?
+            let rebuild_res = std.json.decode<clot.ops.ScanResult>(out_rebuild)?
             assert rebuild_res.models_found == 4
         }
     }
 }
 
 test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & disclaimers, storage dev dedup, scan merge & inode dedup" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -540,7 +540,7 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
                 sp,
             )?
             assert c_sa == 0
-            let sa = std.json.decode<modelvault.ops.ScanResult>(out_sa)?
+            let sa = std.json.decode<clot.ops.ScanResult>(out_sa)?
             assert sa.models_found == 2
             assert err_sa.contains("hashing 1 file(s)")
 
@@ -549,7 +549,7 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
                 sp,
             )?
             assert c_sb == 0
-            let idx_merged = modelvault.index.load_index(idx_p)?
+            let idx_merged = clot.index.load_index(idx_p)?
             assert idx_merged.entries.len() == 3
 
             // QA-026: storage deduplicates disks[] on same st.dev & QA-024 mode label
@@ -558,7 +558,7 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
                 sp,
             )?
             assert c_st == 0
-            let st_res = std.json.decode<modelvault.ops.StorageResult>(out_st)?
+            let st_res = std.json.decode<clot.ops.StorageResult>(out_st)?
             assert st_res.disks.len() == 1
             assert st_res.recoverable_bytes_mode == "logical_upper_bound"
 
@@ -568,7 +568,7 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
                 sp,
             )?
             assert c_doc == 0
-            let doc_res = std.json.decode<modelvault.ops.DoctorResult>(out_doc)?
+            let doc_res = std.json.decode<clot.ops.DoctorResult>(out_doc)?
             assert doc_res.status == "ok"
             assert out_doc.contains("pre-alpha")
             assert out_doc.contains("unaudited")
@@ -597,7 +597,7 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
                 sp,
             )?
             assert c_vb3 == 1
-            let vb3 = std.json.decode<modelvault.ops.VerifyResult>(out_vb3)?
+            let vb3 = std.json.decode<clot.ops.VerifyResult>(out_vb3)?
             assert vb3.checked == 3
             assert vb3.modified == 1
             assert vb3.hash_mismatch == 1
@@ -624,8 +624,8 @@ test "QA M3 CLI empty flags, verify counters & blake3 dupes, doctor file & discl
 }
 
 priv fn write_symlink_test_cfg(root_p: str, cfg_p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let cfg = modelvault.model.VaultConfig {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    let cfg = clot.model.VaultConfig {
+        schema_version: clot.index.SCHEMA_VERSION,
         hf_cache_dir: .Some(std.path.join(root_p, "hf_cache")),
         llamacpp_dir: .Some(std.path.join(root_p, "llamacpp")),
         custom_dirs: [std.path.join(root_p, "custom")],
@@ -634,7 +634,7 @@ priv fn write_symlink_test_cfg(root_p: str, cfg_p: str) needs { std.sys.Fs } fai
 }
 
 test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF sha256, and OBS-2" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 200_000_000_000,
         free_bytes: 100_000_000_000,
@@ -712,7 +712,7 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
             )?
             assert c_sym_scan == 0
             assert err_sym_scan.contains("unique physical inodes")
-            let sym_scan = std.json.decode<modelvault.ops.ScanResult>(out_sym_scan)?
+            let sym_scan = std.json.decode<clot.ops.ScanResult>(out_sym_scan)?
             assert sym_scan.models_found == 6
             assert sym_scan.hashed_count == 6
             assert sym_scan.unique_inodes_hashed == 5
@@ -732,7 +732,7 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
                 sp,
             )?
             assert c_real_scan == 0
-            let real_scan = std.json.decode<modelvault.ops.ScanResult>(out_real_scan)?
+            let real_scan = std.json.decode<clot.ops.ScanResult>(out_real_scan)?
             assert real_scan.models_found == sym_scan.models_found
             assert real_scan.total_bytes == sym_scan.total_bytes
 
@@ -742,14 +742,14 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
                 sp,
             )?
             assert c_sym_list == 0
-            let sym_list = std.json.decode<modelvault.ops.ListResult>(out_sym_list)?
+            let sym_list = std.json.decode<clot.ops.ListResult>(out_sym_list)?
 
             let (c_real_list, out_real_list, _) = run_cli_captured(
                 ["--index", real_idx_path.clone(), "--json", "list"],
                 sp,
             )?
             assert c_real_list == 0
-            let real_list = std.json.decode<modelvault.ops.ListResult>(out_real_list)?
+            let real_list = std.json.decode<clot.ops.ListResult>(out_real_list)?
             assert sym_list.count == 6
             assert sym_list.count == real_list.count
             assert sym_list.total_bytes == real_list.total_bytes
@@ -759,13 +759,13 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
             for i in 0..sym_list.entries.len() {
                 let e_v = sym_list.entries.get_view(i)
                 let .Some(item) = e_v else { continue }
-                if item.engine == modelvault.model.EngineKind.HuggingFace {
+                if item.engine == clot.model.EngineKind.HuggingFace {
                     assert item.expected_sha256.is_some()
                     hf_sha_ok_count += 1
                 } else if item.path.ends_with("/SmolLM2-135M-Instruct-Q8_0.gguf") {
                     assert !item.is_symlink
-                    assert item.engine == modelvault.model.EngineKind.Custom
-                    assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+                    assert item.engine == clot.model.EngineKind.Custom
+                    assert item.extra_engines == [clot.model.EngineKind.LlamaCpp]
                     assert item.model_name == "SmolLM2-135M-Instruct-Q8_0"
                     saw_smol = true
                 }
@@ -779,7 +779,7 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
                 sp,
             )?
             assert c_sym_dup == 0
-            let sym_dup = std.json.decode<modelvault.ops.DuplicatesResult>(out_sym_dup)?
+            let sym_dup = std.json.decode<clot.ops.DuplicatesResult>(out_sym_dup)?
             assert sym_dup.hard_linked_groups.len() == 1
             assert sym_dup.duplicate_groups.is_empty()
 
@@ -789,14 +789,14 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
                 sp,
             )?
             assert c_sym_stor == 0
-            let sym_stor = std.json.decode<modelvault.ops.StorageResult>(out_sym_stor)?
+            let sym_stor = std.json.decode<clot.ops.StorageResult>(out_sym_stor)?
 
             let (c_real_stor, out_real_stor, _) = run_cli_captured(
                 ["--index", real_idx_path, "--json", "storage"],
                 sp,
             )?
             assert c_real_stor == 0
-            let real_stor = std.json.decode<modelvault.ops.StorageResult>(out_real_stor)?
+            let real_stor = std.json.decode<clot.ops.StorageResult>(out_real_stor)?
 
             assert sym_stor.logical_bytes == real_stor.logical_bytes
             assert sym_stor.unique_physical_bytes == real_stor.unique_physical_bytes
@@ -813,7 +813,7 @@ test "M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF s
 }
 
 test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from unparsed GGUF" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -838,7 +838,7 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
                 sp,
             )?
             assert c_scan == 0
-            let scan_res = std.json.decode<modelvault.ops.ScanResult>(out_scan)?
+            let scan_res = std.json.decode<clot.ops.ScanResult>(out_scan)?
             assert scan_res.models_found == 2
 
             let (c_list_j, out_list_j, _) = run_cli_captured(
@@ -846,7 +846,7 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
                 sp,
             )?
             assert c_list_j == 0
-            let list_j = std.json.decode<modelvault.ops.ListResult>(out_list_j)?
+            let list_j = std.json.decode<clot.ops.ListResult>(out_list_j)?
             assert list_j.count == 2
             for i in 0..list_j.entries.len() {
                 let e_v = list_j.entries.get_view(i)
@@ -874,41 +874,41 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
             let legacy_idx_path = std.path.join(root, "legacy_index.json")
             let unparsed_path = std.path.join(models_dir, "unparsed_legacy.gguf")
             let legacy_bad_path = std.path.join(models_dir, "legacy_bad.gguf")
-            let id_zero = modelvault.model.FileIdentity { dev: 1, inode_low: 100, inode_high: 0, nlink: 1 }
-            let id_bad = modelvault.model.FileIdentity { dev: 1, inode_low: 101, inode_high: 0, nlink: 1 }
-            let legacy_idx = modelvault.model.VaultIndex {
+            let id_zero = clot.model.FileIdentity { dev: 1, inode_low: 100, inode_high: 0, nlink: 1 }
+            let id_bad = clot.model.FileIdentity { dev: 1, inode_low: 101, inode_high: 0, nlink: 1 }
+            let legacy_idx = clot.model.VaultIndex {
                 schema_version: 1,
                 entries: [
-                    modelvault.model.ModelEntry {
+                    clot.model.ModelEntry {
                         id: unparsed_path.clone(),
                         path: unparsed_path,
                         size_bytes: 64,
                         identity: id_zero,
-                        engine: modelvault.model.EngineKind.Custom,
-                        format: modelvault.model.ModelFormat.Gguf,
+                        engine: clot.model.EngineKind.Custom,
+                        format: clot.model.ModelFormat.Gguf,
                         model_name: "unparsed_legacy",
                     },
-                    modelvault.model.ModelEntry {
+                    clot.model.ModelEntry {
                         id: legacy_bad_path.clone(),
                         path: legacy_bad_path.clone(),
                         size_bytes: 29,
                         identity: id_bad,
-                        engine: modelvault.model.EngineKind.Custom,
-                        format: modelvault.model.ModelFormat.Gguf,
+                        engine: clot.model.EngineKind.Custom,
+                        format: clot.model.ModelFormat.Gguf,
                         model_name: "legacy_bad",
                     },
                 ],
                 diagnostics: [
-                    modelvault.model.ScanDiagnostic {
-                        severity: modelvault.model.DiagnosticSeverity.Warning,
+                    clot.model.ScanDiagnostic {
+                        severity: clot.model.DiagnosticSeverity.Warning,
                         code: "malformed_gguf",
                         path: legacy_bad_path,
                         message: "bad magic",
                     },
                 ],
             }
-            modelvault.index.save_index(legacy_idx_path, legacy_idx, false) catch {
-                e => fail modelvault.model.ModelVaultError.InvalidConfig { message: e.message() }
+            clot.index.save_index(legacy_idx_path, legacy_idx, false) catch {
+                e => fail clot.model.ClotError.InvalidConfig { message: e.message() }
             }
 
             let (c_leg_j, out_leg_j, _) = run_cli_captured(
@@ -916,7 +916,7 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
                 sp,
             )?
             assert c_leg_j == 0
-            let leg_j = std.json.decode<modelvault.ops.ListResult>(out_leg_j)?
+            let leg_j = std.json.decode<clot.ops.ListResult>(out_leg_j)?
             assert leg_j.count == 2
             for i in 0..leg_j.entries.len() {
                 let e_v = leg_j.entries.get_view(i)
@@ -953,7 +953,7 @@ test "M4 CLI E2E malformed GGUF marks gguf_invalid and [malformed] distinct from
 }
 
 test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_hashed on cold, warm, and partial-hit runs" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -984,7 +984,7 @@ test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_h
                 sp,
             )?
             assert c1 == 0
-            let r1 = std.json.decode<modelvault.ops.ScanResult>(out1)?
+            let r1 = std.json.decode<clot.ops.ScanResult>(out1)?
             assert r1.models_found == 3
             assert r1.hashed_count == 3
             assert r1.unique_inodes_hashed == 2
@@ -995,7 +995,7 @@ test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_h
                 sp,
             )?
             assert c2 == 0
-            let r2 = std.json.decode<modelvault.ops.ScanResult>(out2)?
+            let r2 = std.json.decode<clot.ops.ScanResult>(out2)?
             assert r2.models_found == 3
             assert r2.hashed_count == 3
             assert r2.unique_inodes_hashed == 2
@@ -1008,7 +1008,7 @@ test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_h
                 sp,
             )?
             assert c3 == 0
-            let r3 = std.json.decode<modelvault.ops.ScanResult>(out3)?
+            let r3 = std.json.decode<clot.ops.ScanResult>(out3)?
             assert r3.models_found == 4
             assert r3.hashed_count == 4
             assert r3.unique_inodes_hashed == 2
@@ -1021,7 +1021,7 @@ test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_h
                 sp,
             )?
             assert c4 == 0
-            let r4 = std.json.decode<modelvault.ops.ScanResult>(out4)?
+            let r4 = std.json.decode<clot.ops.ScanResult>(out4)?
             assert r4.models_found == 5
             assert r4.hashed_count == 5
             assert r4.unique_inodes_hashed == 3
@@ -1030,7 +1030,7 @@ test "QA-030 CLI scan --hash reports consistent hashed_count and unique_inodes_h
 }
 
 test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malformed_gguf across incremental scan" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1107,7 +1107,7 @@ test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malfor
             // 1. Before incremental scan: list --json and list mark only legacy_bad
             let (c_lj1, out_lj1, _) = run_cli_captured(["--index", idx_path.clone(), "--json", "list"], sp)?
             assert c_lj1 == 0
-            let lj1 = std.json.decode<modelvault.ops.ListResult>(out_lj1)?
+            let lj1 = std.json.decode<clot.ops.ListResult>(out_lj1)?
             assert lj1.count == 2
             for i in 0..lj1.entries.len() {
                 let e_v = lj1.entries.get_view(i)
@@ -1145,10 +1145,10 @@ test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malfor
                 sp,
             )?
             assert c_inc == 0
-            let inc_res = std.json.decode<modelvault.ops.ScanResult>(out_inc)?
+            let inc_res = std.json.decode<clot.ops.ScanResult>(out_inc)?
             assert inc_res.models_found == 1
 
-            let saved_idx = modelvault.index.load_index(idx_path)?
+            let saved_idx = clot.index.load_index(idx_path)?
             assert saved_idx.entries.len() == 3
             let has_leg_diag = false
             for i in 0..saved_idx.diagnostics.len() {
@@ -1163,7 +1163,7 @@ test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malfor
             // 3. list --json and list STILL report gguf_invalid / [malformed] for legacy_bad, and duplicates --json succeeds
             let (c_lj2, out_lj2, _) = run_cli_captured(["--index", idx_path.clone(), "--json", "list"], sp)?
             assert c_lj2 == 0
-            let lj2 = std.json.decode<modelvault.ops.ListResult>(out_lj2)?
+            let lj2 = std.json.decode<clot.ops.ListResult>(out_lj2)?
             assert lj2.count == 3
             let saw_bad_json_2 = false
             for i in 0..lj2.entries.len() {
@@ -1198,14 +1198,14 @@ test "QA-032 CLI raw JSON v1 index omitting gguf_invalid preserves legacy malfor
 
             let (c_dup, out_dup, _) = run_cli_captured(["--index", idx_path, "--json", "duplicates"], sp)?
             assert c_dup == 0
-            let dup_res = std.json.decode<modelvault.ops.DuplicatesResult>(out_dup)?
+            let dup_res = std.json.decode<clot.ops.DuplicatesResult>(out_dup)?
             assert dup_res.duplicate_groups.is_empty()
         }
     }
 }
 
 test "OBS-1 CLI doctor disk_space deduplicates volumes by st.dev for existing and non-existing index parents" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1229,7 +1229,7 @@ test "OBS-1 CLI doctor disk_space deduplicates volumes by st.dev for existing an
                 sp,
             )?
             assert c1 == 0
-            let d1 = std.json.decode<modelvault.ops.DoctorResult>(out1)?
+            let d1 = std.json.decode<clot.ops.DoctorResult>(out1)?
             let ds_count_1: u64 = 0
             for i in 0..d1.checks.len() {
                 let c_v = d1.checks.get_view(i)
@@ -1247,7 +1247,7 @@ test "OBS-1 CLI doctor disk_space deduplicates volumes by st.dev for existing an
                 sp,
             )?
             assert c2 == 0
-            let d2 = std.json.decode<modelvault.ops.DoctorResult>(out2)?
+            let d2 = std.json.decode<clot.ops.DoctorResult>(out2)?
             let ds_count_2: u64 = 0
             for i in 0..d2.checks.len() {
                 let c_v = d2.checks.get_view(i)
@@ -1262,7 +1262,7 @@ test "OBS-1 CLI doctor disk_space deduplicates volumes by st.dev for existing an
 }
 
 test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and symlink+hardlink inode counting" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1292,7 +1292,7 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
                 sp,
             )?
             assert c1 == 0
-            let r1 = std.json.decode<modelvault.ops.ScanResult>(out1)?
+            let r1 = std.json.decode<clot.ops.ScanResult>(out1)?
             assert r1.hashed_count == 3
             assert r1.unique_inodes_hashed == 2
 
@@ -1301,13 +1301,13 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
                 sp,
             )?
             assert c2 == 0
-            let r2 = std.json.decode<modelvault.ops.ScanResult>(out2)?
+            let r2 = std.json.decode<clot.ops.ScanResult>(out2)?
             assert r2.models_found == 3
             assert r2.hashed_count == 0
             assert r2.unique_inodes_hashed == 0
 
             // Index still retains cached blake3 hashes after non-hash scan
-            let saved_after = modelvault.index.load_index(idx_path)?
+            let saved_after = clot.index.load_index(idx_path)?
             for i in 0..saved_after.entries.len() {
                 assert saved_after.entries[i].blake3.is_some()
             }
@@ -1322,23 +1322,23 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
             std.sys.Fs.write_atomic(f_bad, b"SAFETENSORS-PAYLOAD-1")?
             std.sys.Fs.write_atomic(f_ok, g2.view_of())?
 
-            let mut_rule = modelvault.fs.FaultRule {
+            let mut_rule = clot.fs.FaultRule {
                 match_prefix: f_bad.clone(),
-                op: modelvault.fs.FaultOp.Read,
-                kind: modelvault.fs.FaultKind.MutateOnRead {
+                op: clot.fs.FaultOp.Read,
+                kind: clot.fs.FaultKind.MutateOnRead {
                     new_bytes: std.bytes.of_str("MUTATED_LONGER_PAYLOAD_FOR_MID_SCAN_DETECTION"),
                 },
                 remaining: 1,
             }
-            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move mut_rule] })
-            let (cm, out_m, _) = provide { modelvault.fs.FaultFs(move fst) } {
+            let fst = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move mut_rule] })
+            let (cm, out_m, _) = provide { clot.fs.FaultFs(move fst) } {
                 run_cli_captured(
                     ["--index", mut_idx, "--json", "--quiet", "scan", "--hash", "--path", mut_dir],
                     sp,
                 )?
             }
             assert cm == 0
-            let rm = std.json.decode<modelvault.ops.ScanResult>(out_m)?
+            let rm = std.json.decode<clot.ops.ScanResult>(out_m)?
             assert rm.models_found == 2
             assert rm.skipped_changed_files == 1
             assert rm.hashed_count == 1
@@ -1374,8 +1374,8 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
 
             let sr_cfg_p = std.path.join(sym_reg_dir, "cfg.json")
             let sr_idx_p = std.path.join(sym_reg_dir, "idx.json")
-            let sr_cfg = modelvault.model.VaultConfig {
-                schema_version: modelvault.index.SCHEMA_VERSION,
+            let sr_cfg = clot.model.VaultConfig {
+                schema_version: clot.index.SCHEMA_VERSION,
                 llamacpp_dir: .Some(sym_llama),
                 custom_dirs: [sym_custom],
             }
@@ -1385,7 +1385,7 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
                 sp,
             )?
             assert csr == 0
-            let rsr = std.json.decode<modelvault.ops.ScanResult>(out_sr)?
+            let rsr = std.json.decode<clot.ops.ScanResult>(out_sr)?
             assert rsr.models_found == 3
             assert rsr.hashed_count == 3
             assert rsr.unique_inodes_hashed == 2
@@ -1394,7 +1394,7 @@ test "QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and 
 }
 
 test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered rescan replaces repaired malformed diagnostic" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1468,7 +1468,7 @@ test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered 
             )?
             assert c2 == 0
 
-            let idx_twice = modelvault.index.load_index(idx_path)?
+            let idx_twice = clot.index.load_index(idx_path)?
             let leg_diag_cnt: u64 = 0
             let other_diag_cnt: u64 = 0
             for i in 0..idx_twice.diagnostics.len() {
@@ -1492,7 +1492,7 @@ test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered 
             )?
             assert c3 == 0
 
-            let idx_repaired = modelvault.index.load_index(idx_path)?
+            let idx_repaired = clot.index.load_index(idx_path)?
             let leg_after: u64 = 0
             let other_after: u64 = 0
             for i in 0..idx_repaired.diagnostics.len() {
@@ -1509,7 +1509,7 @@ test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered 
 
             let (c_list, out_list, _) = run_cli_captured(["--index", idx_path, "--json", "list"], sp)?
             assert c_list == 0
-            let lres = std.json.decode<modelvault.ops.ListResult>(out_list)?
+            let lres = std.json.decode<clot.ops.ListResult>(out_list)?
             let saw_repaired = false
             for i in 0..lres.entries.len() {
                 let e_v = lres.entries.get_view(i)
@@ -1526,7 +1526,7 @@ test "QA-032 CLI repeated incremental scans deduplicate diagnostics and covered 
 }
 
 test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps distinct root paths" {
-    let sp = modelvault.model.DiskSpace {
+    let sp = clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1551,22 +1551,22 @@ test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps d
             // Stat calls matching denied_parent before parent fallback:
             // (1) try_load_index(idx_under_denied), (2) push_unique_disk_target first stat(missing_leaf),
             // then (3) loop step 0 stat(denied_parent) -> inject Denied!
-            let rule = modelvault.fs.FaultRule {
+            let rule = clot.fs.FaultRule {
                 match_prefix: denied_parent,
-                op: modelvault.fs.FaultOp.Stat,
-                kind: modelvault.fs.FaultKind.Denied,
+                op: clot.fs.FaultOp.Stat,
+                kind: clot.fs.FaultKind.Denied,
                 after_calls: 2,
                 remaining: 1,
             }
-            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule] })
-            let (cf, out_f, _) = provide { modelvault.fs.FaultFs(move fst) } {
+            let fst = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule] })
+            let (cf, out_f, _) = provide { clot.fs.FaultFs(move fst) } {
                 run_cli_captured(
                     ["--index", idx_under_denied, "--json", "doctor", "--path", root_a, "--path", root_b],
                     sp,
                 )?
             }
             assert cf == 0
-            let df = std.json.decode<modelvault.ops.DoctorResult>(out_f)?
+            let df = std.json.decode<clot.ops.DoctorResult>(out_f)?
             let ds_fault_cnt: u64 = 0
             for i in 0..df.checks.len() {
                 let c_v = df.checks.get_view(i)
@@ -1598,7 +1598,7 @@ test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps d
             sp,
         )?
         assert cm == 0
-        let dm = std.json.decode<modelvault.ops.DoctorResult>(out_m)?
+        let dm = std.json.decode<clot.ops.DoctorResult>(out_m)?
         let ds_mem_cnt: u64 = 0
         for i in 0..dm.checks.len() {
             let c_v = dm.checks.get_view(i)
@@ -1612,8 +1612,8 @@ test "OBS-1 CLI doctor FaultFs Denied stops parent walk and MemFs dev==0 keeps d
     }
 }
 
-priv fn qa034_test_space() -> modelvault.model.DiskSpace {
-    modelvault.model.DiskSpace {
+priv fn qa034_test_space() -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
         available: true,
         total_bytes: 100_000_000_000,
         free_bytes: 50_000_000_000,
@@ -1621,7 +1621,7 @@ priv fn qa034_test_space() -> modelvault.model.DiskSpace {
     }
 }
 
-priv fn qa034_count_entries_ending(idx: modelvault.model.VaultIndex, suffix: str) -> u64 {
+priv fn qa034_count_entries_ending(idx: clot.model.VaultIndex, suffix: str) -> u64 {
     let cnt: u64 = 0
     for i in 0..idx.entries.len() {
         let e_v = idx.entries.get_view(i)
@@ -1633,7 +1633,7 @@ priv fn qa034_count_entries_ending(idx: modelvault.model.VaultIndex, suffix: str
     cnt
 }
 
-priv fn qa034_count_malformed_diags(idx: modelvault.model.VaultIndex) -> u64 {
+priv fn qa034_count_malformed_diags(idx: clot.model.VaultIndex) -> u64 {
     let cnt: u64 = 0
     for i in 0..idx.diagnostics.len() {
         let d_v = idx.diagnostics.get_view(i)
@@ -1645,7 +1645,7 @@ priv fn qa034_count_malformed_diags(idx: modelvault.model.VaultIndex) -> u64 {
     cnt
 }
 
-priv fn qa034_has_malformed_diag_ending(idx: modelvault.model.VaultIndex, suffix: str) -> bool {
+priv fn qa034_has_malformed_diag_ending(idx: clot.model.VaultIndex, suffix: str) -> bool {
     for i in 0..idx.diagnostics.len() {
         let d_v = idx.diagnostics.get_view(i)
         let .Some(d) = d_v else { continue }
@@ -1656,7 +1656,7 @@ priv fn qa034_has_malformed_diag_ending(idx: modelvault.model.VaultIndex, suffix
     false
 }
 
-priv fn qa034_count_roots_eq(idx: modelvault.model.VaultIndex, target: str) -> u64 {
+priv fn qa034_count_roots_eq(idx: clot.model.VaultIndex, target: str) -> u64 {
     let norm = std.path.normalize(target)
     let cnt: u64 = 0
     for i in 0..idx.roots.len() {
@@ -1711,7 +1711,7 @@ test "QA-034 CLI incremental scan --path symlinked root evicts deleted entries a
             )?
             assert c2 == 0
 
-            let idx_before = modelvault.index.load_index(idx_path)?
+            let idx_before = clot.index.load_index(idx_path)?
             assert idx_before.entries.len() == 5
             assert qa034_count_malformed_diags(idx_before) == 2
 
@@ -1725,7 +1725,7 @@ test "QA-034 CLI incremental scan --path symlinked root evicts deleted entries a
             )?
             assert c3 == 0
 
-            let idx_after = modelvault.index.load_index(idx_path)?
+            let idx_after = clot.index.load_index(idx_path)?
             assert idx_after.entries.len() == 3
             assert qa034_count_entries_ending(idx_after, "/real_dir/kept.gguf") == 1
             assert qa034_count_entries_ending(idx_after, "/deleted_ok.gguf") == 0
@@ -1741,7 +1741,7 @@ test "QA-034 CLI incremental scan --path symlinked root evicts deleted entries a
 
             let (c_list, out_list, _) = run_cli_captured(["--index", idx_path, "--json", "list"], sp)?
             assert c_list == 0
-            let list_res = std.json.decode<modelvault.ops.ListResult>(out_list)?
+            let list_res = std.json.decode<clot.ops.ListResult>(out_list)?
             assert list_res.count == 3
         }
     }
@@ -1778,7 +1778,7 @@ test "QA-034 CLI incremental scan --path symlinked parent vs real parent evicts 
                 sp,
             )?
             assert c1 == 0
-            let idx_before = modelvault.index.load_index(idx_path)?
+            let idx_before = clot.index.load_index(idx_path)?
             assert idx_before.entries.len() == 3
             assert qa034_count_entries_ending(idx_before, "/sym_parent/sub/kept.gguf") == 1
             assert qa034_count_malformed_diags(idx_before) == 1
@@ -1794,7 +1794,7 @@ test "QA-034 CLI incremental scan --path symlinked parent vs real parent evicts 
             )?
             assert c2 == 0
 
-            let idx_after = modelvault.index.load_index(idx_path)?
+            let idx_after = clot.index.load_index(idx_path)?
             assert idx_after.entries.len() == 1
             assert qa034_count_entries_ending(idx_after, "/kept.gguf") == 1
             assert qa034_count_entries_ending(idx_after, "/deleted.gguf") == 0
@@ -1835,7 +1835,7 @@ test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symli
                 sp,
             )?
             assert ci1 == 0
-            let idx_i_before = modelvault.index.load_index(idx_i)?
+            let idx_i_before = clot.index.load_index(idx_i)?
             assert idx_i_before.entries.len() == 2
             assert qa034_count_malformed_diags(idx_i_before) == 1
 
@@ -1846,7 +1846,7 @@ test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symli
                 sp,
             )?
             assert ci2 == 0
-            let idx_i_after = modelvault.index.load_index(idx_i)?
+            let idx_i_after = clot.index.load_index(idx_i)?
             assert idx_i_after.entries.is_empty()
             assert qa034_count_malformed_diags(idx_i_after) == 0
             assert idx_i_after.roots.len() == 1
@@ -1879,7 +1879,7 @@ test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symli
                 sp,
             )?
             assert cii2 == 0
-            let idx_ii_after = modelvault.index.load_index(idx_ii)?
+            let idx_ii_after = clot.index.load_index(idx_ii)?
             assert idx_ii_after.entries.len() == 2
             assert qa034_count_entries_ending(idx_ii_after, "/real_dir_v1/v1.gguf") == 1
             assert qa034_count_entries_ending(idx_ii_after, "/real_dir_v2/v2.gguf") == 1
@@ -1900,7 +1900,7 @@ test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symli
                 sp,
             )?
             assert ciii1 == 0
-            let idx_iii_before = modelvault.index.load_index(idx_iii)?
+            let idx_iii_before = clot.index.load_index(idx_iii)?
             assert idx_iii_before.entries.len() == 2
             assert qa034_count_malformed_diags(idx_iii_before) == 1
 
@@ -1910,7 +1910,7 @@ test "QA-034 CLI incremental scan handles retargeted symlinks and dangling symli
                 sp,
             )?
             assert ciii2 == 0
-            let idx_iii_after = modelvault.index.load_index(idx_iii)?
+            let idx_iii_after = clot.index.load_index(idx_iii)?
             assert idx_iii_after.entries.is_empty()
             assert qa034_count_malformed_diags(idx_iii_after) == 0
             assert idx_iii_after.roots.len() == 1
@@ -1966,7 +1966,7 @@ test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexi
             )?
             assert cp3 == 0
 
-            let idx_p_after = modelvault.index.load_index(idx_p)?
+            let idx_p_after = clot.index.load_index(idx_p)?
             assert idx_p_after.entries.len() == 3
             assert qa034_count_entries_ending(idx_p_after, "/real_a/a_keep.gguf") == 1
             assert qa034_count_entries_ending(idx_p_after, "/a_del.gguf") == 0
@@ -2008,22 +2008,22 @@ test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexi
 
             // 4 Stat calls on curr_dir during discovery (check_root_exists, walk root, walk file, resolve_dir_cached),
             // then merge-phase build_root_match_sets / coverage hits Denied; prev_dir hits Io during merge coverage/roots.
-            let rule_curr = modelvault.fs.FaultRule {
+            let rule_curr = clot.fs.FaultRule {
                 match_prefix: curr_dir.clone(),
-                op: modelvault.fs.FaultOp.Stat,
-                kind: modelvault.fs.FaultKind.Denied,
+                op: clot.fs.FaultOp.Stat,
+                kind: clot.fs.FaultKind.Denied,
                 after_calls: 4,
                 remaining: 8,
             }
-            let rule_prev = modelvault.fs.FaultRule {
+            let rule_prev = clot.fs.FaultRule {
                 match_prefix: prev_dir.clone(),
-                op: modelvault.fs.FaultOp.Stat,
-                kind: modelvault.fs.FaultKind.Io,
+                op: clot.fs.FaultOp.Stat,
+                kind: clot.fs.FaultKind.Io,
                 after_calls: 0,
                 remaining: 8,
             }
-            let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_curr, move rule_prev] })
-            let res_f = provide { modelvault.fs.FaultFs(fst.share()) } {
+            let fst = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule_curr, move rule_prev] })
+            let res_f = provide { clot.fs.FaultFs(fst.share()) } {
                 try run_cli_captured(
                     ["--index", idx_f.clone(), "--json", "--quiet", "scan", "--path", curr_dir.clone()],
                     sp,
@@ -2036,7 +2036,7 @@ test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexi
             assert rem_curr < 8
             assert rem_prev < 8
 
-            let idx_f_after = modelvault.index.load_index(idx_f)?
+            let idx_f_after = clot.index.load_index(idx_f)?
             assert idx_f_after.entries.len() == 3
             assert qa034_count_entries_ending(idx_f_after, "/fault_curr/keep.safetensors") == 1
             assert qa034_count_entries_ending(idx_f_after, "/del.gguf") == 0
@@ -2083,7 +2083,7 @@ test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexi
         )?
         assert cm3 == 0
 
-        let idx_m_after = modelvault.index.load_index(idx_m)?
+        let idx_m_after = clot.index.load_index(idx_m)?
         assert idx_m_after.entries.len() == 3
         assert qa034_count_entries_ending(idx_m_after, "/models/keep.gguf") == 1
         assert qa034_count_entries_ending(idx_m_after, "/models/del.gguf") == 0

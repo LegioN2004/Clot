@@ -174,7 +174,7 @@ pub fn probe_streaming_hashing(path: str, total_bytes: u64, chunk_size: u64) -> 
 
 /// Topic 17: CLI argument parsing (@derive(cli.Command), global flags + subcommand enum).
 @derive(cli.Command, Eq, Show)
-@cli.Command(name: "modelvault-p0", version: "0.1.0", about: "Phase 0 CLI probe")
+@cli.Command(name: "clot-p0", version: "0.1.0", about: "Phase 0 CLI probe")
 pub struct ProbeCli {
     @cli.Command(short: "j", help: "Emit JSON output")
     pub json: bool = false
@@ -209,14 +209,14 @@ pub struct CliReport {
 
 pub fn probe_cli() -> CliReport {
     // Global flag before subcommand
-    let c1 = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["--json", "scan", "--path", "/tmp/a"])
+    let c1 = try cli.parse_versioned<ProbeCli>("clot-p0", "0.1.0", ["--json", "scan", "--path", "/tmp/a"])
     let parsed_before_subcmd = match c1 {
         .Ok(v) => v.json && (v.cmd is .Scan { .. })
         .Err(_) => false
     }
 
     // Global flag after subcommand
-    let c2 = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["inspect", "model.gguf", "--ctx", "8192", "--quiet"])
+    let c2 = try cli.parse_versioned<ProbeCli>("clot-p0", "0.1.0", ["inspect", "model.gguf", "--ctx", "8192", "--quiet"])
     let parsed_after_subcmd = match c2 {
         .Ok(v) => v.quiet
         .Err(_) => false
@@ -232,7 +232,7 @@ pub fn probe_cli() -> CliReport {
     // Unknown flag error formatted via cli.show (and cli.report tested under Stdio.Capture)
     let bad_exit: u8 = 0
     let err_txt = "<none>"
-    let bad = try cli.parse_versioned<ProbeCli>("modelvault-p0", "0.1.0", ["--bogus-flag"])
+    let bad = try cli.parse_versioned<ProbeCli>("clot-p0", "0.1.0", ["--bogus-flag"])
     if bad is .Err(u) {
         err_txt = cli.show(move u)
         bad_exit = 2

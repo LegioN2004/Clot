@@ -1,7 +1,7 @@
-namespace modelvault.model
+namespace clot.model
 
-/// Single source of truth for the ModelVault CLI and diagnostics version string.
-pub const MODELVAULT_VERSION: str = "0.3.0"
+/// Single source of truth for the Clot CLI and diagnostics version string.
+pub const CLOT_VERSION: str = "0.3.0"
 
 /// Supported local AI model runtime / cache ecosystems.
 @derive(Copy, Eq, Ord, Hash, Show, std.Json)
@@ -443,7 +443,7 @@ pub struct RootRecord {
     pub files_found: u64 = 0
 }
 
-/// Persistent ModelVault index schema (v1).
+/// Persistent Clot index schema (v1).
 @derive(Eq, Show, std.Json)
 pub struct VaultIndex {
     pub schema_version: u32 = 1
@@ -475,7 +475,7 @@ pub struct DiskSpace {
     pub available_bytes: u64
 }
 
-/// Single failure entry reported by `modelvault verify`.
+/// Single failure entry reported by `clot verify`.
 @derive(Eq, Show, std.Json)
 pub struct VerifyFailure {
     pub id: str
@@ -484,7 +484,7 @@ pub struct VerifyFailure {
     pub detail: str
 }
 
-/// Single health check item reported by `modelvault doctor`.
+/// Single health check item reported by `clot doctor`.
 @derive(Eq, Show, std.Json)
 pub struct DoctorCheck {
     pub name: str
@@ -493,7 +493,7 @@ pub struct DoctorCheck {
     pub path: Option<str> = .None
 }
 
-/// Single planned or executed action in `modelvault share`.
+/// Single planned or executed action in `clot share`.
 @derive(Eq, Show, std.Json)
 pub struct ShareAction {
     pub group_blake3: str
@@ -512,7 +512,7 @@ pub struct ShareAction {
     pub warning: str = ""
 }
 
-/// Structured output for `modelvault share` (schema_version: 1).
+/// Structured output for `clot share` (schema_version: 1).
 @derive(Eq, Show, std.Json)
 pub struct ShareResult {
     pub schema_version: u32 = 1
@@ -550,7 +550,7 @@ pub struct RollbackTx {
     pub duplicate_id: Option<FileIdKey> = .None
 }
 
-/// Structured output for `modelvault rollback` (schema_version: 1).
+/// Structured output for `clot rollback` (schema_version: 1).
 @derive(Eq, Show, std.Json)
 pub struct RollbackResult {
     pub schema_version: u32 = 1
@@ -564,7 +564,7 @@ pub struct RollbackResult {
     pub detail: str
 }
 
-/// Per-file outcome in `modelvault move`.
+/// Per-file outcome in `clot move`.
 @derive(Eq, Show, std.Json)
 pub struct MoveFileOutcome {
     pub source_path: str
@@ -575,7 +575,7 @@ pub struct MoveFileOutcome {
     pub shard_group: bool = false
 }
 
-/// Structured output for `modelvault move` (schema_version: 1).
+/// Structured output for `clot move` (schema_version: 1).
 @derive(Eq, Show, std.Json)
 pub struct MoveResult {
     pub schema_version: u32 = 1
@@ -590,9 +590,9 @@ pub struct MoveResult {
     pub index_updated: bool = false
 }
 
-/// Domain error type for ModelVault operations.
+/// Domain error type for Clot operations.
 @derive(Eq, Show)
-pub enum ModelVaultError {
+pub enum ClotError {
     Io { kind: str, path: str, message: str }
     Json { path: str, message: str }
     MalformedGguf { path: str, offset: u64, reason: str }
@@ -610,7 +610,7 @@ pub enum ModelVaultError {
     RollbackFailed { tx_id: str, reason: str }
 }
 
-pub fn ModelVaultError.from_io(e: std.sys.IoError, fallback_path: str) -> ModelVaultError {
+pub fn ClotError.from_io(e: std.sys.IoError, fallback_path: str) -> ClotError {
     let p = if e.path.is_empty() { fallback_path.clone() } else { e.path.clone() }
     let kind_str = match e.kind {
         .NotFound => "NotFound"
@@ -627,14 +627,14 @@ pub fn ModelVaultError.from_io(e: std.sys.IoError, fallback_path: str) -> ModelV
         .NotPermitted => "NotPermitted"
         .Other { code } => "Other(${code})"
     }
-    ModelVaultError.Io {
+    ClotError.Io {
         kind: kind_str,
         path: p,
         message: e.kind.message(),
     }
 }
 
-pub fn ModelVaultError.message(err: ModelVaultError) -> str {
+pub fn ClotError.message(err: ClotError) -> str {
     match err {
         .Io { kind, path, message } => "I/O error ($kind) at '$path': $message"
         .Json { path, message } => "JSON error in '$path': $message"

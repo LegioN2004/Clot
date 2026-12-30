@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ModelVault M4a End-to-End Baseline Benchmark Harness (8 Metrics)
+# Clot M4a End-to-End Baseline Benchmark Harness (8 Metrics)
 # Safety invariants:
 # - Uses mktemp -d ONLY; cleans up all temp files and binaries via trap.
 # - Isolates HOME, XDG_STATE_HOME, XDG_CONFIG_HOME, --index, and --config inside TMP_DIR.
@@ -20,7 +20,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/modelvault-bench.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/clot-bench.XXXXXX")"
 cleanup() {
     local rc=$?
     rm -rf "${TMP_DIR}" || true
@@ -32,11 +32,11 @@ trap cleanup EXIT INT TERM
 export HOME="${TMP_DIR}/fake_home"
 export XDG_STATE_HOME="${TMP_DIR}/xdg_state"
 export XDG_CONFIG_HOME="${TMP_DIR}/xdg_config"
-export MODELVAULT_CONFIG="${TMP_DIR}/empty_config.json"
-export MODELVAULT_INDEX="${TMP_DIR}/default_index.json"
+export CLOT_CONFIG="${TMP_DIR}/empty_config.json"
+export CLOT_INDEX="${TMP_DIR}/default_index.json"
 mkdir -p "${HOME}" "${XDG_STATE_HOME}" "${XDG_CONFIG_HOME}" "${TMP_DIR}/bin"
 
-cat > "${MODELVAULT_CONFIG}" <<'EOF'
+cat > "${CLOT_CONFIG}" <<'EOF'
 {
   "schema_version": 1,
   "custom_dirs": [],
@@ -45,7 +45,7 @@ cat > "${MODELVAULT_CONFIG}" <<'EOF'
 EOF
 
 echo "========================================================================"
-echo "ModelVault Baseline Benchmarks (scripts/bench.sh)"
+echo "Clot Baseline Benchmarks (scripts/bench.sh)"
 echo "========================================================================"
 echo "Date (UTC):      $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 echo "OS / Kernel:     $(uname -srm)"
@@ -70,14 +70,14 @@ echo ""
 echo "--- Metric 7: Binary Size ---"
 cd "${REPO_ROOT}"
 
-BIN_DEV="${TMP_DIR}/bin/modelvault-dev"
-BIN_REL="${TMP_DIR}/bin/modelvault-release"
-BIN_OPT3="${TMP_DIR}/bin/modelvault-release-opt3"
-BIN_STRIP="${TMP_DIR}/bin/modelvault-release-opt3-stripped"
+BIN_DEV="${TMP_DIR}/bin/clot-dev"
+BIN_REL="${TMP_DIR}/bin/clot-release"
+BIN_OPT3="${TMP_DIR}/bin/clot-release-opt3"
+BIN_STRIP="${TMP_DIR}/bin/clot-release-opt3-stripped"
 
-blood build modelvault.main --dev -o "${BIN_DEV}" >/dev/null
-blood build modelvault.main --release -o "${BIN_REL}" >/dev/null
-blood build modelvault.main --release --opt 3 -o "${BIN_OPT3}" >/dev/null
+blood build clot.main --dev -o "${BIN_DEV}" >/dev/null
+blood build clot.main --release -o "${BIN_REL}" >/dev/null
+blood build clot.main --release --opt 3 -o "${BIN_OPT3}" >/dev/null
 cp "${BIN_OPT3}" "${BIN_STRIP}"
 strip "${BIN_STRIP}"
 
@@ -458,8 +458,8 @@ def main():
         ])
 
         for label, cmd in (
-            ("modelvault --version", [bin_path, "--version"]),
-            ("modelvault list --json (10 entries)", [bin_path, "--json", "--quiet", "--index", small_idx, "list"]),
+            ("clot --version", [bin_path, "--version"]),
+            ("clot list --json (10 entries)", [bin_path, "--json", "--quiet", "--index", small_idx, "list"]),
         ):
             # 1 warmup invocation
             run_timed(cmd)

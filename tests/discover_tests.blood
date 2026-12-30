@@ -1,4 +1,4 @@
-namespace modelvault.tests
+namespace clot.tests
 
 priv fn make_minimal_gguf_header(arch: str) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(128)
@@ -30,7 +30,7 @@ priv fn make_minimal_gguf_header(arch: str) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-priv fn has_diag(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
+priv fn has_diag(diags: [clot.model.ScanDiagnostic], code: str) -> bool {
     for i in 0..diags.len() {
         if diags[i].code == code {
             return true
@@ -39,7 +39,7 @@ priv fn has_diag(diags: [modelvault.model.ScanDiagnostic], code: str) -> bool {
     false
 }
 
-priv fn has_engine(entry: modelvault.model.ModelEntry, target: modelvault.model.EngineKind) -> bool {
+priv fn has_engine(entry: clot.model.ModelEntry, target: clot.model.EngineKind) -> bool {
     if entry.engine == target { return true }
     for i in 0..entry.extra_engines.len() {
         if entry.extra_engines[i] == target { return true }
@@ -85,19 +85,19 @@ test "M2 discover Ollama manifests, blobs, GGUF magic, missing blob, and malform
         std.sys.write_text("$root/manifests/registry.ollama.ai/library/broken/1b", manifest_missing)?
         std.sys.write_text("$root/manifests/registry.ollama.ai/library/badjson/latest", "{not-valid-json")?
 
-        let cfg = modelvault.model.VaultConfig { ollama_dir: .Some(root) }
-        let opts = modelvault.discover.DiscoveryOptions {
+        let cfg = clot.model.VaultConfig { ollama_dir: .Some(root) }
+        let opts = clot.discover.DiscoveryOptions {
             config: cfg,
             use_env_defaults: false,
             parse_gguf: true,
         }
-        let res = modelvault.discover.discover_models(opts)
+        let res = clot.discover.discover_models(opts)
 
         assert res.entries.len() == 1
         let e = res.entries.get_view(0)
         let .Some(entry) = e else { assert false }
-        assert entry.engine == modelvault.model.EngineKind.Ollama
-        assert entry.format == modelvault.model.ModelFormat.Gguf
+        assert entry.engine == clot.model.EngineKind.Ollama
+        assert entry.format == clot.model.ModelFormat.Gguf
         assert entry.model_name == "library/llama3.2"
         assert entry.tag_or_revision == "8b"
         assert entry.expected_sha256 == .Some(hex_ok)
@@ -130,7 +130,7 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
         std.sys.Env.Test.set("LMSTUDIO_MODELS_DIR", "/lms")
         std.sys.Env.Test.set("LLAMA_CACHE", "/llamacpp")
 
-        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {})
+        let res = clot.discover.discover_models(clot.discover.DiscoveryOptions {})
         assert res.entries.len() == 6
 
         let saw_lms_qwen = false
@@ -141,15 +141,15 @@ test "M2 discover LM Studio and llama.cpp (shards and mmproj) plus env overrides
         for i in 0..res.entries.len() {
             let e = res.entries.get_view(i)
             let .Some(item) = e else { continue }
-            if item.engine == modelvault.model.EngineKind.LmStudio && item.model_name == "lmstudio-community/Qwen2.5-7B-GGUF" {
+            if item.engine == clot.model.EngineKind.LmStudio && item.model_name == "lmstudio-community/Qwen2.5-7B-GGUF" {
                 saw_lms_qwen = true
-            } else if item.engine == modelvault.model.EngineKind.LmStudio && item.format == modelvault.model.ModelFormat.Mlx {
+            } else if item.engine == clot.model.EngineKind.LmStudio && item.format == clot.model.ModelFormat.Mlx {
                 saw_lms_mlx = true
-            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00003" && item.model_name == "mixtral-8x7b" {
+            } else if item.engine == clot.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00003" && item.model_name == "mixtral-8x7b" {
                 saw_shard_1 = true
-            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00002" && item.model_name == "llama-of-war" {
+            } else if item.engine == clot.model.EngineKind.LlamaCpp && item.tag_or_revision == "shard 00001/00002" && item.model_name == "llama-of-war" {
                 saw_shard_of = true
-            } else if item.engine == modelvault.model.EngineKind.LlamaCpp && item.tag_or_revision == "mmproj" && item.model_name == "llava-1.5-f16" {
+            } else if item.engine == clot.model.EngineKind.LlamaCpp && item.tag_or_revision == "mmproj" && item.model_name == "llava-1.5-f16" {
                 saw_mmproj = true
             }
         }
@@ -190,13 +190,13 @@ test "M2 discover Hugging Face cache nested snapshots, blob symlinks, empty snap
         // Empty repo snapshots dir
         std.sys.Fs.make_dir_all(std.path.join(hf_root, "models--empty--repo/snapshots"))?
 
-        let cfg = modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) }
-        let opts = modelvault.discover.DiscoveryOptions {
+        let cfg = clot.model.VaultConfig { hf_cache_dir: .Some(hf_root) }
+        let opts = clot.discover.DiscoveryOptions {
             config: cfg,
             use_env_defaults: false,
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(opts)
+            clot.discover.discover_models(opts)
         }
 
         assert res.entries.len() == 2
@@ -207,15 +207,15 @@ test "M2 discover Hugging Face cache nested snapshots, blob symlinks, empty snap
         for i in 0..res.entries.len() {
             let e = res.entries.get_view(i)
             let .Some(item) = e else { continue }
-            assert item.engine == modelvault.model.EngineKind.HuggingFace
+            assert item.engine == clot.model.EngineKind.HuggingFace
             assert item.model_name == "meta-llama/Llama-3.2-1B"
             assert item.tag_or_revision == "main0123"
             assert item.is_symlink
             assert item.resolved_path.is_some()
-            if item.format == modelvault.model.ModelFormat.Safetensors {
+            if item.format == clot.model.ModelFormat.Safetensors {
                 assert item.expected_sha256 == .Some(sha1.clone())
                 saw_st = true
-            } else if item.format == modelvault.model.ModelFormat.Onnx {
+            } else if item.format == clot.model.ModelFormat.Onnx {
                 assert item.expected_sha256 == .Some(sha2.clone())
                 saw_onnx = true
             }
@@ -241,24 +241,24 @@ test "M2 discover custom dirs, ignore patterns, empty dirs, permission denied, a
         std.sys.Fs.write_atomic("/custom/ok/notes.txt", b"7")?
         std.sys.Fs.write_atomic("/custom/denied/secret.gguf", b"8")?
 
-        let rule = modelvault.fs.FaultRule {
+        let rule = clot.fs.FaultRule {
             match_prefix: "/custom/denied",
-            op: modelvault.fs.FaultOp.List,
-            kind: modelvault.fs.FaultKind.Denied,
+            op: clot.fs.FaultOp.List,
+            kind: clot.fs.FaultKind.Denied,
             remaining: 1,
         }
-        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule] })
+        let fst = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule] })
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             custom_dirs: ["/custom", "/empty_custom", "/does_not_exist"],
             ignore_patterns: ["*.tmp*"],
         }
-        let opts = modelvault.discover.DiscoveryOptions {
+        let opts = clot.discover.DiscoveryOptions {
             config: cfg,
             use_env_defaults: false,
         }
-        let res = provide { modelvault.fs.FaultFs(move fst) } {
-            modelvault.discover.discover_models(opts)
+        let res = provide { clot.fs.FaultFs(move fst) } {
+            clot.discover.discover_models(opts)
         }
 
         assert res.entries.len() == 5
@@ -278,12 +278,12 @@ test "M2 discover custom dirs, ignore patterns, empty dirs, permission denied, a
         std.sys.Fs.write_atomic(std.path.join(sub, "ok.gguf"), b"weights")?
         std.sys.Fs.symlink(root, std.path.join(sub, "loop_back"))?
 
-        let opts = modelvault.discover.DiscoveryOptions {
+        let opts = clot.discover.DiscoveryOptions {
             extra_paths: [root],
             use_env_defaults: false,
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(opts)
+            clot.discover.discover_models(opts)
         }
         assert res.entries.len() == 1
         assert has_diag(res.diagnostics.view_of(), "symlink_loop")
@@ -318,17 +318,17 @@ test "M2 discover consolidates cross-adapter overlaps without collapsing distinc
             std.path.OsPath.from_str(std.path.join(hl_dir, "hl_model.gguf")),
         )?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             llamacpp_dir: .Some(shared_dir.clone()),
             lmstudio_dir: .Some(std.path.join(root, "lms")),
             custom_dirs: [shared_dir, hl_dir],
         }
-        let opts = modelvault.discover.DiscoveryOptions {
+        let opts = clot.discover.DiscoveryOptions {
             config: cfg,
             use_env_defaults: false,
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(opts)
+            clot.discover.discover_models(opts)
         }
 
         // Expect 3 entries total:
@@ -343,13 +343,13 @@ test "M2 discover consolidates cross-adapter overlaps without collapsing distinc
             let e = res.entries.get_view(i)
             let .Some(item) = e else { continue }
             if item.path == shared_gguf {
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 found_shared = true
             } else if item.path == lms_gguf || item.resolved_path == .Some(lms_gguf.clone()) {
-                assert has_engine(item, modelvault.model.EngineKind.LmStudio)
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.LmStudio)
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 found_lms = true
             }
         }
@@ -357,7 +357,7 @@ test "M2 discover consolidates cross-adapter overlaps without collapsing distinc
         assert found_lms
 
         // Verify dedup sees the hard-linked pair (0 recoverable bytes) and no false duplicate!
-        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        let drep = clot.dedup.find_duplicates(res.entries.view_of(), 1)
         assert drep.hard_linked_groups.len() == 1
         assert drep.duplicate_groups.is_empty()
         assert drep.total_recoverable_bytes == 0
@@ -388,8 +388,8 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
         // Legacy manifest referencing same blob must not inflate files_found
         std.sys.write_text("$root/manifests/registry.ollama.ai/library/smollm/alias", manifest)?
 
-        let cfg = modelvault.model.VaultConfig { ollama_dir: .Some(root) }
-        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+        let cfg = clot.model.VaultConfig { ollama_dir: .Some(root) }
+        let res = clot.discover.discover_models(clot.discover.DiscoveryOptions {
             config: cfg,
             use_env_defaults: false,
             parse_gguf: true,
@@ -403,11 +403,11 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
         std.sys.Fs.make_dir_all("/tmp/models")?
         std.sys.Fs.write_atomic("/tmp/models/keep.gguf", b"keep")?
         std.sys.Fs.write_atomic("/tmp/models/foo_bar.gguf", b"drop")?
-        let icfg = modelvault.model.VaultConfig {
+        let icfg = clot.model.VaultConfig {
             custom_dirs: ["/tmp/models"],
             ignore_patterns: ["tmp", "foo*.gguf"],
         }
-        let ires = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+        let ires = clot.discover.discover_models(clot.discover.DiscoveryOptions {
             config: icfg,
             use_env_defaults: false,
         })
@@ -434,12 +434,12 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
         // Same-engine symlink inside llama_dir pointing to sym target (QA-006)
         std.sys.Fs.symlink(a_path, std.path.join(llama_dir, "sym_a2.gguf"))?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             llamacpp_dir: .Some(llama_dir),
             custom_dirs: [custom_dir],
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg,
                 use_env_defaults: false,
             })
@@ -452,13 +452,13 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
             let .Some(item) = e else { continue }
             if item.path == a_path {
                 assert !item.is_symlink
-                assert item.engine == modelvault.model.EngineKind.Custom
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert item.engine == clot.model.EngineKind.Custom
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
                 saw_promoted = true
             }
         }
         assert saw_promoted
-        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        let drep = clot.dedup.find_duplicates(res.entries.view_of(), 1)
         assert drep.hard_linked_groups.len() == 1
         assert drep.hard_linked_groups[0].paths.len() == 2
 
@@ -472,8 +472,8 @@ test "QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glo
         std.sys.Fs.write_atomic(std.path.join(ext_blobs, ext_sha), b"ext")?
         std.sys.Fs.symlink(std.path.join(ext_blobs, ext_sha), std.path.join(snap, "m.gguf"))?
         let hf_res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-                config: modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
+                config: clot.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
                 use_env_defaults: false,
             })
         }
@@ -538,13 +538,13 @@ test "M4 discover symlinked-root HF expected_sha256, regular/symlink consolidati
         std.sys.Fs.write_atomic(hl_1, b"HARDLINK-SIBLING-BYTES-24")?
         std.sys.Fs.link_os(std.path.OsPath.from_str(hl_1), std.path.OsPath.from_str(hl_2))?
 
-        let sym_cfg = modelvault.model.VaultConfig {
+        let sym_cfg = clot.model.VaultConfig {
             hf_cache_dir: .Some(std.path.join(sym_root, "hf_cache")),
             llamacpp_dir: .Some(std.path.join(sym_root, "llamacpp")),
             custom_dirs: [std.path.join(sym_root, "custom")],
         }
         let sym_res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: sym_cfg,
                 use_env_defaults: false,
                 parse_gguf: true,
@@ -566,21 +566,21 @@ test "M4 discover symlinked-root HF expected_sha256, regular/symlink consolidati
         for i in 0..sym_res.entries.len() {
             let e_v = sym_res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
-            if item.engine == modelvault.model.EngineKind.HuggingFace && item.model_name == "org/valid" {
+            if item.engine == clot.model.EngineKind.HuggingFace && item.model_name == "org/valid" {
                 assert item.expected_sha256 == .Some(sha_ok.clone())
                 saw_hf_valid = true
-            } else if item.engine == modelvault.model.EngineKind.HuggingFace && item.model_name == "org/esc" {
+            } else if item.engine == clot.model.EngineKind.HuggingFace && item.model_name == "org/esc" {
                 assert item.expected_sha256.is_none()
                 saw_hf_esc = true
             } else if item.path.ends_with("/anchor_q4.gguf") || item.path.ends_with("/symlink_q4.gguf") {
                 assert !item.is_symlink
-                assert item.engine == modelvault.model.EngineKind.Custom
+                assert item.engine == clot.model.EngineKind.Custom
                 assert item.extra_engines.is_empty()
                 anchor_count += 1
             } else if item.path.ends_with("/SmolLM2-135M-Instruct-Q8_0.gguf") {
                 assert !item.is_symlink
-                assert item.engine == modelvault.model.EngineKind.Custom
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert item.engine == clot.model.EngineKind.Custom
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
                 assert item.model_name == "SmolLM2-135M-Instruct-Q8_0"
                 assert item.gguf is .Some(g) && g.architecture == "qwen2"
                 assert !item.gguf_invalid
@@ -596,7 +596,7 @@ test "M4 discover symlinked-root HF expected_sha256, regular/symlink consolidati
         assert saw_smol
         assert hl_count == 2
 
-        let drep = modelvault.dedup.find_duplicates(sym_res.entries.view_of(), 1)
+        let drep = clot.dedup.find_duplicates(sym_res.entries.view_of(), 1)
         assert drep.hard_linked_groups.len() == 1
         assert drep.hard_linked_groups[0].paths.len() == 2
     }
@@ -609,8 +609,8 @@ test "M4 discover malformed GGUF sets gguf_invalid and emits malformed_gguf" {
         std.sys.Fs.write_atomic("/mal_disc/good.gguf", valid_bytes.view_of())?
         std.sys.Fs.write_atomic("/mal_disc/bad.gguf", b"BAD!not-a-valid-gguf-header")?
 
-        let res = modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-            config: modelvault.model.VaultConfig { custom_dirs: ["/mal_disc"] },
+        let res = clot.discover.discover_models(clot.discover.DiscoveryOptions {
+            config: clot.model.VaultConfig { custom_dirs: ["/mal_disc"] },
             use_env_defaults: false,
             parse_gguf: true,
         })
@@ -692,14 +692,14 @@ test "QA-031 discover promote_regular_over_symlink preserves structured HuggingF
         """
         std.sys.write_text(std.path.join(ollama_man, "8b"), ol_manifest)?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             ollama_dir: .Some(ollama_dir),
             lmstudio_dir: .Some(std.path.join(root, "lmstudio")),
             hf_cache_dir: .Some(std.path.join(root, "hf_cache")),
             custom_dirs: [custom_dir],
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg,
                 use_env_defaults: false,
                 parse_gguf: true,
@@ -714,18 +714,18 @@ test "QA-031 discover promote_regular_over_symlink preserves structured HuggingF
             let e_v = res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
             assert !item.is_symlink
-            assert item.engine == modelvault.model.EngineKind.Custom
+            assert item.engine == clot.model.EngineKind.Custom
             if item.path.ends_with("/hf_raw_blob.gguf") {
-                assert item.extra_engines == [modelvault.model.EngineKind.HuggingFace]
+                assert item.extra_engines == [clot.model.EngineKind.HuggingFace]
                 assert item.model_name == "org/structured-hf"
                 assert item.tag_or_revision == "main"
                 saw_hf = true
             } else if item.path.ends_with("/lms_raw.gguf") {
-                assert item.extra_engines == [modelvault.model.EngineKind.LmStudio]
+                assert item.extra_engines == [clot.model.EngineKind.LmStudio]
                 assert item.model_name == "pub/lms-repo"
                 saw_lms = true
             } else if item.path.ends_with("/ollama_raw.gguf") {
-                assert item.extra_engines == [modelvault.model.EngineKind.Ollama]
+                assert item.extra_engines == [clot.model.EngineKind.Ollama]
                 assert item.model_name == "library/ollama-structured"
                 assert item.tag_or_revision == "8b"
                 assert item.expected_sha256 == .Some(hex_ol.clone())
@@ -757,12 +757,12 @@ test "QA-033 discover double-symlink-to-hardlinks preserves extra_engines on bot
         std.sys.Fs.symlink("../custom/hl1.gguf", std.path.join(llama_dir, "s1.gguf"))?
         std.sys.Fs.symlink("../custom/hl2.gguf", std.path.join(llama_dir, "s2.gguf"))?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             llamacpp_dir: .Some(llama_dir),
             custom_dirs: [custom_dir],
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg,
                 use_env_defaults: false,
             })
@@ -775,8 +775,8 @@ test "QA-033 discover double-symlink-to-hardlinks preserves extra_engines on bot
             let e_v = res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
             assert !item.is_symlink
-            assert item.engine == modelvault.model.EngineKind.Custom
-            assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+            assert item.engine == clot.model.EngineKind.Custom
+            assert item.extra_engines == [clot.model.EngineKind.LlamaCpp]
             if item.path == hl1 {
                 saw_hl1 = true
             } else if item.path == hl2 {
@@ -786,7 +786,7 @@ test "QA-033 discover double-symlink-to-hardlinks preserves extra_engines on bot
         assert saw_hl1
         assert saw_hl2
 
-        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        let drep = clot.dedup.find_duplicates(res.entries.view_of(), 1)
         assert drep.hard_linked_groups.len() == 1
         assert drep.hard_linked_groups[0].paths.len() == 2
         assert drep.duplicate_groups.is_empty()
@@ -814,7 +814,7 @@ test "PERF-1 discover caches Fs.resolve per parent directory while resolving sym
         }
 
         // Scan dir_a via symlinked parent (LlamaCpp) AND real_parent (Custom), plus dir_b (Custom)
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             llamacpp_dir: .Some(std.path.join(sym_parent, "dir_a")),
             custom_dirs: [dir_a, dir_b],
         }
@@ -824,7 +824,7 @@ test "PERF-1 discover caches Fs.resolve per parent directory while resolving sym
         let count_layer = count.share()
         let res = provide { ResolveCountFs(move count_layer) } {
             provide { std.sys.Env.Empty } {
-                modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+                clot.discover.discover_models(clot.discover.DiscoveryOptions {
                     config: cfg,
                     use_env_defaults: false,
                 })
@@ -840,8 +840,8 @@ test "PERF-1 discover caches Fs.resolve per parent directory while resolving sym
             let e_v = res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
             if item.path.contains("/dir_a/") {
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 consolidated_a += 1
             }
         }
@@ -912,7 +912,7 @@ test "QA-031 discover structured name preservation across merge_entry, LlamaCpp 
         std.sys.Fs.write_atomic(llama_reg, g5.view_of())?
         std.sys.Fs.symlink(llama_reg, std.path.join(hf_llama_snap, "model.gguf"))?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             ollama_dir: .Some(ol_root),
             lmstudio_dir: .Some(lms_root),
             hf_cache_dir: .Some(hf_root),
@@ -920,7 +920,7 @@ test "QA-031 discover structured name preservation across merge_entry, LlamaCpp 
             custom_dirs: [hf_snap, lms_repo, ol_blob.clone(), custom_dir],
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg,
                 use_env_defaults: false,
                 parse_gguf: true,
@@ -937,34 +937,34 @@ test "QA-031 discover structured name preservation across merge_entry, LlamaCpp 
             let e_v = res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
             if item.path == hf_reg_file {
-                assert item.engine == modelvault.model.EngineKind.HuggingFace
+                assert item.engine == clot.model.EngineKind.HuggingFace
                 assert item.model_name == "org/reg-hf"
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 saw_reg_hf = true
             } else if item.path == lms_reg_file {
-                assert item.engine == modelvault.model.EngineKind.LmStudio
+                assert item.engine == clot.model.EngineKind.LmStudio
                 assert item.model_name == "pub/reg-lms"
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 saw_reg_lms = true
             } else if item.path == ol_blob {
-                assert item.engine == modelvault.model.EngineKind.Ollama
+                assert item.engine == clot.model.EngineKind.Ollama
                 assert item.model_name == "library/reg-ol"
-                assert has_engine(item, modelvault.model.EngineKind.Custom)
+                assert has_engine(item, clot.model.EngineKind.Custom)
                 saw_reg_ol = true
             } else if item.path == custom_target {
                 assert !item.is_symlink
-                assert item.engine == modelvault.model.EngineKind.Custom
+                assert item.engine == clot.model.EngineKind.Custom
                 assert item.model_name == "org/chain-hf"
                 assert item.tag_or_revision == "rev1"
-                assert has_engine(item, modelvault.model.EngineKind.HuggingFace)
-                assert has_engine(item, modelvault.model.EngineKind.LlamaCpp)
+                assert has_engine(item, clot.model.EngineKind.HuggingFace)
+                assert has_engine(item, clot.model.EngineKind.LlamaCpp)
                 saw_chain = true
             } else if item.path == llama_reg {
                 assert !item.is_symlink
-                assert item.engine == modelvault.model.EngineKind.LlamaCpp
+                assert item.engine == clot.model.EngineKind.LlamaCpp
                 assert item.model_name == "org/llama-backed"
                 assert item.tag_or_revision == "rev2"
-                assert has_engine(item, modelvault.model.EngineKind.HuggingFace)
+                assert has_engine(item, clot.model.EngineKind.HuggingFace)
                 saw_llama_backed = true
             }
         }
@@ -999,12 +999,12 @@ test "QA-033 discover chained symlinks s1 -> s2 -> hl1 and s3 -> hl2 preserve ex
         std.sys.Fs.symlink("s2.gguf", s1)?
         std.sys.Fs.symlink("../custom/hl2.gguf", s3)?
 
-        let cfg = modelvault.model.VaultConfig {
+        let cfg = clot.model.VaultConfig {
             llamacpp_dir: .Some(llama_dir),
             custom_dirs: [custom_dir],
         }
         let res = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg,
                 use_env_defaults: false,
             })
@@ -1017,8 +1017,8 @@ test "QA-033 discover chained symlinks s1 -> s2 -> hl1 and s3 -> hl2 preserve ex
             let e_v = res.entries.get_view(i)
             let .Some(item) = e_v else { continue }
             assert !item.is_symlink
-            assert item.engine == modelvault.model.EngineKind.Custom
-            assert item.extra_engines == [modelvault.model.EngineKind.LlamaCpp]
+            assert item.engine == clot.model.EngineKind.Custom
+            assert item.extra_engines == [clot.model.EngineKind.LlamaCpp]
             if item.path == hl1 {
                 saw_hl1 = true
             } else if item.path == hl2 {
@@ -1028,7 +1028,7 @@ test "QA-033 discover chained symlinks s1 -> s2 -> hl1 and s3 -> hl2 preserve ex
         assert saw_hl1
         assert saw_hl2
 
-        let drep = modelvault.dedup.find_duplicates(res.entries.view_of(), 1)
+        let drep = clot.dedup.find_duplicates(res.entries.view_of(), 1)
         assert drep.hard_linked_groups.len() == 1
         assert drep.hard_linked_groups[0].paths.len() == 2
         assert drep.duplicate_groups.is_empty()
@@ -1049,11 +1049,11 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         std.sys.Fs.make_dir_all(dir_a)?
         std.sys.Fs.write_atomic(std.path.join(dir_a, "m1.gguf"), b"PERF1-SWAP-A")?
 
-        let cfg1 = modelvault.model.VaultConfig {
+        let cfg1 = clot.model.VaultConfig {
             custom_dirs: [dir_a.clone()],
         }
         let r1 = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg1,
                 use_env_defaults: false,
             })
@@ -1065,19 +1065,19 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         std.sys.Fs.rename(dir_a, dir_b)?
         std.sys.Fs.symlink(dir_b, dir_a)?
 
-        let cfg2 = modelvault.model.VaultConfig {
+        let cfg2 = clot.model.VaultConfig {
             llamacpp_dir: .Some(dir_a.clone()),
             custom_dirs: [dir_b.clone()],
         }
         let r2 = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
                 config: cfg2,
                 use_env_defaults: false,
             })
         }
         assert r2.entries.len() == 1
-        assert has_engine(r2.entries[0], modelvault.model.EngineKind.LlamaCpp)
-        assert has_engine(r2.entries[0], modelvault.model.EngineKind.Custom)
+        assert has_engine(r2.entries[0], clot.model.EngineKind.LlamaCpp)
+        assert has_engine(r2.entries[0], clot.model.EngineKind.Custom)
 
         // 1b. .. path components resolve accurately and consolidate
         let real_p = std.path.join(root, "real_p")
@@ -1088,15 +1088,15 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         std.sys.Fs.write_atomic(std.path.join(real_sub, "dotdot.gguf"), b"DOTDOT-MODEL")?
         let dotdot_root = "${sym_p}/../real_p/sub"
         let r_dd = provide { std.sys.Env.Empty } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-                config: modelvault.model.VaultConfig { llamacpp_dir: .Some(real_sub.clone()) },
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
+                config: clot.model.VaultConfig { llamacpp_dir: .Some(real_sub.clone()) },
                 extra_paths: [dotdot_root],
                 use_env_defaults: false,
             })
         }
         assert r_dd.entries.len() == 1
-        assert has_engine(r_dd.entries[0], modelvault.model.EngineKind.LlamaCpp)
-        assert has_engine(r_dd.entries[0], modelvault.model.EngineKind.Custom)
+        assert has_engine(r_dd.entries[0], clot.model.EngineKind.LlamaCpp)
+        assert has_engine(r_dd.entries[0], clot.model.EngineKind.Custom)
 
         // 1c. FaultFs transient Denied & Io (IoKind.Other) on dir resolve are NOT cached and recover cleanly
         let fault_dir = std.path.join(root, "fault_dir")
@@ -1107,29 +1107,29 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         // Note: check_root_exists calls stat_follow_os(fault_dir) (1),
         // walk_tree calls stat(fault_dir) (2) and stat(f_0..f_9) (3..12),
         // then resolve_dir_cached calls resolve(fault_dir) (13) and fallback resolve(f_0) (14).
-        let rule_denied = modelvault.fs.FaultRule {
+        let rule_denied = clot.fs.FaultRule {
             match_prefix: fault_dir.clone(),
-            op: modelvault.fs.FaultOp.Stat,
-            kind: modelvault.fs.FaultKind.Denied,
+            op: clot.fs.FaultOp.Stat,
+            kind: clot.fs.FaultKind.Denied,
             after_calls: 12,
             remaining: 1,
         }
-        let rule_io = modelvault.fs.FaultRule {
+        let rule_io = clot.fs.FaultRule {
             match_prefix: fault_dir.clone(),
-            op: modelvault.fs.FaultOp.Stat,
-            kind: modelvault.fs.FaultKind.Io,
+            op: clot.fs.FaultOp.Stat,
+            kind: clot.fs.FaultKind.Io,
             after_calls: 13,
             remaining: 1,
         }
-        let fst = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_denied, move rule_io] })
+        let fst = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule_denied, move rule_io] })
         let r_cnt = std.sync.Shared.new_mutex(0u64)
         defer std.sync.Shared.release_mutex(move r_cnt)
         let r_cnt_layer = r_cnt.share()
         let r_fault = provide { ResolveCountFs(move r_cnt_layer) } {
-            provide { modelvault.fs.FaultFs(move fst) } {
+            provide { clot.fs.FaultFs(move fst) } {
                 provide { std.sys.Env.Empty } {
-                    modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-                        config: modelvault.model.VaultConfig { custom_dirs: [fault_dir] },
+                    clot.discover.discover_models(clot.discover.DiscoveryOptions {
+                        config: clot.model.VaultConfig { custom_dirs: [fault_dir] },
                         use_env_defaults: false,
                     })
                 }
@@ -1162,8 +1162,8 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         let hf_cnt_layer = hf_cnt.share()
         let r_hf = provide { ResolveCountFs(move hf_cnt_layer) } {
             provide { std.sys.Env.Empty } {
-                modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-                    config: modelvault.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
+                clot.discover.discover_models(clot.discover.DiscoveryOptions {
+                    config: clot.model.VaultConfig { hf_cache_dir: .Some(hf_root) },
                     use_env_defaults: false,
                 })
             }
@@ -1187,8 +1187,8 @@ test "PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient error
         defer std.sync.Shared.release_mutex(move mem_cnt)
         let mem_cnt_layer = mem_cnt.share()
         let r_mem = provide { ResolveCountFs(move mem_cnt_layer) } {
-            modelvault.discover.discover_models(modelvault.discover.DiscoveryOptions {
-                config: modelvault.model.VaultConfig { custom_dirs: ["/mem_perf"] },
+            clot.discover.discover_models(clot.discover.DiscoveryOptions {
+                config: clot.model.VaultConfig { custom_dirs: ["/mem_perf"] },
                 use_env_defaults: false,
             })
         }

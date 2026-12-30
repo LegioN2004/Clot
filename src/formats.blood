@@ -1,4 +1,4 @@
-namespace modelvault.formats
+namespace clot.formats
 
 // Bounded read-only inspectors for Safetensors, ONNX (protobuf wire header),
 // MLX / Safetensors package directories, and split-shard GGUF aggregation summary.
@@ -137,7 +137,7 @@ pub struct PackageShardInfo {
 pub struct PackageInspectResult {
     pub schema_version: u32 = 1
     pub path: str
-    pub format: modelvault.model.ModelFormat
+    pub format: clot.model.ModelFormat
     pub mlx_qualified: bool
     pub mlx_reason: str
     pub has_config: bool
@@ -153,7 +153,7 @@ pub struct PackageInspectResult {
     pub config: PackageConfigSummary
     pub shards: Vec<PackageShardInfo>
     pub dtype_breakdown: Vec<FormatDtypeBucket>
-    pub memory_estimate: modelvault.model.MemoryEstimate
+    pub memory_estimate: clot.model.MemoryEstimate
 }
 
 /// Aggregated metadata for a split-shard GGUF model (`*-NNNNN-of-MMMMM.gguf`).
@@ -170,7 +170,7 @@ pub struct ShardGroupSummary {
     pub total_tensor_bytes: u64
     pub estimated_params: u64
     pub consistent_architecture: bool
-    pub quant_breakdown: Vec<modelvault.model.QuantBucket>
+    pub quant_breakdown: Vec<clot.model.QuantBucket>
 }
 
 // ============================================================================
@@ -275,7 +275,7 @@ priv fn read_exact_range(
     len: u64,
     path: str,
     fmt: str,
-) -> std.bytes.Bytes needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> std.bytes.Bytes needs { std.sys.Fs } fails { clot.model.ClotError } {
     let out = std.bytes.Bytes.with_capacity(len)
     let tmp = std.bytes.Bytes.with_capacity(std.num.min(len, READ_CHUNK_BYTES))
     let off = start
@@ -285,11 +285,11 @@ priv fn read_exact_range(
         tmp.clear()
         let got = std.sys.Fs.read_at(fd, off, want, mut tmp) catch {
             std.sys.IoError { kind, path: ep } => {
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
             }
         }
         if got == 0 || tmp.is_empty() {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: fmt.clone(),
                 path: path.clone(),
                 offset: off,
@@ -306,10 +306,10 @@ priv fn read_exact_range(
 priv fn open_regular_file_ro(
     path: str,
     fmt: str,
-) -> (std.os.Fd, u64) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> (std.os.Fd, u64) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
         std.sys.IoError { kind, path: ep } => {
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
         }
     }
     let st_res = try std.sys.Fs.stat_fd(fd)
@@ -317,12 +317,12 @@ priv fn open_regular_file_ro(
         .Ok(s) => s
         .Err(e) => {
             std.sys.Fs.close_quiet(move fd)
-            fail modelvault.model.ModelVaultError.from_io(e, path)
+            fail clot.model.ClotError.from_io(e, path)
         }
     }
     if !(st.kind is .File) {
         std.sys.Fs.close_quiet(move fd)
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: fmt.clone(),
             path: path.clone(),
             offset: 0,
@@ -336,11 +336,11 @@ priv fn read_bounded_text_file(
     path: str,
     max_bytes: u64,
     fmt: str,
-) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> str needs { std.sys.Fs } fails { clot.model.ClotError } {
     let (fd, file_size) = open_regular_file_ro(path, fmt)?
     defer std.sys.Fs.close_quiet(move fd)
     if file_size > max_bytes {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: fmt.clone(),
             path: path.clone(),
             offset: 0,
@@ -349,7 +349,7 @@ priv fn read_bounded_text_file(
     }
     let buf = read_exact_range(fd, 0, file_size, path, fmt)?
     std.text.from_utf8_slice(buf.view_of()) catch {
-        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+        std.Malformed { .. } => fail clot.model.ClotError.MalformedFormat {
             format: fmt.clone(),
             path: path.clone(),
             offset: 0,
@@ -386,9 +386,9 @@ priv fn safetensors_dtype_bits(dtype: str) -> u64 {
     0
 }
 
-priv fn decode_json_key(raw: [u8], path: str, off: u64) -> str fails { modelvault.model.ModelVaultError } {
+priv fn decode_json_key(raw: [u8], path: str, off: u64) -> str fails { clot.model.ClotError } {
     std.text.from_utf8_slice(raw) catch {
-        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+        std.Malformed { .. } => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: off,
@@ -403,10 +403,10 @@ priv fn parse_safetensors_header_bytes(
     file_size: u64,
     path: str,
     include_tensors: bool,
-) -> SafetensorsParseResult fails { modelvault.model.ModelVaultError } {
+) -> SafetensorsParseResult fails { clot.model.ClotError } {
     let data_offset = match try std.u64.checked_add(8, header_len) {
         .Ok(v) => v
-        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+        .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -414,7 +414,7 @@ priv fn parse_safetensors_header_bytes(
         }
     }
     if data_offset > file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8,
@@ -424,7 +424,7 @@ priv fn parse_safetensors_header_bytes(
     let payload_len = file_size - data_offset
 
     std.bytes.validate_utf8(header_bytes) catch {
-        std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+        std.Malformed { .. } => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8,
@@ -434,7 +434,7 @@ priv fn parse_safetensors_header_bytes(
 
     let root = std.json.Cursor.new(header_bytes)
     let root_kind = root.kind() catch {
-        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+        jb => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8 + jb.offset(),
@@ -442,7 +442,7 @@ priv fn parse_safetensors_header_bytes(
         }
     }
     if !(root_kind is .Object) {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8,
@@ -461,7 +461,7 @@ priv fn parse_safetensors_header_bytes(
 
     loop {
         let next_opt = root.next_field() catch {
-            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            jb => fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8 + jb.offset(),
@@ -472,7 +472,7 @@ priv fn parse_safetensors_header_bytes(
 
         if bytes_eq_ascii(field.key_raw, "__metadata__") {
             let mk = field.value.kind() catch {
-                jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                jb => fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: 8 + jb.offset(),
@@ -480,7 +480,7 @@ priv fn parse_safetensors_header_bytes(
                 }
             }
             if !(mk is .Object) {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: 8 + field.value.offset(),
@@ -490,7 +490,7 @@ priv fn parse_safetensors_header_bytes(
             let mc = field.value
             loop {
                 let mn = mc.next_field() catch {
-                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    jb => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + jb.offset(),
@@ -499,7 +499,7 @@ priv fn parse_safetensors_header_bytes(
                 }
                 let .Some(mf) = mn else { break }
                 let mval = mf.value.as_str() catch {
-                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    jb => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + jb.offset(),
@@ -515,7 +515,7 @@ priv fn parse_safetensors_header_bytes(
         }
 
         if tensor_count >= MAX_SAFETENSORS_TENSORS {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8 + field.value.offset(),
@@ -524,7 +524,7 @@ priv fn parse_safetensors_header_bytes(
         }
 
         let tk = field.value.kind() catch {
-            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            jb => fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8 + jb.offset(),
@@ -532,7 +532,7 @@ priv fn parse_safetensors_header_bytes(
             }
         }
         if !(tk is .Object) {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8 + field.value.offset(),
@@ -550,7 +550,7 @@ priv fn parse_safetensors_header_bytes(
 
         loop {
             let fn_opt = tc.next_field() catch {
-                jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                jb => fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: 8 + jb.offset(),
@@ -561,7 +561,7 @@ priv fn parse_safetensors_header_bytes(
 
             if bytes_eq_ascii(tf.key_raw, "dtype") {
                 let d_str = tf.value.as_str() catch {
-                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    jb => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + jb.offset(),
@@ -569,7 +569,7 @@ priv fn parse_safetensors_header_bytes(
                     }
                 }
                 if d_str.is_empty() {
-                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                    fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + tf.value.offset(),
@@ -579,7 +579,7 @@ priv fn parse_safetensors_header_bytes(
                 dtype_opt = .Some(d_str)
             } else if bytes_eq_ascii(tf.key_raw, "shape") {
                 let sk = tf.value.kind() catch {
-                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    jb => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + jb.offset(),
@@ -587,7 +587,7 @@ priv fn parse_safetensors_header_bytes(
                     }
                 }
                 if !(sk is .Array) {
-                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                    fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + tf.value.offset(),
@@ -597,7 +597,7 @@ priv fn parse_safetensors_header_bytes(
                 let sc = tf.value
                 loop {
                     let se_opt = sc.next_elem() catch {
-                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        jb => fail clot.model.ClotError.MalformedFormat {
                             format: "safetensors",
                             path: path.clone(),
                             offset: 8 + jb.offset(),
@@ -606,7 +606,7 @@ priv fn parse_safetensors_header_bytes(
                     }
                     let .Some(se) = se_opt else { break }
                     if dims.len() >= MAX_SAFETENSORS_DIMS {
-                        fail modelvault.model.ModelVaultError.MalformedFormat {
+                        fail clot.model.ClotError.MalformedFormat {
                             format: "safetensors",
                             path: path.clone(),
                             offset: 8 + se.offset(),
@@ -614,7 +614,7 @@ priv fn parse_safetensors_header_bytes(
                         }
                     }
                     let d_val = se.as_u64() catch {
-                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        jb => fail clot.model.ClotError.MalformedFormat {
                             format: "safetensors",
                             path: path.clone(),
                             offset: 8 + jb.offset(),
@@ -626,7 +626,7 @@ priv fn parse_safetensors_header_bytes(
                 has_shape = true
             } else if bytes_eq_ascii(tf.key_raw, "data_offsets") {
                 let ok = tf.value.kind() catch {
-                    jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    jb => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + jb.offset(),
@@ -634,7 +634,7 @@ priv fn parse_safetensors_header_bytes(
                     }
                 }
                 if !(ok is .Array) {
-                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                    fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + tf.value.offset(),
@@ -645,7 +645,7 @@ priv fn parse_safetensors_header_bytes(
                 let cnt: u64 = 0
                 loop {
                     let oe_opt = oc.next_elem() catch {
-                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        jb => fail clot.model.ClotError.MalformedFormat {
                             format: "safetensors",
                             path: path.clone(),
                             offset: 8 + jb.offset(),
@@ -654,7 +654,7 @@ priv fn parse_safetensors_header_bytes(
                     }
                     let .Some(oe) = oe_opt else { break }
                     let v = oe.as_u64() catch {
-                        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+                        jb => fail clot.model.ClotError.MalformedFormat {
                             format: "safetensors",
                             path: path.clone(),
                             offset: 8 + jb.offset(),
@@ -669,7 +669,7 @@ priv fn parse_safetensors_header_bytes(
                     cnt += 1
                 }
                 if cnt != 2 {
-                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                    fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8 + tf.value.offset(),
@@ -681,7 +681,7 @@ priv fn parse_safetensors_header_bytes(
         }
 
         let .Some(dtype) = dtype_opt else {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8,
@@ -689,7 +689,7 @@ priv fn parse_safetensors_header_bytes(
             }
         }
         if !has_shape || !has_offsets {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8,
@@ -697,7 +697,7 @@ priv fn parse_safetensors_header_bytes(
             }
         }
         if span_start > span_end {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8,
@@ -705,7 +705,7 @@ priv fn parse_safetensors_header_bytes(
             }
         }
         if span_end > payload_len {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors",
                 path: path.clone(),
                 offset: 8,
@@ -717,7 +717,7 @@ priv fn parse_safetensors_header_bytes(
         for di in 0..dims.len() {
             elements = match try std.u64.checked_mul(elements, dims[di]) {
                 .Ok(p) => p
-                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: 8,
@@ -732,7 +732,7 @@ priv fn parse_safetensors_header_bytes(
             let expected_bytes: u64 = if bits == 4 {
                 let prod = match try std.u64.checked_add(elements, 1) {
                     .Ok(s) => s
-                    .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8,
@@ -744,7 +744,7 @@ priv fn parse_safetensors_header_bytes(
                 let b_per_el = bits / 8
                 match try std.u64.checked_mul(elements, b_per_el) {
                     .Ok(p) => p
-                    .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                    .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                         format: "safetensors",
                         path: path.clone(),
                         offset: 8,
@@ -753,7 +753,7 @@ priv fn parse_safetensors_header_bytes(
                 }
             }
             if span_bytes != expected_bytes {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: 8,
@@ -783,7 +783,7 @@ priv fn parse_safetensors_header_bytes(
 
     // Check trailing garbage after the closing brace.
     if !root.at_end() {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8 + root.offset(),
@@ -808,7 +808,7 @@ priv fn parse_safetensors_header_bytes(
         }
         for si in 1..spans.len() {
             if spans[si - 1].end > spans[si].start {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors",
                     path: path.clone(),
                     offset: data_offset.saturating_add(spans[si].start),
@@ -841,10 +841,10 @@ pub fn parse_safetensors_bytes(
     bytes: [u8],
     path: str,
     include_tensors: bool,
-) -> SafetensorsParseResult fails { modelvault.model.ModelVaultError } {
+) -> SafetensorsParseResult fails { clot.model.ClotError } {
     let file_size = bytes.len
     if file_size < 8 {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -853,7 +853,7 @@ pub fn parse_safetensors_bytes(
     }
     let header_len = read_u64_le_slice(bytes, 0)
     if header_len == 0 {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -861,7 +861,7 @@ pub fn parse_safetensors_bytes(
         }
     }
     if header_len > MAX_SAFETENSORS_HEADER_BYTES {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -870,7 +870,7 @@ pub fn parse_safetensors_bytes(
     }
     let data_offset = match try std.u64.checked_add(8, header_len) {
         .Ok(v) => v
-        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+        .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -878,7 +878,7 @@ pub fn parse_safetensors_bytes(
         }
     }
     if data_offset > file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8,
@@ -893,7 +893,7 @@ pub fn parse_safetensors_bytes(
 pub fn inspect_safetensors_file(
     path: str,
     include_tensors: bool,
-) -> SafetensorsParseResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> SafetensorsParseResult needs { std.sys.Fs } fails { clot.model.ClotError } {
     let (fd, file_size) = open_regular_file_ro(path, "safetensors")?
     if file_size <= READ_CHUNK_BYTES {
         let all_res = try read_exact_range(fd, 0, file_size, path, "safetensors")
@@ -903,7 +903,7 @@ pub fn inspect_safetensors_file(
     }
     defer std.sys.Fs.close_quiet(move fd)
     if file_size < 8 {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -913,7 +913,7 @@ pub fn inspect_safetensors_file(
     let len_buf = read_exact_range(fd, 0, 8, path, "safetensors")?
     let header_len = read_u64_le_slice(len_buf.view_of(), 0)
     if header_len == 0 {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -921,7 +921,7 @@ pub fn inspect_safetensors_file(
         }
     }
     if header_len > MAX_SAFETENSORS_HEADER_BYTES {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -930,7 +930,7 @@ pub fn inspect_safetensors_file(
     }
     let data_offset = match try std.u64.checked_add(8, header_len) {
         .Ok(v) => v
-        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+        .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 0,
@@ -938,7 +938,7 @@ pub fn inspect_safetensors_file(
         }
     }
     if data_offset > file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors",
             path: path.clone(),
             offset: 8,
@@ -954,23 +954,23 @@ pub fn inspect_safetensors_file(
 // ============================================================================
 
 service OnnxSource {
-    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError };
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError };
 }
 
 layer FileOnnxSource(move fd: std.os.Fd, path: str): OnnxSource needs { std.sys.Fs } {
     defer std.sys.Fs.close_quiet(move fd)
 
-    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError } {
         std.sys.Fs.read_at(fd, at, len, mut into) catch {
             std.sys.IoError { kind, path: ep } => {
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
             }
         }
     }
 }
 
 layer DummyOnnxSource: OnnxSource {
-    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError } {
         0
     }
 }
@@ -985,9 +985,9 @@ struct ProtoReader {
     buf_start: u64
 }
 
-priv fn ProtoReader.read_byte(mut r: ProtoReader, limit: u64) -> u8 needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+priv fn ProtoReader.read_byte(mut r: ProtoReader, limit: u64) -> u8 needs { OnnxSource } fails { clot.model.ClotError } {
     if r.pos >= limit || r.pos >= r.file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1006,7 +1006,7 @@ priv fn ProtoReader.read_byte(mut r: ProtoReader, limit: u64) -> u8 needs { Onnx
         r.buf.clear()
         let got = OnnxSource.read_chunk(r.pos, want, mut r.buf)?
         if got == 0 || r.buf.is_empty() {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1021,13 +1021,13 @@ priv fn ProtoReader.read_byte(mut r: ProtoReader, limit: u64) -> u8 needs { Onnx
     b
 }
 
-priv fn ProtoReader.read_varint(mut r: ProtoReader, limit: u64) -> u64 needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+priv fn ProtoReader.read_varint(mut r: ProtoReader, limit: u64) -> u64 needs { OnnxSource } fails { clot.model.ClotError } {
     let val: u64 = 0
     let shift: u64 = 0
     for i in 0..10u64 {
         let b = r.read_byte(limit)?
         if i == 9 && (b & 0xFEu8) != 0 {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos - 1,
@@ -1041,7 +1041,7 @@ priv fn ProtoReader.read_varint(mut r: ProtoReader, limit: u64) -> u64 needs { O
         }
         shift += 7
     }
-    fail modelvault.model.ModelVaultError.MalformedFormat {
+    fail clot.model.ClotError.MalformedFormat {
         format: "onnx",
         path: r.path.clone(),
         offset: r.pos,
@@ -1049,10 +1049,10 @@ priv fn ProtoReader.read_varint(mut r: ProtoReader, limit: u64) -> u64 needs { O
     }
 }
 
-priv fn ProtoReader.skip_bytes(mut r: ProtoReader, len: u64, limit: u64) fails { modelvault.model.ModelVaultError } {
+priv fn ProtoReader.skip_bytes(mut r: ProtoReader, len: u64, limit: u64) fails { clot.model.ClotError } {
     let end = match try std.u64.checked_add(r.pos, len) {
         .Ok(v) => v
-        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+        .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1060,7 +1060,7 @@ priv fn ProtoReader.skip_bytes(mut r: ProtoReader, len: u64, limit: u64) fails {
         }
     }
     if end > limit || end > r.file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1075,9 +1075,9 @@ priv fn ProtoReader.read_bounded_str(
     len: u64,
     limit: u64,
     max_store: u64,
-) -> str needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+) -> str needs { OnnxSource } fails { clot.model.ClotError } {
     if len > MAX_ONNX_STRING_BYTES {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1086,7 +1086,7 @@ priv fn ProtoReader.read_bounded_str(
     }
     let end = match try std.u64.checked_add(r.pos, len) {
         .Ok(v) => v
-        .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+        .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1094,7 +1094,7 @@ priv fn ProtoReader.read_bounded_str(
         }
     }
     if end > limit || end > r.file_size {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1113,7 +1113,7 @@ priv fn ProtoReader.read_bounded_str(
         buf.into_str_lossy()
     } else {
         std.text.from_utf8_slice(buf.view_of()) catch {
-            std.Malformed { .. } => fail modelvault.model.ModelVaultError.MalformedFormat {
+            std.Malformed { .. } => fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1124,7 +1124,7 @@ priv fn ProtoReader.read_bounded_str(
     text
 }
 
-priv fn ProtoReader.skip_field(mut r: ProtoReader, wire_type: u64, limit: u64) needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+priv fn ProtoReader.skip_field(mut r: ProtoReader, wire_type: u64, limit: u64) needs { OnnxSource } fails { clot.model.ClotError } {
     match wire_type {
         0 => { let _ = r.read_varint(limit)? }
         1 => r.skip_bytes(8, limit)?
@@ -1133,7 +1133,7 @@ priv fn ProtoReader.skip_field(mut r: ProtoReader, wire_type: u64, limit: u64) n
             r.skip_bytes(flen, limit)?
         }
         5 => r.skip_bytes(4, limit)?
-        _ => fail modelvault.model.ModelVaultError.MalformedFormat {
+        _ => fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: r.path.clone(),
             offset: r.pos,
@@ -1172,12 +1172,12 @@ priv fn parse_onnx_opset(
     mut r: ProtoReader,
     limit: u64,
     mut fields_seen: u64,
-) -> OnnxOpset needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+) -> OnnxOpset needs { OnnxSource } fails { clot.model.ClotError } {
     let domain = ""
     let version: i64 = 0
     while r.pos < limit {
         if fields_seen >= MAX_ONNX_FIELDS {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1189,7 +1189,7 @@ priv fn parse_onnx_opset(
         let field_num = tag >> 3
         let wire = tag & 7
         if field_num == 0 {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1213,7 +1213,7 @@ priv fn parse_onnx_initializer(
     limit: u64,
     mut fields_seen: u64,
     include_tensors: bool,
-) -> FormatTensorRecord needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+) -> FormatTensorRecord needs { OnnxSource } fails { clot.model.ClotError } {
     let start_off = r.pos
     let dims: Vec<u64> = []
     let data_type: u64 = 0
@@ -1222,7 +1222,7 @@ priv fn parse_onnx_initializer(
 
     while r.pos < limit {
         if fields_seen >= MAX_ONNX_FIELDS {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1234,7 +1234,7 @@ priv fn parse_onnx_initializer(
         let field_num = tag >> 3
         let wire = tag & 7
         if field_num == 0 {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1243,7 +1243,7 @@ priv fn parse_onnx_initializer(
         }
         if field_num == 1 && wire == 0 {
             if dims.len() >= MAX_ONNX_DIMS {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1255,7 +1255,7 @@ priv fn parse_onnx_initializer(
             let flen = r.read_varint(limit)?
             let pack_end = match try std.u64.checked_add(r.pos, flen) {
                 .Ok(v) => v
-                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1263,7 +1263,7 @@ priv fn parse_onnx_initializer(
                 }
             }
             if pack_end > limit {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1272,7 +1272,7 @@ priv fn parse_onnx_initializer(
             }
             while r.pos < pack_end {
                 if dims.len() >= MAX_ONNX_DIMS {
-                    fail modelvault.model.ModelVaultError.MalformedFormat {
+                    fail clot.model.ClotError.MalformedFormat {
                         format: "onnx",
                         path: r.path.clone(),
                         offset: r.pos,
@@ -1328,10 +1328,10 @@ priv fn parse_onnx_graph(
     mut summary: OnnxSummary,
     mut tensors: Vec<FormatTensorRecord>,
     include_tensors: bool,
-) needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+) needs { OnnxSource } fails { clot.model.ClotError } {
     while r.pos < limit {
         if fields_seen >= MAX_ONNX_FIELDS {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1343,7 +1343,7 @@ priv fn parse_onnx_graph(
         let field_num = tag >> 3
         let wire = tag & 7
         if field_num == 0 {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: r.path.clone(),
                 offset: r.pos,
@@ -1354,7 +1354,7 @@ priv fn parse_onnx_graph(
             let flen = r.read_varint(limit)?
             summary.node_count += 1
             if summary.node_count > MAX_ONNX_NODES {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1369,7 +1369,7 @@ priv fn parse_onnx_graph(
             let flen = r.read_varint(limit)?
             let end = match try std.u64.checked_add(r.pos, flen) {
                 .Ok(v) => v
-                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1377,7 +1377,7 @@ priv fn parse_onnx_graph(
                 }
             }
             if end > limit {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1386,7 +1386,7 @@ priv fn parse_onnx_graph(
             }
             summary.initializer_count += 1
             if summary.initializer_count > MAX_ONNX_INITIALIZERS {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: r.path.clone(),
                     offset: r.pos,
@@ -1421,9 +1421,9 @@ priv fn parse_onnx_core(
     include_tensors: bool,
     slice: [u8],
     use_slice: bool,
-) -> OnnxParseResult needs { OnnxSource } fails { modelvault.model.ModelVaultError } {
+) -> OnnxParseResult needs { OnnxSource } fails { clot.model.ClotError } {
     if file_size == 0 {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "onnx",
             path: path.clone(),
             offset: 0,
@@ -1444,7 +1444,7 @@ priv fn parse_onnx_core(
     let fields_seen: u64 = 0
     while reader.pos < file_size {
         if fields_seen >= MAX_ONNX_FIELDS {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: path.clone(),
                 offset: reader.pos,
@@ -1456,7 +1456,7 @@ priv fn parse_onnx_core(
         let field_num = tag >> 3
         let wire = tag & 7
         if field_num == 0 {
-            fail modelvault.model.ModelVaultError.MalformedFormat {
+            fail clot.model.ClotError.MalformedFormat {
                 format: "onnx",
                 path: path.clone(),
                 offset: reader.pos,
@@ -1483,7 +1483,7 @@ priv fn parse_onnx_core(
             let flen = reader.read_varint(file_size)?
             let end = match try std.u64.checked_add(reader.pos, flen) {
                 .Ok(v) => v
-                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: path.clone(),
                     offset: reader.pos,
@@ -1491,7 +1491,7 @@ priv fn parse_onnx_core(
                 }
             }
             if end > file_size {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: path.clone(),
                     offset: reader.pos,
@@ -1503,7 +1503,7 @@ priv fn parse_onnx_core(
             let flen = reader.read_varint(file_size)?
             let end = match try std.u64.checked_add(reader.pos, flen) {
                 .Ok(v) => v
-                .Err(std.Overflow { .. }) => fail modelvault.model.ModelVaultError.MalformedFormat {
+                .Err(std.Overflow { .. }) => fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: path.clone(),
                     offset: reader.pos,
@@ -1511,7 +1511,7 @@ priv fn parse_onnx_core(
                 }
             }
             if end > file_size {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "onnx",
                     path: path.clone(),
                     offset: reader.pos,
@@ -1535,7 +1535,7 @@ pub fn parse_onnx_bytes(
     bytes: [u8],
     path: str,
     include_tensors: bool,
-) -> OnnxParseResult fails { modelvault.model.ModelVaultError } {
+) -> OnnxParseResult fails { clot.model.ClotError } {
     provide { DummyOnnxSource } {
         parse_onnx_core(bytes.len, path, include_tensors, bytes, true)?
     }
@@ -1545,7 +1545,7 @@ pub fn parse_onnx_bytes(
 pub fn inspect_onnx_file(
     path: str,
     include_tensors: bool,
-) -> OnnxParseResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> OnnxParseResult needs { std.sys.Fs } fails { clot.model.ClotError } {
     let (fd, file_size) = open_regular_file_ro(path, "onnx")?
     if file_size > 0 && file_size <= READ_CHUNK_BYTES {
         let all_res = try read_exact_range(fd, 0, file_size, path, "onnx")
@@ -1575,10 +1575,10 @@ priv fn is_safe_shard_rel_name(name: str) -> bool {
     true
 }
 
-priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails { modelvault.model.ModelVaultError } {
+priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails { clot.model.ClotError } {
     let root = std.json.Cursor.new(text)
     let rk = root.kind() catch {
-        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+        jb => fail clot.model.ClotError.MalformedFormat {
             format: "package_config",
             path: path.clone(),
             offset: jb.offset(),
@@ -1586,7 +1586,7 @@ priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails
         }
     }
     if !(rk is .Object) {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "package_config",
             path: path.clone(),
             offset: 0,
@@ -1596,7 +1596,7 @@ priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails
     let cfg = PackageConfigSummary {}
     loop {
         let next_opt = root.next_field() catch {
-            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            jb => fail clot.model.ClotError.MalformedFormat {
                 format: "package_config",
                 path: path.clone(),
                 offset: jb.offset(),
@@ -1643,10 +1643,10 @@ priv fn parse_package_config(text: str, path: str) -> PackageConfigSummary fails
     cfg
 }
 
-priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails { modelvault.model.ModelVaultError } {
+priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails { clot.model.ClotError } {
     let root = std.json.Cursor.new(text)
     let wm_opt = root.opt_field("weight_map") catch {
-        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+        jb => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors_index",
             path: path.clone(),
             offset: jb.offset(),
@@ -1654,7 +1654,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
         }
     }
     let .Some(wm) = wm_opt else {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors_index",
             path: path.clone(),
             offset: 0,
@@ -1662,7 +1662,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
         }
     }
     let wk = wm.kind() catch {
-        jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+        jb => fail clot.model.ClotError.MalformedFormat {
             format: "safetensors_index",
             path: path.clone(),
             offset: jb.offset(),
@@ -1670,7 +1670,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
         }
     }
     if !(wk is .Object) {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "safetensors_index",
             path: path.clone(),
             offset: 0,
@@ -1680,7 +1680,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
     let shards: Vec<str> = []
     loop {
         let next_opt = wm.next_field() catch {
-            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            jb => fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors_index",
                 path: path.clone(),
                 offset: jb.offset(),
@@ -1689,7 +1689,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
         }
         let .Some(f) = next_opt else { break }
         let sname = f.value.as_str() catch {
-            jb => fail modelvault.model.ModelVaultError.MalformedFormat {
+            jb => fail clot.model.ClotError.MalformedFormat {
                 format: "safetensors_index",
                 path: path.clone(),
                 offset: jb.offset(),
@@ -1697,7 +1697,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
             }
         }
         if !is_safe_shard_rel_name(sname) {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: path.clone(),
                 reason: "unsafe shard filename '$sname' in weight_map",
             }
@@ -1711,7 +1711,7 @@ priv fn parse_safetensors_index_shards(text: str, path: str) -> Vec<str> fails {
         }
         if !seen {
             if shards.len() >= MAX_PACKAGE_SHARDS {
-                fail modelvault.model.ModelVaultError.MalformedFormat {
+                fail clot.model.ClotError.MalformedFormat {
                     format: "safetensors_index",
                     path: path.clone(),
                     offset: 0,
@@ -1733,8 +1733,8 @@ pub fn estimate_package_memory(
     ctx_override: Option<u64>,
     kv_dtype_bytes: u64,
     batch_size: u64,
-) -> modelvault.model.MemoryEstimate {
-    let synth = modelvault.model.GgufSummary {
+) -> clot.model.MemoryEstimate {
+    let synth = clot.model.GgufSummary {
         version: 0,
         tensor_count: 0,
         kv_count: 0,
@@ -1750,14 +1750,14 @@ pub fn estimate_package_memory(
         vocab_size: config.vocab_size,
         total_tensor_bytes,
     }
-    let assump = modelvault.gguf.default_assumptions(synth)
+    let assump = clot.gguf.default_assumptions(synth)
     if ctx_override is .Some(c) {
         assump.context_len = c
         assump.context_from_metadata = false
     }
     assump.kv_dtype_bytes = kv_dtype_bytes
     assump.batch_size = batch_size
-    modelvault.gguf.estimate_memory_with_file_size(synth, total_size_bytes, assump)
+    clot.gguf.estimate_memory_with_file_size(synth, total_size_bytes, assump)
 }
 
 /// Inspect a Safetensors or MLX model package directory (read-only).
@@ -1767,13 +1767,13 @@ pub fn inspect_package_dir(
     ctx_override: Option<u64>,
     kv_dtype_bytes: u64,
     batch_size: u64,
-) -> PackageInspectResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> PackageInspectResult needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm_dir = std.path.normalize(dir_path)
     let st_dir = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm_dir)) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
     }
     if !(st_dir.kind is .Dir) {
-        fail modelvault.model.ModelVaultError.Io {
+        fail clot.model.ClotError.Io {
             kind: "NotDir",
             path: norm_dir,
             message: "package path is not a directory",
@@ -1802,7 +1802,7 @@ pub fn inspect_package_dir(
     }
 
     let listing = std.sys.Fs.list_lossless(norm_dir) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm_dir)
     }
     let has_mlx_file = false
     for i in 0..listing.entries.len() {
@@ -1822,7 +1822,7 @@ pub fn inspect_package_dir(
     }
 
     if !has_config && !has_shard_index && shard_names.is_empty() && !has_mlx_file {
-        fail modelvault.model.ModelVaultError.MalformedFormat {
+        fail clot.model.ClotError.MalformedFormat {
             format: "package",
             path: norm_dir,
             offset: 0,
@@ -1849,7 +1849,7 @@ pub fn inspect_package_dir(
                     missing_shards.push(sname.clone())
                     continue
                 }
-                fail modelvault.model.ModelVaultError.from_io(e, sp)
+                fail clot.model.ClotError.from_io(e, sp)
             }
         }
         if !(st.kind is .File) {
@@ -1873,8 +1873,8 @@ pub fn inspect_package_dir(
         })
     }
 
-    let mt_low = modelvault.model.to_lower_ascii(cfg.model_type)
-    let arch_low = modelvault.model.to_lower_ascii(cfg.architecture)
+    let mt_low = clot.model.to_lower_ascii(cfg.model_type)
+    let arch_low = clot.model.to_lower_ascii(cfg.architecture)
     let (mlx_qualified, mlx_reason) = if has_mlx_file {
         (true, "package contains native .mlx weight file(s)")
     } else if cfg.has_quantization && (cfg.quant_bits ?? 0) > 0 {
@@ -1885,11 +1885,11 @@ pub fn inspect_package_dir(
         (false, "no MLX quantization metadata or .mlx files detected (.safetensors extension alone does not prove MLX compatibility)")
     }
 
-    let fmt = if mlx_qualified { modelvault.model.ModelFormat.Mlx } else { modelvault.model.ModelFormat.Safetensors }
+    let fmt = if mlx_qualified { clot.model.ModelFormat.Mlx } else { clot.model.ModelFormat.Safetensors }
     let mem_est = estimate_package_memory(cfg, total_tensor_bytes, total_size_bytes, ctx_override, kv_dtype_bytes, batch_size)
 
     PackageInspectResult {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+        schema_version: clot.index.SCHEMA_VERSION,
         path: norm_dir,
         format: fmt,
         mlx_qualified,

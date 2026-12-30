@@ -1,10 +1,10 @@
-namespace modelvault.cli
+namespace clot.cli
 
 // CLI specification and command dispatch using `@derive(cli.Command)`.
 
 @derive(cli.Command, Eq, Show)
 @cli.Command(
-    name: "modelvault",
+    name: "clot",
     version: "0.3.0",
     about: "Universal local AI model manager",
     after_help: "Mutating commands (share, move) default to --dry-run and require --apply or --yes. Use --json for machine-readable output.",
@@ -142,9 +142,9 @@ pub enum SubCmd {
         yes: bool = false
         @cli.Command(long: "symlink", help: "Use symbolic links instead of hard links (enables cross-device sharing)")
         symlink: bool = false
-        @cli.Command(long: "keep-backup", help: "Retain .mv-bak-* backup link for instant inode-swap rollback")
+        @cli.Command(long: "keep-backup", help: "Retain .clot-bak-* backup link for instant inode-swap rollback")
         keep_backup: bool = false
-        @cli.Command(long: "prune-backup", help: "Remove .mv-bak-* backup link after WAL commit")
+        @cli.Command(long: "prune-backup", help: "Remove .clot-bak-* backup link after WAL commit")
         prune_backup: bool = false
         @cli.Command(long: "allow-mutable-alias", help: "Allow aliasing immutable Ollama/HF blobs into writable engines")
         allow_mutable_alias: bool = false
@@ -161,9 +161,9 @@ pub enum SubCmd {
         @cli.Command(long: "max-cycles", value_name: "N", help: "Stop watch mode after N cycles (0 = run until SIGINT/SIGTERM)")
         max_cycles: u64 = 0
     }
-    /// Restore a deduplicated file from a `modelvault share` rollback transaction
+    /// Restore a deduplicated file from a `clot share` rollback transaction
     Rollback {
-        @cli.Command(positional: true, value_name: "TX_ID", help: "Transaction ID from `modelvault share`")
+        @cli.Command(positional: true, value_name: "TX_ID", help: "Transaction ID from `clot share`")
         tx_id: str
     }
     /// Safely relocate a model file or llama.cpp split-shard group (dry-run by default)
@@ -187,7 +187,7 @@ pub enum SubCmd {
         @cli.Command(long: "reserve-bytes", value_name: "BYTES", help: "Extra free-space reserve required on destination volume")
         reserve_bytes: u64 = 0
     }
-    /// Manage ModelVault configuration file (init, show, add-dir, validate)
+    /// Manage Clot configuration file (init, show, add-dir, validate)
     Config {
         sub: ConfigSubCmd
     }
@@ -214,7 +214,7 @@ pub enum ConfigSubCmd {
 priv fn write_stdout_text(text: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(text) catch {
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("modelvault: failed writing stdout ($path): ${kind.message()}")
+            std.sys.Stdio.eprintln("clot: failed writing stdout ($path): ${kind.message()}")
             return 1
         }
     }
@@ -228,7 +228,7 @@ priv fn emit_json_payload<T: std.Json>(val: T) -> u8 needs { std.sys.Stdio } {
     out.push_byte('\n')
     std.sys.Stdio.write_out(out.view_of()) catch {
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("modelvault: failed writing JSON stdout ($path): ${kind.message()}")
+            std.sys.Stdio.eprintln("clot: failed writing JSON stdout ($path): ${kind.message()}")
             return 1
         }
     }
@@ -243,17 +243,17 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     std.sys.Stdio,
     std.sys.Clock,
     std.tasks.Tasks,
-    modelvault.fs.StorageInfo,
+    clot.fs.StorageInfo,
     std.sys.Random,
     std.sys.Signals,
 } {
-    let parsed_res = try cli.parse_versioned<RootCli>("modelvault", modelvault.model.MODELVAULT_VERSION, args)
+    let parsed_res = try cli.parse_versioned<RootCli>("clot", clot.model.CLOT_VERSION, args)
     let parsed = match parsed_res {
         .Ok(v) => v
         .Err(u) => return cli.report(move u)
     }
 
-    let global = modelvault.ops.GlobalOptions {
+    let global = clot.ops.GlobalOptions {
         json: parsed.json,
         config: parsed.config,
         index: parsed.index,
@@ -261,7 +261,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
         verbose: parsed.verbose,
     }
 
-    let exec_res: Result<u8, modelvault.model.ModelVaultError> = try {
+    let exec_res: Result<u8, clot.model.ClotError> = try {
         match parsed.cmd {
             .Scan {
                 paths,
@@ -278,7 +278,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 interval_ms,
                 max_cycles,
             } => {
-                let opts = modelvault.ops.ScanOptions {
+                let opts = clot.ops.ScanOptions {
                     paths,
                     ollama_dir,
                     lmstudio_dir,
@@ -294,14 +294,14 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     max_cycles,
                 }
                 let res = if watch {
-                    modelvault.ops.run_scan_watch(opts, global)?
+                    clot.ops.run_scan_watch(opts, global)?
                 } else {
-                    modelvault.ops.run_scan(opts, global)?
+                    clot.ops.run_scan(opts, global)?
                 }
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_scan_human(res))
+                    write_stdout_text(clot.ops.format_scan_human(res))
                 }
             }
             .List {
@@ -312,7 +312,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 min_size,
                 sort,
             } => {
-                let opts = modelvault.ops.ListOptions {
+                let opts = clot.ops.ListOptions {
                     paths,
                     live,
                     engine,
@@ -320,11 +320,11 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     min_size,
                     sort,
                 }
-                let res = modelvault.ops.run_list(opts, global)?
+                let res = clot.ops.run_list(opts, global)?
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_list_human(res))
+                    write_stdout_text(clot.ops.format_list_human(res))
                 }
             }
             .Duplicates {
@@ -332,16 +332,16 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 live,
                 concurrency,
             } => {
-                let opts = modelvault.ops.DuplicatesOptions {
+                let opts = clot.ops.DuplicatesOptions {
                     paths,
                     live,
                     concurrency,
                 }
-                let res = modelvault.ops.run_duplicates(opts, global)?
+                let res = clot.ops.run_duplicates(opts, global)?
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_duplicates_human(res))
+                    write_stdout_text(clot.ops.format_duplicates_human(res))
                 }
             }
             .Inspect {
@@ -351,41 +351,41 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 batch,
                 tensors,
             } => {
-                let opts = modelvault.ops.InspectOptions {
+                let opts = clot.ops.InspectOptions {
                     target,
                     ctx,
                     kv_bits,
                     batch,
                     tensors,
                 }
-                let res = modelvault.ops.run_inspect_any(opts, global)?
+                let res = clot.ops.run_inspect_any(opts, global)?
                 match res {
                     .Gguf { res: g } => {
                         if global.json {
                             emit_json_payload(g)
                         } else {
-                            write_stdout_text(modelvault.ops.format_inspect_human(g))
+                            write_stdout_text(clot.ops.format_inspect_human(g))
                         }
                     }
                     .Safetensors { res: s } => {
                         if global.json {
                             emit_json_payload(s)
                         } else {
-                            write_stdout_text(modelvault.ops.format_safetensors_inspect_human(s))
+                            write_stdout_text(clot.ops.format_safetensors_inspect_human(s))
                         }
                     }
                     .Onnx { res: o } => {
                         if global.json {
                             emit_json_payload(o)
                         } else {
-                            write_stdout_text(modelvault.ops.format_onnx_inspect_human(o))
+                            write_stdout_text(clot.ops.format_onnx_inspect_human(o))
                         }
                     }
                     .Package { res: p } => {
                         if global.json {
                             emit_json_payload(p)
                         } else {
-                            write_stdout_text(modelvault.ops.format_package_inspect_human(p))
+                            write_stdout_text(clot.ops.format_package_inspect_human(p))
                         }
                     }
                 }
@@ -395,16 +395,16 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 live,
                 concurrency,
             } => {
-                let opts = modelvault.ops.StorageOptions {
+                let opts = clot.ops.StorageOptions {
                     paths,
                     live,
                     concurrency,
                 }
-                let res = modelvault.ops.run_storage(opts, global)?
+                let res = clot.ops.run_storage(opts, global)?
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_storage_human(res))
+                    write_stdout_text(clot.ops.format_storage_human(res))
                 }
             }
             .Verify {
@@ -415,7 +415,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 interval_ms,
                 max_cycles,
             } => {
-                let opts = modelvault.ops.VerifyOptions {
+                let opts = clot.ops.VerifyOptions {
                     target,
                     all,
                     quick,
@@ -424,15 +424,15 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     max_cycles,
                 }
                 let res = if watch {
-                    modelvault.ops.run_verify_watch(opts, global)?
+                    clot.ops.run_verify_watch(opts, global)?
                 } else {
-                    modelvault.ops.run_verify(opts, global)?
+                    clot.ops.run_verify(opts, global)?
                 }
-                let code = modelvault.ops.verify_exit_code(res)
+                let code = clot.ops.verify_exit_code(res)
                 let io_rc = if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_verify_human(res))
+                    write_stdout_text(clot.ops.format_verify_human(res))
                 }
                 if io_rc != 0 { io_rc } else { code }
             }
@@ -440,16 +440,16 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 paths,
                 min_free_bytes,
             } => {
-                let opts = modelvault.ops.DoctorOptions {
+                let opts = clot.ops.DoctorOptions {
                     paths,
                     min_free_bytes,
                 }
-                let res = modelvault.ops.run_doctor(opts, global)
-                let code = modelvault.ops.doctor_exit_code(res)
+                let res = clot.ops.run_doctor(opts, global)
+                let code = clot.ops.doctor_exit_code(res)
                 let io_rc = if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.ops.format_doctor_human(res))
+                    write_stdout_text(clot.ops.format_doctor_human(res))
                 }
                 if io_rc != 0 { io_rc } else { code }
             }
@@ -467,7 +467,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 blake3,
                 concurrency,
             } => {
-                let opts = modelvault.migrate.ShareOptions {
+                let opts = clot.migrate.ShareOptions {
                     paths,
                     live,
                     dry_run,
@@ -481,22 +481,22 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     blake3,
                     concurrency,
                 }
-                let res = modelvault.migrate.run_share(opts, global)?
-                let code = modelvault.migrate.share_exit_code(res)
+                let res = clot.migrate.run_share(opts, global)?
+                let code = clot.migrate.share_exit_code(res)
                 let io_rc = if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.migrate.format_share_human(res))
+                    write_stdout_text(clot.migrate.format_share_human(res))
                 }
                 if io_rc != 0 { io_rc } else { code }
             }
             .Rollback { tx_id } => {
-                let opts = modelvault.migrate.RollbackOptions { tx_id }
-                let res = modelvault.migrate.run_rollback(opts, global)?
+                let opts = clot.migrate.RollbackOptions { tx_id }
+                let res = clot.migrate.run_rollback(opts, global)?
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.migrate.format_rollback_human(res))
+                    write_stdout_text(clot.migrate.format_rollback_human(res))
                 }
             }
             .Move {
@@ -510,7 +510,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                 allow_partial_shard,
                 reserve_bytes,
             } => {
-                let opts = modelvault.migrate.MoveOptions {
+                let opts = clot.migrate.MoveOptions {
                     source,
                     destination,
                     dry_run,
@@ -521,45 +521,45 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     allow_partial_shard,
                     reserve_bytes,
                 }
-                let res = modelvault.migrate.run_move(opts, global)?
+                let res = clot.migrate.run_move(opts, global)?
                 if global.json {
                     emit_json_payload(res)
                 } else {
-                    write_stdout_text(modelvault.migrate.format_move_human(res))
+                    write_stdout_text(clot.migrate.format_move_human(res))
                 }
             }
             .Config { sub } => {
                 match sub {
                     .Init { force } => {
-                        let res = modelvault.ops.run_config_init(modelvault.ops.ConfigInitOptions { force }, global)?
+                        let res = clot.ops.run_config_init(clot.ops.ConfigInitOptions { force }, global)?
                         if global.json {
                             emit_json_payload(res)
                         } else {
-                            write_stdout_text(modelvault.ops.format_config_init_human(res))
+                            write_stdout_text(clot.ops.format_config_init_human(res))
                         }
                     }
                     .Show => {
-                        let res = modelvault.ops.run_config_show(global)?
+                        let res = clot.ops.run_config_show(global)?
                         if global.json {
                             emit_json_payload(res)
                         } else {
-                            write_stdout_text(modelvault.ops.format_config_show_human(res))
+                            write_stdout_text(clot.ops.format_config_show_human(res))
                         }
                     }
                     .AddDir { path } => {
-                        let res = modelvault.ops.run_config_add_dir(modelvault.ops.ConfigAddDirOptions { path }, global)?
+                        let res = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path }, global)?
                         if global.json {
                             emit_json_payload(res)
                         } else {
-                            write_stdout_text(modelvault.ops.format_config_add_dir_human(res))
+                            write_stdout_text(clot.ops.format_config_add_dir_human(res))
                         }
                     }
                     .Validate => {
-                        let res = modelvault.ops.run_config_validate(global)?
+                        let res = clot.ops.run_config_validate(global)?
                         if global.json {
                             emit_json_payload(res)
                         } else {
-                            write_stdout_text(modelvault.ops.format_config_validate_human(res))
+                            write_stdout_text(clot.ops.format_config_validate_human(res))
                         }
                     }
                 }
@@ -570,7 +570,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     match exec_res {
         .Ok(code) => code
         .Err(err) => {
-            std.sys.Stdio.eprintln("modelvault: ${err.message()}")
+            std.sys.Stdio.eprintln("clot: ${err.message()}")
             1
         }
     }

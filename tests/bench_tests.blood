@@ -1,4 +1,4 @@
-namespace modelvault.tests
+namespace clot.tests
 
 // Pure `needs`-free CPU & in-memory benchmark kernels for `blood bench`.
 //Covers Metric 2 (XXH64, BLAKE3, SHA-256), Metric 4 (VaultIndex JSON encode/decode),
@@ -108,8 +108,8 @@ priv fn bench_make_gguf_v3_buffer() -> std.bytes.Bytes {
     b
 }
 
-priv fn bench_sample_gguf_summary() -> modelvault.model.GgufSummary {
-    modelvault.model.GgufSummary {
+priv fn bench_sample_gguf_summary() -> clot.model.GgufSummary {
+    clot.model.GgufSummary {
         version: 3,
         tensor_count: 32,
         kv_count: 10,
@@ -129,14 +129,14 @@ priv fn bench_sample_gguf_summary() -> modelvault.model.GgufSummary {
         total_tensor_bytes: 4_920_733_696,
         estimated_params: 8_030_000_000,
         quant_breakdown: [
-            modelvault.model.QuantBucket {
-                kind: modelvault.model.QuantKind.Q4_K,
+            clot.model.QuantBucket {
+                kind: clot.model.QuantKind.Q4_K,
                 tensor_count: 24,
                 elements: 7_500_000_000,
                 bytes: 4_218_750_000,
             },
-            modelvault.model.QuantBucket {
-                kind: modelvault.model.QuantKind.F32,
+            clot.model.QuantBucket {
+                kind: clot.model.QuantKind.F32,
                 tensor_count: 8,
                 elements: 530_000_000,
                 bytes: 701_983_696,
@@ -145,11 +145,11 @@ priv fn bench_sample_gguf_summary() -> modelvault.model.GgufSummary {
     }
 }
 
-priv fn bench_make_vault_index(count: u64) -> modelvault.model.VaultIndex {
-    let entries: Vec<modelvault.model.ModelEntry> = Vec.with_capacity(count)
+priv fn bench_make_vault_index(count: u64) -> clot.model.VaultIndex {
+    let entries: Vec<clot.model.ModelEntry> = Vec.with_capacity(count)
     for i in 0..count {
         let b3 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        entries.push(modelvault.model.ModelEntry {
+        entries.push(clot.model.ModelEntry {
             id: "blake3:$b3",
             path: "/synthetic/models/org_$i/model_${i}.gguf",
             resolved_path: .None,
@@ -157,15 +157,15 @@ priv fn bench_make_vault_index(count: u64) -> modelvault.model.VaultIndex {
             size_bytes: 4_920_733_696 + i * 4096,
             modified_ns: 1_700_000_000_000_000_000,
             changed_ns: 1_700_000_000_000_000_000,
-            identity: modelvault.model.FileIdentity {
+            identity: clot.model.FileIdentity {
                 dev: 64,
                 inode_low: 1000 + i,
                 inode_high: 0,
                 nlink: 1,
             },
-            engine: modelvault.model.EngineKind.LlamaCpp,
+            engine: clot.model.EngineKind.LlamaCpp,
             extra_engines: [],
-            format: modelvault.model.ModelFormat.Gguf,
+            format: clot.model.ModelFormat.Gguf,
             model_name: "bench-model-$i",
             tag_or_revision: "Q4_K_M",
             prefilter_xxh64: .Some("0123456789abcdef"),
@@ -173,13 +173,13 @@ priv fn bench_make_vault_index(count: u64) -> modelvault.model.VaultIndex {
             sha256: .None,
             expected_sha256: .None,
             gguf: .Some(bench_sample_gguf_summary()),
-            memory_estimate: .Some(modelvault.model.MemoryEstimate {
+            memory_estimate: .Some(clot.model.MemoryEstimate {
                 weights_bytes: 4_920_733_696,
                 kv_cache_bytes: 1_073_741_824,
                 kv_cache_exact: true,
                 runtime_overhead_bytes: 760_508_825,
                 total_bytes: 6_754_984_345,
-                assumptions: modelvault.model.MemoryAssumptions {
+                assumptions: clot.model.MemoryAssumptions {
                     context_len: 8192,
                     context_from_metadata: true,
                 },
@@ -187,14 +187,14 @@ priv fn bench_make_vault_index(count: u64) -> modelvault.model.VaultIndex {
         })
     }
 
-    modelvault.model.VaultIndex {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    clot.model.VaultIndex {
+        schema_version: clot.index.SCHEMA_VERSION,
         created_at_ns: 1_700_000_000_000_000_000,
         updated_at_ns: 1_700_000_100_000_000_000,
         roots: [
-            modelvault.model.RootRecord {
+            clot.model.RootRecord {
                 path: "/synthetic/models",
-                engine: modelvault.model.EngineKind.LlamaCpp,
+                engine: clot.model.EngineKind.LlamaCpp,
                 exists: true,
                 files_found: count,
             },
@@ -211,7 +211,7 @@ priv fn bench_run_index_json(mut b: std.perf.Bencher, count: u64) -> u64 {
     let acc: u64 = 0
     while b.step() {
         let encoded = std.json.encode_pretty(idx)
-        let dec = try std.json.decode<modelvault.model.VaultIndex>(encoded)
+        let dec = try std.json.decode<clot.model.VaultIndex>(encoded)
         if dec is .Ok(parsed) {
             acc = acc.wrapping_add(parsed.entries.len().black_box())
         }
@@ -260,17 +260,17 @@ pub fn bench_sha256_1mb(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_gguf_parse_header(mut b: std.perf.Bencher) -> u64 {
     let buf = bench_make_gguf_v3_buffer()
     let view = buf.view_of()
-    let header_bytes = match try modelvault.gguf.parse_gguf_bytes(view, "bench.gguf", false) {
+    let header_bytes = match try clot.gguf.parse_gguf_bytes(view, "bench.gguf", false) {
         .Ok(p) => p.summary.data_offset
         .Err(_) => buf.len()
     }
     b.set_bytes_per_iter(header_bytes)
     let acc: u64 = 0
     while b.step() {
-        let res = try modelvault.gguf.parse_gguf_bytes(view, "bench.gguf", true)
+        let res = try clot.gguf.parse_gguf_bytes(view, "bench.gguf", true)
         if res is .Ok(parsed) {
-            let assump = modelvault.gguf.default_assumptions(parsed.summary)
-            let est = modelvault.gguf.estimate_memory(parsed.summary, assump)
+            let assump = clot.gguf.default_assumptions(parsed.summary)
+            let est = clot.gguf.estimate_memory(parsed.summary, assump)
             acc = acc.wrapping_add(est.total_bytes.black_box())
         }
     }
@@ -293,16 +293,16 @@ test "M4 bench kernels smoke verification" {
     let _s = std.crypto.sha256(buf.view_of())
 
     let gguf_buf = bench_make_gguf_v3_buffer()
-    let parsed = modelvault.gguf.parse_gguf_bytes(gguf_buf.view_of(), "smoke.gguf", true)?
+    let parsed = clot.gguf.parse_gguf_bytes(gguf_buf.view_of(), "smoke.gguf", true)?
     assert parsed.summary.version == 3
     assert parsed.summary.tensor_count == 32
     assert parsed.summary.vocab_size == .Some(512)
-    let assump = modelvault.gguf.default_assumptions(parsed.summary)
-    let est = modelvault.gguf.estimate_memory(parsed.summary, assump)
+    let assump = clot.gguf.default_assumptions(parsed.summary)
+    let est = clot.gguf.estimate_memory(parsed.summary, assump)
     assert est.kv_cache_exact
 
     let idx = bench_make_vault_index(10)
     let enc = std.json.encode_pretty(idx)
-    let dec = std.json.decode<modelvault.model.VaultIndex>(enc)?
+    let dec = std.json.decode<clot.model.VaultIndex>(enc)?
     assert dec.entries.len() == 10
 }

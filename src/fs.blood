@@ -1,4 +1,4 @@
-namespace modelvault.fs
+namespace clot.fs
 
 // Iterative symlink-safe directory traversal, FaultFs failure-injection layer,
 // and StorageInfo service.
@@ -21,14 +21,14 @@ pub struct WalkEntry {
     pub size_bytes: u64
     pub modified_ns: i64
     pub changed_ns: i64
-    pub identity: modelvault.model.FileIdentity
+    pub identity: clot.model.FileIdentity
 }
 
 /// Output of `walk_tree`, including non-fatal traversal diagnostics.
 @derive(Eq, Show)
 pub struct WalkResult {
     pub entries: Vec<WalkEntry>
-    pub diagnostics: Vec<modelvault.model.ScanDiagnostic>
+    pub diagnostics: Vec<clot.model.ScanDiagnostic>
     pub dirs_visited: u64
 }
 
@@ -36,10 +36,10 @@ struct WalkFrame {
     is_exit: bool
     path: str
     depth: u64
-    id_key: Option<modelvault.model.FileIdKey>
+    id_key: Option<clot.model.FileIdKey>
 }
 
-priv fn contains_id(ids: [modelvault.model.FileIdKey], target: modelvault.model.FileIdKey) -> bool {
+priv fn contains_id(ids: [clot.model.FileIdKey], target: clot.model.FileIdKey) -> bool {
     for i in 0..ids.len() {
         if ids[i] == target {
             return true
@@ -48,16 +48,16 @@ priv fn contains_id(ids: [modelvault.model.FileIdKey], target: modelvault.model.
     false
 }
 
-priv fn diag_warning(move code: str, move path: str, move message: str) -> modelvault.model.ScanDiagnostic {
-    modelvault.model.ScanDiagnostic {
-        severity: modelvault.model.DiagnosticSeverity.Warning,
+priv fn diag_warning(move code: str, move path: str, move message: str) -> clot.model.ScanDiagnostic {
+    clot.model.ScanDiagnostic {
+        severity: clot.model.DiagnosticSeverity.Warning,
         code,
         path,
         message,
     }
 }
 
-priv fn classify_io_diagnostic(err: std.sys.IoError, fallback_path: str) -> modelvault.model.ScanDiagnostic {
+priv fn classify_io_diagnostic(err: std.sys.IoError, fallback_path: str) -> clot.model.ScanDiagnostic {
     let p = if err.path.is_empty() { fallback_path.clone() } else { err.path.clone() }
     match err.kind {
         .Denied | .NotPermitted => diag_warning("permission_denied", move p, "permission denied: ${err.kind.message()}")
@@ -83,7 +83,7 @@ priv fn resolve_symlink_target(path: str) -> Option<str> needs { std.sys.Fs } {
 /// true symlink cycles separately from `visited_dirs` for silent DAG deduplication.
 pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.Fs } {
     let entries: Vec<WalkEntry> = []
-    let diagnostics: Vec<modelvault.model.ScanDiagnostic> = []
+    let diagnostics: Vec<clot.model.ScanDiagnostic> = []
     let dirs_visited: u64 = 0
     let max_entries_warned = false
 
@@ -112,7 +112,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                 size_bytes: root_stat.len,
                 modified_ns: root_stat.modified.ns,
                 changed_ns: root_stat.changed.ns,
-                identity: modelvault.model.FileIdentity.from_stat(root_stat),
+                identity: clot.model.FileIdentity.from_stat(root_stat),
             })
             return WalkResult { entries, diagnostics, dirs_visited }
         }
@@ -139,7 +139,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                     size_bytes: tst.len,
                                     modified_ns: tst.modified.ns,
                                     changed_ns: tst.changed.ns,
-                                    identity: modelvault.model.FileIdentity.from_stat(tst),
+                                    identity: clot.model.FileIdentity.from_stat(tst),
                                 })
                             }
                             return WalkResult { entries, diagnostics, dirs_visited }
@@ -151,7 +151,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                     is_exit: false,
                                     path: canon_dir,
                                     depth: 0,
-                                    id_key: modelvault.model.FileIdKey.from_stat(tst),
+                                    id_key: clot.model.FileIdKey.from_stat(tst),
                                 })
                             } else {
                                 return WalkResult { entries, diagnostics, dirs_visited }
@@ -167,14 +167,14 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                 is_exit: false,
                 path: root.clone(),
                 depth: 0,
-                id_key: modelvault.model.FileIdKey.from_stat(root_stat),
+                id_key: clot.model.FileIdKey.from_stat(root_stat),
             })
         }
         _ => { return WalkResult { entries, diagnostics, dirs_visited } }
     }
 
-    let ancestor_ids: Vec<modelvault.model.FileIdKey> = []
-    let visited_dirs: Set<modelvault.model.FileIdKey> = Set.new()
+    let ancestor_ids: Vec<clot.model.FileIdKey> = []
+    let visited_dirs: Set<clot.model.FileIdKey> = Set.new()
 
     while !stack.is_empty() {
         if max_entries_warned {
@@ -249,7 +249,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                         .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
                         .Ok(cst) => {
                             if cst.kind is .Dir {
-                                let ck = modelvault.model.FileIdKey.from_stat(cst)
+                                let ck = clot.model.FileIdKey.from_stat(cst)
                                 if ck is .Some(k) {
                                     if contains_id(ancestor_ids.view_of(), k) {
                                         diagnostics.push(diag_warning("symlink_loop", child_path, "directory cycle detected"))
@@ -273,7 +273,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                     .Err(e) => diagnostics.push(classify_io_diagnostic(e, child_path))
                                     .Ok(tst) => {
                                         if tst.kind is .Dir {
-                                            let tk = modelvault.model.FileIdKey.from_stat(tst)
+                                            let tk = clot.model.FileIdKey.from_stat(tst)
                                             if tk is .Some(k) {
                                                 if contains_id(ancestor_ids.view_of(), k) {
                                                     diagnostics.push(diag_warning("symlink_loop", child_path, "symbolic link loop to ancestor directory"))
@@ -307,7 +307,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                             match tst.kind {
                                 .Dir => {
                                     if !options.follow_dir_symlinks { continue }
-                                    let tk = modelvault.model.FileIdKey.from_stat(tst)
+                                    let tk = clot.model.FileIdKey.from_stat(tst)
                                     if tk is .Some(k) {
                                         if contains_id(ancestor_ids.view_of(), k) {
                                             diagnostics.push(diag_warning("symlink_loop", child_path, "symbolic link loop to ancestor directory"))
@@ -344,7 +344,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                         size_bytes: tst.len,
                                         modified_ns: tst.modified.ns,
                                         changed_ns: tst.changed.ns,
-                                        identity: modelvault.model.FileIdentity.from_stat(tst),
+                                        identity: clot.model.FileIdentity.from_stat(tst),
                                     })
                                 }
                                 _ => {}
@@ -371,7 +371,7 @@ pub fn walk_tree(root: str, options: WalkOptions) -> WalkResult needs { std.sys.
                                 size_bytes: fst.len,
                                 modified_ns: fst.modified.ns,
                                 changed_ns: fst.changed.ns,
-                                identity: modelvault.model.FileIdentity.from_stat(fst),
+                                identity: clot.model.FileIdentity.from_stat(fst),
                             })
                         }
                     }
@@ -486,8 +486,8 @@ priv fn rule_matches(rule: FaultRule, path: str, op: FaultOp) -> bool {
         || (rule.op is .Write && op is .Link)
     if !op_ok { return false }
     if rule.match_prefix.is_empty() { return true }
-    let norm_path = modelvault.model.normalize_slashes(path)
-    let norm_prefix = modelvault.model.normalize_slashes(rule.match_prefix)
+    let norm_path = clot.model.normalize_slashes(path)
+    let norm_prefix = clot.model.normalize_slashes(rule.match_prefix)
     norm_path.starts_with(norm_prefix)
 }
 
@@ -894,17 +894,17 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
 
 /// Filesystem capacity query service (zero-FFI host layer + deterministic test layer).
 pub shareable service StorageInfo default StorageInfo.Host {
-    fn disk_space(path: str) -> modelvault.model.DiskSpace fails { std.sys.IoError };
+    fn disk_space(path: str) -> clot.model.DiskSpace fails { std.sys.IoError };
 }
 
-pub layer StorageInfo.Fixed(space: modelvault.model.DiskSpace): StorageInfo {
-    fn disk_space(_path: str) -> modelvault.model.DiskSpace {
+pub layer StorageInfo.Fixed(space: clot.model.DiskSpace): StorageInfo {
+    fn disk_space(_path: str) -> clot.model.DiskSpace {
         space
     }
 }
 
-priv fn unavailable_disk_space() -> modelvault.model.DiskSpace {
-    modelvault.model.DiskSpace {
+priv fn unavailable_disk_space() -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
         available: false,
         total_bytes: 0,
         free_bytes: 0,
@@ -973,7 +973,7 @@ priv fn is_capacity_pct_token(tok: str) -> bool {
 
 /// Parse a single POSIX `df -Pk` data row anchored from the `Capacity%` column,
 /// returning `unavailable` on malformed lines or `u64` byte overflow.
-pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
+pub fn parse_df_pk_line(line: str) -> clot.model.DiskSpace {
     let tokens = split_ws_tokens(line)
     let cap_idx: Option<u64> = .None
     let i = tokens.len()
@@ -1008,7 +1008,7 @@ pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
     let .Some(available_bytes) = (try std.u64.checked_mul(avail_blocks, 1024)).ok() else {
         return unavailable_disk_space()
     }
-    modelvault.model.DiskSpace {
+    clot.model.DiskSpace {
         available: true,
         total_bytes,
         free_bytes,
@@ -1018,7 +1018,7 @@ pub fn parse_df_pk_line(line: str) -> modelvault.model.DiskSpace {
 
 /// Extract an uppercase ASCII drive letter from a Windows drive or extended-length path (`\\?\C:\...`).
 pub fn win_drive_letter(path: str) -> Option<u8> {
-    let p = modelvault.model.strip_win_extended_prefix(path)
+    let p = clot.model.strip_win_extended_prefix(path)
     if p.len() >= 2 && p.byte(1) == ':' {
         let c = p.byte(0)
         let is_upper = c >= 'A' && c <= 'Z'
@@ -1034,7 +1034,7 @@ pub fn win_drive_letter(path: str) -> Option<u8> {
 }
 
 /// Parse Windows `[System.IO.DriveInfo]` output (`<TotalSize> <TotalFreeSpace> <AvailableFreeSpace>`).
-pub fn parse_win_driveinfo_line(line: str) -> modelvault.model.DiskSpace {
+pub fn parse_win_driveinfo_line(line: str) -> clot.model.DiskSpace {
     let tokens = split_ws_tokens(line)
     if tokens.len() < 3 {
         return unavailable_disk_space()
@@ -1048,7 +1048,7 @@ pub fn parse_win_driveinfo_line(line: str) -> modelvault.model.DiskSpace {
     let .Some(available_bytes) = (try std.num.parse_u64(tokens[2])).ok() else {
         return unavailable_disk_space()
     }
-    modelvault.model.DiskSpace {
+    clot.model.DiskSpace {
         available: true,
         total_bytes,
         free_bytes,
@@ -1056,7 +1056,7 @@ pub fn parse_win_driveinfo_line(line: str) -> modelvault.model.DiskSpace {
     }
 }
 
-priv fn run_powershell_driveinfo(exe: str, letter: u8) -> modelvault.model.DiskSpace needs { std.sys.Process } {
+priv fn run_powershell_driveinfo(exe: str, letter: u8) -> clot.model.DiskSpace needs { std.sys.Process } {
     // `letter` is strictly validated as ASCII 'A'..'Z' by `win_drive_letter`.
     let db = std.bytes.Bytes.with_capacity(1)
     db.push_byte(letter)
@@ -1080,7 +1080,7 @@ priv fn run_powershell_driveinfo(exe: str, letter: u8) -> modelvault.model.DiskS
 }
 
 pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
-    fn disk_space(path: str) -> modelvault.model.DiskSpace {
+    fn disk_space(path: str) -> clot.model.DiskSpace {
         let target = find_existing_ancestor(path)
         if target.is_empty() {
             return unavailable_disk_space()

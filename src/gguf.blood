@@ -1,4 +1,4 @@
-namespace modelvault.gguf
+namespace clot.gguf
 
 // Streaming GGUF v1/v2/v3 parser and explicit-assumption memory estimator.
 // Bounded 64 KiB read-ahead window via Fs.open(ReadNonBlock) + Fs.stat_fd + Fs.read_at
@@ -22,7 +22,7 @@ pub struct TensorRecord {
     pub name: str
     pub n_dims: u32
     pub dims: Vec<u64>
-    pub kind: modelvault.model.QuantKind
+    pub kind: clot.model.QuantKind
     pub offset: u64
     pub elements: u64
     pub bytes: u64
@@ -31,28 +31,28 @@ pub struct TensorRecord {
 /// Complete GGUF inspection payload (summary + optional tensor table).
 @derive(Eq, Show, std.Json)
 pub struct GgufInspectResult {
-    pub summary: modelvault.model.GgufSummary
+    pub summary: clot.model.GgufSummary
     pub tensors: Vec<TensorRecord>
 }
 
 service GgufSource {
-    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError };
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError };
 }
 
 layer FileGgufSource(move fd: std.os.Fd, path: str): GgufSource needs { std.sys.Fs } {
     defer std.sys.Fs.close_quiet(move fd)
 
-    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+    fn read_chunk(at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError } {
         std.sys.Fs.read_at(fd, at, len, mut into) catch {
             std.sys.IoError { kind, path: ep } => {
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
             }
         }
     }
 }
 
 layer DummyGgufSource: GgufSource {
-    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { modelvault.model.ModelVaultError } {
+    fn read_chunk(_at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { clot.model.ClotError } {
         0
     }
 }
@@ -83,34 +83,34 @@ struct SkipFrame {
     remaining: u64
 }
 
-priv fn malformed(path: str, offset: u64, move reason: str) -> modelvault.model.ModelVaultError {
-    modelvault.model.ModelVaultError.MalformedGguf {
+priv fn malformed(path: str, offset: u64, move reason: str) -> clot.model.ClotError {
+    clot.model.ClotError.MalformedGguf {
         path: path.clone(),
         offset,
         reason,
     }
 }
 
-priv fn unsupported(path: str, move detail: str) -> modelvault.model.ModelVaultError {
-    modelvault.model.ModelVaultError.UnsupportedGguf {
+priv fn unsupported(path: str, move detail: str) -> clot.model.ClotError {
+    clot.model.ClotError.UnsupportedGguf {
         path: path.clone(),
         detail,
     }
 }
 
-priv fn add_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { modelvault.model.ModelVaultError } {
+priv fn add_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { clot.model.ClotError } {
     std.u64.checked_add(a, b) catch {
         std.Overflow { .. } => fail malformed(path, offset, reason.clone())
     }
 }
 
-priv fn mul_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { modelvault.model.ModelVaultError } {
+priv fn mul_u64(a: u64, b: u64, path: str, offset: u64, reason: str) -> u64 fails { clot.model.ClotError } {
     std.u64.checked_mul(a, b) catch {
         std.Overflow { .. } => fail malformed(path, offset, reason.clone())
     }
 }
 
-priv fn ensure_window(mut r: StreamReader, needed: u64) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn ensure_window(mut r: StreamReader, needed: u64) needs { GgufSource } fails { clot.model.ClotError } {
     if needed > READ_WINDOW_BYTES {
         fail malformed(r.path, r.pos, "internal window read exceeds READ_WINDOW_BYTES")
     }
@@ -143,7 +143,7 @@ priv fn ensure_window(mut r: StreamReader, needed: u64) needs { GgufSource } fai
     }
 }
 
-priv fn skip_bytes(mut r: StreamReader, n: u64) fails { modelvault.model.ModelVaultError } {
+priv fn skip_bytes(mut r: StreamReader, n: u64) fails { clot.model.ClotError } {
     let end_pos = add_u64(r.pos, n, r.path, r.pos, "skip offset overflow")?
     if end_pos > MAX_METADATA_BYTES {
         fail malformed(r.path, r.pos, "metadata skip exceeds MAX_METADATA_BYTES ($MAX_METADATA_BYTES)")
@@ -154,7 +154,7 @@ priv fn skip_bytes(mut r: StreamReader, n: u64) fails { modelvault.model.ModelVa
     r.pos = end_pos
 }
 
-priv fn read_u8(mut r: StreamReader, slice_bytes: [u8]) -> u8 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_u8(mut r: StreamReader, slice_bytes: [u8]) -> u8 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 1)?
     let v = if r.use_slice {
         slice_bytes[r.pos]
@@ -165,7 +165,7 @@ priv fn read_u8(mut r: StreamReader, slice_bytes: [u8]) -> u8 needs { GgufSource
     v
 }
 
-priv fn read_u16_le(mut r: StreamReader, slice_bytes: [u8]) -> u16 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_u16_le(mut r: StreamReader, slice_bytes: [u8]) -> u16 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 2)?
     let v = if r.use_slice {
         std.bytes.load_u16_le(slice_bytes, r.pos)
@@ -176,7 +176,7 @@ priv fn read_u16_le(mut r: StreamReader, slice_bytes: [u8]) -> u16 needs { GgufS
     v
 }
 
-priv fn read_u32_le(mut r: StreamReader, slice_bytes: [u8]) -> u32 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_u32_le(mut r: StreamReader, slice_bytes: [u8]) -> u32 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 4)?
     let v = if r.use_slice {
         std.bytes.load_u32_le(slice_bytes, r.pos)
@@ -187,7 +187,7 @@ priv fn read_u32_le(mut r: StreamReader, slice_bytes: [u8]) -> u32 needs { GgufS
     v
 }
 
-priv fn read_i32_le(mut r: StreamReader, slice_bytes: [u8]) -> i32 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_i32_le(mut r: StreamReader, slice_bytes: [u8]) -> i32 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 4)?
     let v = if r.use_slice {
         std.bytes.load_i32_le(slice_bytes, r.pos)
@@ -198,7 +198,7 @@ priv fn read_i32_le(mut r: StreamReader, slice_bytes: [u8]) -> i32 needs { GgufS
     v
 }
 
-priv fn read_u64_le(mut r: StreamReader, slice_bytes: [u8]) -> u64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_u64_le(mut r: StreamReader, slice_bytes: [u8]) -> u64 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 8)?
     let v = if r.use_slice {
         std.bytes.load_u64_le(slice_bytes, r.pos)
@@ -209,7 +209,7 @@ priv fn read_u64_le(mut r: StreamReader, slice_bytes: [u8]) -> u64 needs { GgufS
     v
 }
 
-priv fn read_i64_le(mut r: StreamReader, slice_bytes: [u8]) -> i64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_i64_le(mut r: StreamReader, slice_bytes: [u8]) -> i64 needs { GgufSource } fails { clot.model.ClotError } {
     ensure_window(mut r, 8)?
     let v = if r.use_slice {
         std.bytes.load_i64_le(slice_bytes, r.pos)
@@ -220,7 +220,7 @@ priv fn read_i64_le(mut r: StreamReader, slice_bytes: [u8]) -> i64 needs { GgufS
     v
 }
 
-priv fn read_len(mut r: StreamReader, slice_bytes: [u8], version: u32) -> u64 needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_len(mut r: StreamReader, slice_bytes: [u8], version: u32) -> u64 needs { GgufSource } fails { clot.model.ClotError } {
     if version == 1 {
         let v = read_u32_le(mut r, slice_bytes)?
         v.to_u64()
@@ -229,7 +229,7 @@ priv fn read_len(mut r: StreamReader, slice_bytes: [u8], version: u32) -> u64 ne
     }
 }
 
-priv fn read_utf8_string(mut r: StreamReader, slice_bytes: [u8], version: u32, max_len: u64, mut scratch: std.bytes.Bytes) -> str needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_utf8_string(mut r: StreamReader, slice_bytes: [u8], version: u32, max_len: u64, mut scratch: std.bytes.Bytes) -> str needs { GgufSource } fails { clot.model.ClotError } {
     let str_off = r.pos
     let slen = read_len(mut r, slice_bytes, version)?
     if slen > max_len {
@@ -274,7 +274,7 @@ priv fn read_utf8_string(mut r: StreamReader, slice_bytes: [u8], version: u32, m
     }
 }
 
-priv fn skip_string(mut r: StreamReader, slice_bytes: [u8], version: u32) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn skip_string(mut r: StreamReader, slice_bytes: [u8], version: u32) needs { GgufSource } fails { clot.model.ClotError } {
     let str_off = r.pos
     let slen = read_len(mut r, slice_bytes, version)?
     if slen > MAX_STRING_LEN {
@@ -308,7 +308,7 @@ priv fn skip_array_payload(
     elem_type: u32,
     arr_len: u64,
     start_off: u64,
-) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+) needs { GgufSource } fails { clot.model.ClotError } {
     let len_field_size: u64 = if version == 1 { 4 } else { 8 }
     let scalar_sz = scalar_type_size(elem_type)
     if scalar_sz > 0 {
@@ -386,7 +386,7 @@ priv fn skip_array_payload(
     }
 }
 
-priv fn skip_value(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn skip_value(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) needs { GgufSource } fails { clot.model.ClotError } {
     let scalar_sz = scalar_type_size(vtype)
     if scalar_sz > 0 {
         skip_bytes(mut r, scalar_sz)?
@@ -405,7 +405,7 @@ priv fn skip_value(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: 
     fail malformed(r.path, start_off, "unknown GGUF metadata value type $vtype")
 }
 
-priv fn read_int_as_u64(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) -> Option<u64> needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+priv fn read_int_as_u64(mut r: StreamReader, slice_bytes: [u8], version: u32, vtype: u32, start_off: u64) -> Option<u64> needs { GgufSource } fails { clot.model.ClotError } {
     match vtype {
         4 => {
             let v = read_u32_le(mut r, slice_bytes)?
@@ -454,7 +454,7 @@ priv fn is_arch_param_key(key: str) -> bool {
         || key.ends_with(".attention.value_length")
 }
 
-priv fn apply_arch_kv(mut summary: modelvault.model.GgufSummary, key: str, val: u64) {
+priv fn apply_arch_kv(mut summary: clot.model.GgufSummary, key: str, val: u64) {
     if summary.architecture.is_empty() { return }
     let arch = summary.architecture.clone()
     if key == "${arch}.context_length" {
@@ -518,8 +518,8 @@ priv fn file_type_label(ftype: u32) -> str {
 }
 
 priv fn record_quant_bucket(
-    mut buckets: Vec<modelvault.model.QuantBucket>,
-    kind: modelvault.model.QuantKind,
+    mut buckets: Vec<clot.model.QuantBucket>,
+    kind: clot.model.QuantKind,
     elements: u64,
     bytes: u64,
 ) {
@@ -531,7 +531,7 @@ priv fn record_quant_bucket(
             return
         }
     }
-    buckets.push(modelvault.model.QuantBucket {
+    buckets.push(clot.model.QuantBucket {
         kind,
         tensor_count: 1,
         elements,
@@ -539,9 +539,9 @@ priv fn record_quant_bucket(
     })
 }
 
-priv fn dominant_quant_label(buckets: [modelvault.model.QuantBucket]) -> str {
+priv fn dominant_quant_label(buckets: [clot.model.QuantBucket]) -> str {
     let best_bytes: u64 = 0
-    let best_kind: Option<modelvault.model.QuantKind> = .None
+    let best_kind: Option<clot.model.QuantKind> = .None
     for i in 0..buckets.len() {
         if buckets[i].bytes >= best_bytes {
             best_bytes = buckets[i].bytes
@@ -560,7 +560,7 @@ priv fn parse_gguf_core(
     include_tensors: bool,
     slice_bytes: [u8],
     use_slice: bool,
-) -> GgufInspectResult needs { GgufSource } fails { modelvault.model.ModelVaultError } {
+) -> GgufInspectResult needs { GgufSource } fails { clot.model.ClotError } {
     let win_cap = if use_slice { 0 } else { READ_WINDOW_BYTES }
     let r = StreamReader {
         win: std.bytes.Bytes.with_capacity(win_cap),
@@ -614,7 +614,7 @@ priv fn parse_gguf_core(
         fail malformed(path, kv_off, "kv_count $kv_count exceeds remaining file bytes")
     }
 
-    let summary = modelvault.model.GgufSummary {
+    let summary = clot.model.GgufSummary {
         version,
         tensor_count,
         kv_count,
@@ -765,7 +765,7 @@ priv fn parse_gguf_core(
 
         let type_off = r.pos
         let ggml_type = read_u32_le(mut r, slice_bytes)?
-        let kind = modelvault.model.QuantKind.from_ggml_type(ggml_type)
+        let kind = clot.model.QuantKind.from_ggml_type(ggml_type)
         let block_elems = kind.block_elements()
         let block_bytes = kind.block_bytes()
         if block_elems == 0 || block_bytes == 0 {
@@ -890,7 +890,7 @@ pub fn parse_gguf_bytes(
     bytes: [u8],
     path: str,
     include_tensors: bool,
-) -> GgufInspectResult fails { modelvault.model.ModelVaultError } {
+) -> GgufInspectResult fails { clot.model.ClotError } {
     provide { DummyGgufSource } {
         parse_gguf_core(bytes.len(), path, include_tensors, bytes, true)?
     }
@@ -900,7 +900,7 @@ priv fn read_bounded_gguf_bytes(
     move fd: std.os.Fd,
     path: str,
     file_size: u64,
-) -> std.bytes.Bytes needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> std.bytes.Bytes needs { std.sys.Fs } fails { clot.model.ClotError } {
     defer std.sys.Fs.close_quiet(move fd)
     let cap = if file_size == 0 { 1 } else { file_size }
     let buf = std.bytes.Bytes.with_capacity(cap)
@@ -908,7 +908,7 @@ priv fn read_bounded_gguf_bytes(
         let rem = file_size - buf.len()
         let got = std.sys.Fs.read_some_max(fd, mut buf, rem) catch {
             std.sys.IoError { kind, path: ep } => {
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
             }
         }
         if got == 0 {
@@ -927,10 +927,10 @@ priv fn read_bounded_gguf_bytes(
 pub fn inspect_gguf_file(
     path: str,
     include_tensors: bool,
-) -> GgufInspectResult needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> GgufInspectResult needs { std.sys.Fs } fails { clot.model.ClotError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
         std.sys.IoError { kind, path: ep } => {
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
         }
     }
     let st_res = try std.sys.Fs.stat_fd(fd)
@@ -938,12 +938,12 @@ pub fn inspect_gguf_file(
         .Ok(s) => s
         .Err(e) => {
             std.sys.Fs.close_quiet(move fd)
-            fail modelvault.model.ModelVaultError.from_io(e, path)
+            fail clot.model.ClotError.from_io(e, path)
         }
     }
     if !(st.kind is .File) {
         std.sys.Fs.close_quiet(move fd)
-        fail modelvault.model.ModelVaultError.Io {
+        fail clot.model.ClotError.Io {
             kind: "Invalid",
             path: path.clone(),
             message: "GGUF target is not a regular file",
@@ -960,19 +960,19 @@ pub fn inspect_gguf_file(
 }
 
 /// Convenience wrapper returning only `GgufSummary` for a file path.
-pub fn inspect_gguf_summary(path: str) -> modelvault.model.GgufSummary needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn inspect_gguf_summary(path: str) -> clot.model.GgufSummary needs { std.sys.Fs } fails { clot.model.ClotError } {
     let res = inspect_gguf_file(path, false)?
     res.summary
 }
 
 /// Build default `MemoryAssumptions` from parsed `GgufSummary` metadata (4096 ctx fallback).
-pub fn default_assumptions(summary: modelvault.model.GgufSummary) -> modelvault.model.MemoryAssumptions {
+pub fn default_assumptions(summary: clot.model.GgufSummary) -> clot.model.MemoryAssumptions {
     match summary.context_length {
-        .Some(ctx) if ctx > 0 => modelvault.model.MemoryAssumptions {
+        .Some(ctx) if ctx > 0 => clot.model.MemoryAssumptions {
             context_len: ctx,
             context_from_metadata: true,
         }
-        _ => modelvault.model.MemoryAssumptions {
+        _ => clot.model.MemoryAssumptions {
             context_len: 4096,
             context_from_metadata: false,
         }
@@ -989,9 +989,9 @@ pub fn default_assumptions(summary: modelvault.model.GgufSummary) -> modelvault.
 /// - Note: `assumptions.batch_size` is validated and recorded for forward compatibility;
 ///   in `v0.1.0`, the KV cache formula scales strictly with `context_len`.
 pub fn estimate_memory(
-    summary: modelvault.model.GgufSummary,
-    assumptions: modelvault.model.MemoryAssumptions,
-) -> modelvault.model.MemoryEstimate {
+    summary: clot.model.GgufSummary,
+    assumptions: clot.model.MemoryAssumptions,
+) -> clot.model.MemoryEstimate {
     let weights = if summary.data_offset > 0 {
         summary.data_offset.saturating_add(summary.total_tensor_bytes)
     } else {
@@ -1002,10 +1002,10 @@ pub fn estimate_memory(
 
 /// Variant incorporating observed on-disk `file_size` (`max(total_tensor_bytes, file_size)`).
 pub fn estimate_memory_with_file_size(
-    summary: modelvault.model.GgufSummary,
+    summary: clot.model.GgufSummary,
     file_size: u64,
-    assumptions: modelvault.model.MemoryAssumptions,
-) -> modelvault.model.MemoryEstimate {
+    assumptions: clot.model.MemoryAssumptions,
+) -> clot.model.MemoryEstimate {
     let expected_size = if summary.data_offset > 0 {
         summary.data_offset.saturating_add(summary.total_tensor_bytes)
     } else {
@@ -1019,10 +1019,10 @@ pub fn estimate_memory_with_file_size(
 }
 
 priv fn estimate_memory_with_weights(
-    summary: modelvault.model.GgufSummary,
+    summary: clot.model.GgufSummary,
     weights_bytes: u64,
-    assumptions: modelvault.model.MemoryAssumptions,
-) -> modelvault.model.MemoryEstimate {
+    assumptions: clot.model.MemoryAssumptions,
+) -> clot.model.MemoryEstimate {
     let kv_cache_bytes: u64 = 0
     let kv_cache_exact = false
 
@@ -1062,7 +1062,7 @@ priv fn estimate_memory_with_weights(
     let runtime_overhead_bytes = assumptions.overhead_base_bytes.saturating_add(pct_overhead)
     let total_bytes = weights_bytes.saturating_add(kv_cache_bytes).saturating_add(runtime_overhead_bytes)
 
-    modelvault.model.MemoryEstimate {
+    clot.model.MemoryEstimate {
         weights_bytes,
         kv_cache_bytes,
         kv_cache_exact,

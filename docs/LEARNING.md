@@ -1,6 +1,6 @@
 # Systems Programming & Blood Guide (`docs/LEARNING.md`)
 
-This guide uses **ModelVault** (`blood 0.0.25`) as a worked systems-programming case study. Every concept below maps directly to real modules, functions, and tests in `/workspace/modelvault` so you can read the code, run the tests, and experiment safely against synthetic fixtures.
+This guide uses **Clot** (`blood 0.0.25`) as a worked systems-programming case study. Every concept below maps directly to real modules, functions, and tests in `/workspace/clot` so you can read the code, run the tests, and experiment safely against synthetic fixtures.
 
 ---
 
@@ -17,13 +17,13 @@ In Blood, function parameters **borrow by default**, while exclusive mutation (`
       path: str,
       want_sha256: bool,
       mut buf: std.bytes.Bytes,
-  ) -> HashDigest needs { std.sys.Fs } fails { modelvault.model.ModelVaultError }
+  ) -> HashDigest needs { std.sys.Fs } fails { clot.model.ClotError }
   ```
   `path` is borrowed (`str`), while `buf` is exclusively borrowed (`mut buf`) so the caller's pre-allocated buffer can be cleared and refilled in place (`compute_full_hashes_with_buf(path, want_sha256, mut buf)?`).
 - In `src/discover.blood` (`add_consolidated_entry(mut reg, move entry)`), `move entry` transfers ownership into `reg.entries.push(move entry)` without cloning the struct's strings or vectors.
 
 ### 1.2 Zero-Allocation Views (`view str`, `[T]`, `get_view`)
-Indexing a collection directly (`v[i]`) traps on out-of-bounds, and `v.get(i)` clones the element. ModelVault avoids unnecessary clones in hot loops using views:
+Indexing a collection directly (`v[i]`) traps on out-of-bounds, and `v.get(i)` clones the element. Clot avoids unnecessary clones in hot loops using views:
 - `src/dedup.blood` (`find_duplicates`): extracts the BLAKE3 hex suffix from `"<size>:<hex>"` as a zero-allocation `view str`:
   ```blood
   let tail: view str = dkey[(colon_idx + 1)..dkey.len()]
@@ -34,7 +34,7 @@ Indexing a collection directly (`v[i]`) traps on out-of-bounds, and `v.get(i)` c
 ### 1.3 Linear Types: Enforcing Cleanup at Compile Time
 A `linear` value in Blood **must be consumed exactly once** along every control-flow path (normal return, early `return`, or `?` error propagation). It cannot be implicitly dropped.
 
-ModelVault handles five linear standard-library types:
+Clot handles five linear standard-library types:
 1. **`std.os.Fd` (`src/hash.blood`, `src/gguf.blood`):**
    - In `compute_full_hashes_with_buf` (`src/hash.blood`), opening a descriptor is immediately paired with:
      ```blood
@@ -57,21 +57,21 @@ In traditional languages, calling `open()` or `stat()` binds your code directly 
 
 In Blood, capabilities are **first-class typed effects**:
 - `needs { std.sys.Fs }` declares that a function performs filesystem I/O without naming a concrete implementation.
-- `fails { modelvault.model.ModelVaultError }` declares checked, non-panicking domain errors.
+- `fails { clot.model.ClotError }` declares checked, non-panicking domain errors.
 - `provide { ... } { ... }` binds concrete **layers** at the call boundary.
 
 ### 2.1 One Codebase, Four Filesystem Backends
 In `src/main.blood`, `main()` wires production layers once:
 ```blood
-provide { std.sys.Host, std.tasks.PoolTasks, modelvault.fs.StorageInfo.Host } {
+provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Host } {
     let args = std.os.args()
-    modelvault.cli.run_args(args)
+    clot.cli.run_args(args)
 }
 ```
-In `tests/*.blood`, the exact same production functions (`walk_tree`, `find_duplicates`, `inspect_gguf_file`, `save_index`, `modelvault.cli.run_args`) run unchanged under:
+In `tests/*.blood`, the exact same production functions (`walk_tree`, `find_duplicates`, `inspect_gguf_file`, `save_index`, `clot.cli.run_args`) run unchanged under:
 - `std.sys.MemFs`: fast in-memory POSIX-like filesystem (even supporting `link_os`, `symlink`, and `FileId`).
 - `std.sys.SimFs` + `std.sim.SimDisk()`: simulated block/file disk with fault injection and power-loss cut sweeps.
-- `modelvault.fs.FaultFs(move state)`: ModelVault's custom forwarding layer stacked over `MemFs` or `Host`.
+- `clot.fs.FaultFs(move state)`: Clot's custom forwarding layer stacked over `MemFs` or `Host`.
 
 ### 2.2 Anatomy of a Forwarding Layer (`FaultFs` in `src/fs.blood`)
 Look at `FaultFs` in `src/fs.blood`:
@@ -145,7 +145,7 @@ A common traversal bug is using a single `visited: Set<FileIdKey>` and emitting 
 ### 4.3 TOCTOU Defense & Why Partial Hashes Are Never Enough
 Files on disk can change *between* directory discovery and hashing, or *during* a multi-chunk read (a Time-Of-Check to Time-Of-Use race):
 1. **Prefilter negative control:** `compute_prefilter_xxh64` reads only three `64 KiB` windows (head, middle, tail) on files `> 192 KiB`. As `tests/hash_dedup_tests.blood` (`M1 negative control...`) demonstrates by flipping 1 byte at offset `70_000` (between head and middle windows), two distinct files can share an identical size and identical XXH64 prefilter! Therefore `find_duplicates` uses XXH64 **only to rule out** non-duplicates and requires full streaming BLAKE3 before grouping duplicates.
-2. **Mid-scan mutation check:** `compute_full_hashes_with_buf` opens `OpenHow.ReadNonBlock`, records `pre_stat = Fs.stat_fd(fd)` and `pre_follow = Fs.stat_follow_os(path)` before reading, verifies `total_read == pre_stat.len`, and re-checks `post_stat` and `post_follow` after EOF. If the file was truncated, extended, modified, or atomically replaced (`file_id()` changed), it fails with `ModelVaultError.FileChangedMidScan`, which `find_duplicates` isolates per-file (`skipped_changed_files`) so sibling models still process cleanly.
+2. **Mid-scan mutation check:** `compute_full_hashes_with_buf` opens `OpenHow.ReadNonBlock`, records `pre_stat = Fs.stat_fd(fd)` and `pre_follow = Fs.stat_follow_os(path)` before reading, verifies `total_read == pre_stat.len`, and re-checks `post_stat` and `post_follow` after EOF. If the file was truncated, extended, modified, or atomically replaced (`file_id()` changed), it fails with `ClotError.FileChangedMidScan`, which `find_duplicates` isolates per-file (`skipped_changed_files`) so sibling models still process cleanly.
 3. **Cache freshness check:** `live_stat_matches_entry` (`src/dedup.blood`) never trusts an indexed `blake3` digest without first verifying live `stat_follow_os` matches `(size_bytes, modified_ns, changed_ns, FileIdKey)`.
 
 ---
@@ -157,7 +157,7 @@ Parsing untrusted binary headers in systems code requires assuming every length 
 - **Format version nuance:** GGUF v1 encodes `tensor_count`, `kv_count`, string/array lengths, and tensor `dims` as `u32`, whereas v2/v3 encode them as `u64` (while `tensor.offset` is `u64` in all three versions). `read_len` handles this uniformly.
 - **Overflow & bounds guards:** Before reading or skipping, `parse_gguf_core` checks `MAX_TENSOR_COUNT` (`262_144`), `MAX_KV_COUNT` (`65_536`), `MAX_STRING_LEN` (`16 MiB`), `MAX_METADATA_BYTES` (`128 MiB`), `GGML_MAX_DIMS` (`4`), `dims[0] % block_elements == 0` for block-quantized `QuantKind`s, and `std.u64.checked_add` / `checked_mul` against `file_size`.
 - **Avoiding HashDoS without viral `Random` effects:** Blood's `std.Map` is unseeded, and `std.SecureMap` requires `needs { std.sys.Random }`. By matching the ~10 target keys directly during streaming (with a 32-slot `PendingArchKv` buffer for keys appearing before `general.architecture`) and skipping non-target arrays iteratively (`SkipFrame` bounded by `MAX_NESTED_DEPTH = 16`), `src/gguf.blood` is immune to HashDoS, uses bounded stack/heap, and keeps `parse_gguf_bytes` pure (`needs`-free) for `std.Tape` property fuzzing!
-- **Memory estimation transparency (`estimate_memory`):** Computing exact runtime RAM/VRAM requires knowing context length, KV cache dtype, and runtime scratch overhead. When `block_count`, `embedding_length`, and `head_count` are present in GGUF metadata, ModelVault computes the exact GQA-aware KV cache footprint (`2 * L * n_kv * head_dim * kv_dtype_bytes * context_len`); when absent, it falls back to `(weights_bytes / 8) * context_len / 4096` and records `kv_cache_exact: false` alongside `MemoryAssumptions` so downstream tools never mistake a heuristic for exact metadata.
+- **Memory estimation transparency (`estimate_memory`):** Computing exact runtime RAM/VRAM requires knowing context length, KV cache dtype, and runtime scratch overhead. When `block_count`, `embedding_length`, and `head_count` are present in GGUF metadata, Clot computes the exact GQA-aware KV cache footprint (`2 * L * n_kv * head_dim * kv_dtype_bytes * context_len`); when absent, it falls back to `(weights_bytes / 8) * context_len / 4096` and records `kv_cache_exact: false` alongside `MemoryAssumptions` so downstream tools never mistake a heuristic for exact metadata.
 
 ---
 
@@ -167,7 +167,7 @@ Updating `index.json` by opening with `OpenHow.Truncate` and calling `write_all`
 
 ### 6.1 Ordered Durable Write (`src/index.blood`)
 `save_index` protects `index.json` with two mechanisms:
-1. **Concurrency control (`Fs.with_lock`):** Acquires `<index_path>.lock` with `FlockMode.Exclusive` so two concurrent `modelvault scan` processes serialize index updates (falling back cleanly only when virtual layers return `ENOTSUP`, `ENOSYS`, or `Invalid`).
+1. **Concurrency control (`Fs.with_lock`):** Acquires `<index_path>.lock` with `FlockMode.Exclusive` so two concurrent `clot scan` processes serialize index updates (falling back cleanly only when virtual layers return `ENOTSUP`, `ENOSYS`, or `Invalid`).
 2. **Crash atomicity (`Fs.write_durable(..., SyncMode.Ordered)`):**
    - Creates an exclusive (`O_EXCL`) sibling temp file (`.*.blood-tmp-*`).
    - Writes the complete JSON payload and syncs the file descriptor (`fsync`).

@@ -1,7 +1,7 @@
-# ModelVault External QA & Security Handoff (`docs/HANDOFF.md`)
+# Clot External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Release Scope:** ModelVault `v0.3.0` — Pre-Tag Reconciliation (`QA-001`–`QA-047`, `QA-049`–`QA-058` closed; `QA-048` open/deferred; `QA-059`–`QA-061` reconciled)  
+**Release Scope:** Clot `v0.3.0` — Pre-Tag Reconciliation (`QA-001`–`QA-047`, `QA-049`–`QA-058` closed; `QA-048` open/deferred; `QA-059`–`QA-061` reconciled)  
 **Handoff Status:** **`ready_for_QA` — `QA-059`–`QA-061` Reconciled (`origin/agent/qa` @ `a8dc9bb` §25; CI pending on this push)**  
 **Date:** 2026-12-30
 
@@ -9,7 +9,7 @@
 
 ## 1. Git Identity & Reviewed Baselines
 
-- **Repository:** `LegioN2004/ModelVault` (`agent/dev`; `agent/qa` and `main` untouched)
+- **Repository:** `LegioN2004/Clot` (`agent/dev`; `agent/qa` and `main` untouched)
 - **QA Sign-Offs & Audits Recorded:**
   - `v0.1.x` read-only core: `agent/dev` @ `3951b94` — Final sign-off (`origin/agent/qa` @ `2f318e5`).
   - `v0.2.0` + `v0.3.0` (`563efee`): **`PASS`** on `x86_64-unknown-linux-gnu` (§18), `aarch64-apple-darwin` APFS incl. real `EXDEV` (§19–§20), `aarch64-unknown-linux-gnu` (§20), and `x86_64-apple-darwin` Rosetta 2 (§20).
@@ -21,7 +21,7 @@
   - `fe36b1e`: synced `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` (CI run `52697448295` all green).
   - This commit: reconciled `QA-059` (Option A in `ADR-001` / Issue #3), `QA-060` (strict Windows Win32 symlink `ENOSYS` allowlist verifier in `.github/workflows/ci.yml`), and `QA-061` (`README.md`, `docs/ROADMAP.md`, `docs/HANDOFF.md`).
 - **Tags:** None (`v0.3.0` tag held pending final QA confirmation and explicit user approval).
-- **Open / Deferred Non-Blocking Items:** `QA-048` (binary trailing bytes past tensor `data_offsets`, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), `QA-024` CoW extent accounting (`logical_upper_bound`), replacing `df`/PowerShell disk-space subprocesses with native `std` API or scoped FFI (`v0.4.0+`, [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)), Windows Developer Mode / Blood `0.0.25` `ENOSYS` symlink tests (`26` root / `2` `phase0` enforced by CI allowlist), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
+- **Open / Deferred Non-Blocking Items:** `QA-048` (binary trailing bytes past tensor `data_offsets`, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), `QA-024` CoW extent accounting (`logical_upper_bound`), replacing `df`/PowerShell disk-space subprocesses with native `std` API or scoped FFI (`v0.4.0+`, [Issue #3](https://github.com/LegioN2004/Clot/issues/3)), Windows Developer Mode / Blood `0.0.25` `ENOSYS` symlink tests (`26` root / `2` `phase0` enforced by CI allowlist), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
 - **Disclaimers:** Blood `0.0.25 (store vintage #e480e909)` is pre-alpha; `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity checks, not production cryptographic guarantees. Zero FFI; OS subprocesses used only for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001`).
 
 ---
@@ -30,7 +30,7 @@
 
 | Finding | Severity | Resolution |
 |---|---|---|
-| **`QA-059`** | **Policy / Medium** | **Option A approved:** updated `docs/DECISIONS.md` (`ADR-001`) to explicitly record `df -Pk --` (Unix) + `powershell.exe`/`pwsh` `[System.IO.DriveInfo]` (Windows) as the zero-FFI disk-space exception; future native `statvfs` / `GetDiskFreeSpaceExW` tracked in [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3). Updated `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` to state *"zero FFI; OS subprocesses used only for disk-space queries"*. |
+| **`QA-059`** | **Policy / Medium** | **Option A approved:** updated `docs/DECISIONS.md` (`ADR-001`) to explicitly record `df -Pk --` (Unix) + `powershell.exe`/`pwsh` `[System.IO.DriveInfo]` (Windows) as the zero-FFI disk-space exception; future native `statvfs` / `GetDiskFreeSpaceExW` tracked in [Issue #3](https://github.com/LegioN2004/Clot/issues/3). Updated `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md` to state *"zero FFI; OS subprocesses used only for disk-space queries"*. |
 | **`QA-060`** | **CI / Medium** | Removed `continue-on-error: true` from Windows full test step in `.github/workflows/ci.yml`; added strict PowerShell `Assert-SymlinkOnlyFailures` gating on `std.sys.IoError (tag 1)` and exact allowlist (`26` root + `2` `phase0` names from CI run `52696770825`). Any non-allowlisted test, non-`IoError (tag 1)` error, missing summary, or `phase0` load/check/lint failure fails CI immediately. |
 | **`QA-061`** | **Docs / Low–Medium** | Reconciled wording across `README.md`, `docs/ROADMAP.md`, and `docs/HANDOFF.md`: **`QA-001`–`QA-047` and `QA-049`–`QA-058` closed; `QA-048` open/deferred (Low/Info)**; fixed `README.md` `ARCHITECTURE.md` description; cleaned obsolete pending `QA-023` wording in `docs/ROADMAP.md`; clarified Win32 symlink `ENOSYS` limit vs pending work. |
 
@@ -38,8 +38,8 @@
 
 ## 3. Prior 4-Platform GitHub Actions CI Verification (`63b264d` — Run `52696770825`, `fe36b1e` — Run `52697448295`)
 
-- **Run `52696770825` (`63b264d`):** `https://github.com/LegioN2004/ModelVault/actions/runs/52696770825` (`PUBLIC` repo, `if: github.event.repository.private == false` on every job, `permissions: contents: read`, SHA-256 double-verified Blood `0.0.25`)
-- **Run `52697448295` (`fe36b1e`):** `https://github.com/LegioN2004/ModelVault/actions/runs/52697448295` (completed **`success`** across all 4 platforms)
+- **Run `52696770825` (`63b264d`):** `https://github.com/LegioN2004/Clot/actions/runs/52696770825` (`PUBLIC` repo, `if: github.event.repository.private == false` on every job, `permissions: contents: read`, SHA-256 double-verified Blood `0.0.25`)
+- **Run `52697448295` (`fe36b1e`):** `https://github.com/LegioN2004/Clot/actions/runs/52697448295` (completed **`success`** across all 4 platforms)
 
 | Platform | Runner | Result | Duration (`52696770825`) | Notes |
 |---|---|---|---|---|

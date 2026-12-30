@@ -1,4 +1,4 @@
-namespace modelvault.index
+namespace clot.index
 
 // Persistent atomic JSON index & configuration path resolution, advisory locking,
 // durable write-and-rename persistence, schema validation, and stale temp-file recovery.
@@ -22,64 +22,64 @@ priv fn file_name_of(path: str) -> str {
 }
 
 /// Resolve the persistent index path:
-/// `--index` override -> `$MODELVAULT_INDEX` -> `$XDG_STATE_HOME/modelvault/index.json`
-/// -> `$HOME/.local/state/modelvault/index.json`.
+/// `--index` override -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json`
+/// -> `$HOME/.local/state/clot/index.json`.
 pub fn resolve_index_path(override_path: Option<str>) -> str needs { std.sys.Env } {
     if override_path is .Some(p) {
         if !p.is_empty() {
             return std.path.normalize(p)
         }
     }
-    if std.sys.Env.var_non_empty("MODELVAULT_INDEX") is .Some(env_idx) {
+    if std.sys.Env.var_non_empty("CLOT_INDEX") is .Some(env_idx) {
         return std.path.normalize(env_idx)
     }
     if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(state_home) {
-        return std.path.normalize(std.path.join(state_home, "modelvault/index.json"))
+        return std.path.normalize(std.path.join(state_home, "clot/index.json"))
     }
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
-        return std.path.normalize(std.path.join(home, ".local/state/modelvault/index.json"))
+        return std.path.normalize(std.path.join(home, ".local/state/clot/index.json"))
     }
-    ".local/state/modelvault/index.json"
+    ".local/state/clot/index.json"
 }
 
 /// Resolve the configuration file path:
-/// `--config` override -> `$MODELVAULT_CONFIG` -> `$XDG_CONFIG_HOME/modelvault/config.json`
-/// -> `$HOME/.config/modelvault/config.json`.
+/// `--config` override -> `$CLOT_CONFIG` -> `$XDG_CONFIG_HOME/clot/config.json`
+/// -> `$HOME/.config/clot/config.json`.
 pub fn resolve_config_path(override_path: Option<str>) -> str needs { std.sys.Env } {
     if override_path is .Some(p) {
         if !p.is_empty() {
             return std.path.normalize(p)
         }
     }
-    if std.sys.Env.var_non_empty("MODELVAULT_CONFIG") is .Some(env_cfg) {
+    if std.sys.Env.var_non_empty("CLOT_CONFIG") is .Some(env_cfg) {
         return std.path.normalize(env_cfg)
     }
     if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(cfg_home) {
-        return std.path.normalize(std.path.join(cfg_home, "modelvault/config.json"))
+        return std.path.normalize(std.path.join(cfg_home, "clot/config.json"))
     }
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
-        return std.path.normalize(std.path.join(home, ".config/modelvault/config.json"))
+        return std.path.normalize(std.path.join(home, ".config/clot/config.json"))
     }
-    ".config/modelvault/config.json"
+    ".config/clot/config.json"
 }
 
 /// Load `VaultConfig` from `path`, returning default `VaultConfig {}` if the file
 /// does not exist. Fails with `InvalidConfig` if present but non-regular, malformed,
 /// missing `schema_version`, or unsupported.
-pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn load_config_or_default(path: str) -> clot.model.VaultConfig needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = std.path.normalize(path)
     let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm))
     let st = match st_res {
         .Ok(s) => s
         .Err(e) => {
             if e.kind is .NotFound {
-                return modelvault.model.VaultConfig {}
+                return clot.model.VaultConfig {}
             }
-            fail modelvault.model.ModelVaultError.from_io(e, norm)
+            fail clot.model.ClotError.from_io(e, norm)
         }
     }
     if !(st.kind is .File) {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
+        fail clot.model.ClotError.InvalidConfig {
             message: "config path '$norm' is not a regular file",
         }
     }
@@ -87,19 +87,19 @@ pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs {
     let text = std.sys.Fs.read_text(norm) catch {
         std.sys.IoError { kind, path: ep } => {
             if kind is .NotFound {
-                return modelvault.model.VaultConfig {}
+                return clot.model.VaultConfig {}
             }
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm)
         }
         std.Malformed { .. } => {
-            fail modelvault.model.ModelVaultError.InvalidConfig {
+            fail clot.model.ClotError.InvalidConfig {
                 message: "config file '$norm' contains invalid UTF-8",
             }
         }
     }
 
     if text.trim_view().is_empty() {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
+        fail clot.model.ClotError.InvalidConfig {
             message: "config file '$norm' is empty",
         }
     }
@@ -107,21 +107,21 @@ pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs {
     let cur = std.json.Cursor.new(text)
     let _ = cur.field("schema_version") catch {
         jb => {
-            fail modelvault.model.ModelVaultError.InvalidConfig {
+            fail clot.model.ClotError.InvalidConfig {
                 message: "config file '$norm' missing or invalid schema_version (${jb.format()})",
             }
         }
     }
 
-    let cfg = std.json.decode<modelvault.model.VaultConfig>(text) catch {
+    let cfg = std.json.decode<clot.model.VaultConfig>(text) catch {
         std.json.Bad { .. } => {
-            fail modelvault.model.ModelVaultError.InvalidConfig {
+            fail clot.model.ClotError.InvalidConfig {
                 message: "invalid JSON in config file '$norm'",
             }
         }
     }
     if cfg.schema_version != SCHEMA_VERSION {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
+        fail clot.model.ClotError.InvalidConfig {
             message: "unsupported config schema_version ${cfg.schema_version} in '$norm' (expected $SCHEMA_VERSION)",
         }
     }
@@ -131,70 +131,70 @@ pub fn load_config_or_default(path: str) -> modelvault.model.VaultConfig needs {
 /// Load and validate `VaultIndex` (`schema_version == 1`) from `path`.
 /// Fails `NotFound` if absent, or `IndexCorrupt` (recommending `--rebuild`) on
 /// truncated/invalid JSON, invalid UTF-8, or unsupported `schema_version`.
-pub fn load_index(path: str) -> modelvault.model.VaultIndex needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn load_index(path: str) -> clot.model.VaultIndex needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = std.path.normalize(path)
     let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(norm))
     let st = match st_res {
         .Ok(s) => s
         .Err(e) => {
             if e.kind is .NotFound {
-                fail modelvault.model.ModelVaultError.NotFound { target: norm }
+                fail clot.model.ClotError.NotFound { target: norm }
             }
-            fail modelvault.model.ModelVaultError.from_io(e, norm)
+            fail clot.model.ClotError.from_io(e, norm)
         }
     }
     if !(st.kind is .File) {
-        fail modelvault.model.ModelVaultError.IndexCorrupt {
+        fail clot.model.ClotError.IndexCorrupt {
             path: norm,
-            reason: "index path is not a regular file; run 'modelvault scan --rebuild'",
+            reason: "index path is not a regular file; run 'clot scan --rebuild'",
         }
     }
 
     let text = std.sys.Fs.read_text(norm) catch {
         std.sys.IoError { kind, path: ep } => {
             if kind is .NotFound {
-                fail modelvault.model.ModelVaultError.NotFound { target: norm }
+                fail clot.model.ClotError.NotFound { target: norm }
             }
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm)
         }
         std.Malformed { .. } => {
-            fail modelvault.model.ModelVaultError.IndexCorrupt {
+            fail clot.model.ClotError.IndexCorrupt {
                 path: norm,
-                reason: "index contains invalid UTF-8; run 'modelvault scan --rebuild'",
+                reason: "index contains invalid UTF-8; run 'clot scan --rebuild'",
             }
         }
     }
 
     if text.trim_view().is_empty() {
-        fail modelvault.model.ModelVaultError.IndexCorrupt {
+        fail clot.model.ClotError.IndexCorrupt {
             path: norm,
-            reason: "index file is empty or truncated; run 'modelvault scan --rebuild'",
+            reason: "index file is empty or truncated; run 'clot scan --rebuild'",
         }
     }
 
     let cur = std.json.Cursor.new(text)
     let _ = cur.field("schema_version") catch {
         jb => {
-            fail modelvault.model.ModelVaultError.IndexCorrupt {
+            fail clot.model.ClotError.IndexCorrupt {
                 path: norm,
-                reason: "corrupt index JSON (${jb.format()}); run 'modelvault scan --rebuild'",
+                reason: "corrupt index JSON (${jb.format()}); run 'clot scan --rebuild'",
             }
         }
     }
 
-    let idx = std.json.decode<modelvault.model.VaultIndex>(text) catch {
+    let idx = std.json.decode<clot.model.VaultIndex>(text) catch {
         jb => {
-            fail modelvault.model.ModelVaultError.IndexCorrupt {
+            fail clot.model.ClotError.IndexCorrupt {
                 path: norm,
-                reason: "corrupt index JSON (${jb.format()}); run 'modelvault scan --rebuild'",
+                reason: "corrupt index JSON (${jb.format()}); run 'clot scan --rebuild'",
             }
         }
     }
 
     if idx.schema_version != SCHEMA_VERSION {
-        fail modelvault.model.ModelVaultError.IndexCorrupt {
+        fail clot.model.ClotError.IndexCorrupt {
             path: norm,
-            reason: "unsupported index schema_version ${idx.schema_version} (expected $SCHEMA_VERSION); run 'modelvault scan --rebuild'",
+            reason: "unsupported index schema_version ${idx.schema_version} (expected $SCHEMA_VERSION); run 'clot scan --rebuild'",
         }
     }
     idx
@@ -202,7 +202,7 @@ pub fn load_index(path: str) -> modelvault.model.VaultIndex needs { std.sys.Fs }
 
 /// Load `VaultIndex` if present, returning `.None` when missing while preserving
 /// `IndexCorrupt` and I/O errors.
-pub fn try_load_index(path: str) -> Option<modelvault.model.VaultIndex> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn try_load_index(path: str) -> Option<clot.model.VaultIndex> needs { std.sys.Fs } fails { clot.model.ClotError } {
     let res = try load_index(path)
     match res {
         .Ok(idx) => .Some(idx)
@@ -224,12 +224,12 @@ priv fn is_lock_unsupported(e: std.sys.IoError) -> bool {
 /// `.None` only when the FS layer returns `ENOTSUP` or `ENOSYS`.
 pub fn acquire_index_lock(
     index_path: str,
-) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = std.path.normalize(index_path)
     let parent = parent_dir_of(norm)
     if parent != "." && !parent.is_empty() {
         std.sys.Fs.make_dir_all(parent) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, parent)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, parent)
         }
     }
     let lock_res = try std.sys.Fs.lock_path(norm, std.sys.Fs.Lock.Kind.Exclusive)
@@ -239,7 +239,7 @@ pub fn acquire_index_lock(
             if is_lock_unsupported(e) {
                 .None
             } else {
-                fail modelvault.model.ModelVaultError.from_io(e, norm)
+                fail clot.model.ClotError.from_io(e, norm)
             }
         }
     }
@@ -261,12 +261,12 @@ pub fn release_index_lock(move lock_opt: Option<std.sys.Fs.Lock>) needs { std.sy
 /// 4. Persist via `Fs.write_durable(index_path, bytes, std.os.SyncMode.Ordered)`.
 pub fn save_index(
     path: str,
-    idx: modelvault.model.VaultIndex,
+    idx: clot.model.VaultIndex,
     acquire_lock: bool = true,
-) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = std.path.normalize(path)
     if idx.schema_version != SCHEMA_VERSION {
-        fail modelvault.model.ModelVaultError.IndexCorrupt {
+        fail clot.model.ClotError.IndexCorrupt {
             path: norm,
             reason: "refusing to save index with unsupported schema_version ${idx.schema_version}",
         }
@@ -281,7 +281,7 @@ pub fn save_index(
     let parent = parent_dir_of(norm)
     if parent != "." && !parent.is_empty() {
         std.sys.Fs.make_dir_all(parent) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, parent)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, parent)
         }
     }
 
@@ -291,7 +291,7 @@ pub fn save_index(
     out.push_byte('\n')
 
     std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm)
     }
 }
 
@@ -299,12 +299,12 @@ pub fn save_index(
 /// acquiring sibling advisory lock `<config>.lock`.
 pub fn save_config(
     path: str,
-    config: modelvault.model.VaultConfig,
+    config: clot.model.VaultConfig,
     acquire_lock: bool = true,
-) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = std.path.normalize(path)
     if config.schema_version != SCHEMA_VERSION {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
+        fail clot.model.ClotError.InvalidConfig {
             message: "refusing to save config with unsupported schema_version ${config.schema_version}",
         }
     }
@@ -318,7 +318,7 @@ pub fn save_config(
     let parent = parent_dir_of(norm)
     if parent != "." && !parent.is_empty() {
         std.sys.Fs.make_dir_all(parent) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, parent)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, parent)
         }
     }
 
@@ -328,7 +328,7 @@ pub fn save_config(
     out.push_byte('\n')
 
     std.sys.Fs.write_durable(norm, out.view_of(), std.os.SyncMode.Ordered) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm)
     }
 }
 
@@ -342,14 +342,14 @@ priv fn is_stale_temp_name(name: str, index_leaf: str) -> bool {
     if name.starts_with("${index_leaf}.tmp") {
         return true
     }
-    if name.starts_with("modelvault-tmp-") {
+    if name.starts_with("clot-tmp-") {
         return true
     }
     false
 }
 
 /// Scan the parent directory of `index_path` for leftover temporary files from
-/// interrupted atomic writes (`.<index>.blood-tmp-*`, `<index>.tmp*`, `modelvault-tmp-*`).
+/// interrupted atomic writes (`.<index>.blood-tmp-*`, `<index>.tmp*`, `clot-tmp-*`).
 pub fn find_stale_temp_files(index_path: str) -> Vec<str> needs { std.sys.Fs } {
     let norm = std.path.normalize(index_path)
     let parent = parent_dir_of(norm)
@@ -373,7 +373,7 @@ pub fn find_stale_temp_files(index_path: str) -> Vec<str> needs { std.sys.Fs } {
     found
 }
 
-/// Safely remove any stale ModelVault index temp files beside `index_path`,
+/// Safely remove any stale Clot index temp files beside `index_path`,
 /// acquiring `<index>.lock` when `acquire_lock` is true (default).
 pub fn cleanup_stale_temp_files(
     index_path: str,
@@ -383,21 +383,21 @@ pub fn cleanup_stale_temp_files(
         let lock_res = try acquire_index_lock(index_path)
         match lock_res {
             .Ok(opt) => opt
-            .Err(modelvault.model.ModelVaultError.Io { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.Json { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.MalformedGguf { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.MalformedFormat { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.UnsupportedGguf { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.FileChangedMidScan { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.SymlinkLoop { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.IndexCorrupt { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.NotFound { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.CrossDevice { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.SafetyRefused { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.InsufficientSpace { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.HashMismatch { .. }) => { return [] }
-            .Err(modelvault.model.ModelVaultError.RollbackFailed { .. }) => { return [] }
+            .Err(clot.model.ClotError.Io { .. }) => { return [] }
+            .Err(clot.model.ClotError.Json { .. }) => { return [] }
+            .Err(clot.model.ClotError.MalformedGguf { .. }) => { return [] }
+            .Err(clot.model.ClotError.MalformedFormat { .. }) => { return [] }
+            .Err(clot.model.ClotError.UnsupportedGguf { .. }) => { return [] }
+            .Err(clot.model.ClotError.FileChangedMidScan { .. }) => { return [] }
+            .Err(clot.model.ClotError.SymlinkLoop { .. }) => { return [] }
+            .Err(clot.model.ClotError.IndexCorrupt { .. }) => { return [] }
+            .Err(clot.model.ClotError.InvalidConfig { .. }) => { return [] }
+            .Err(clot.model.ClotError.NotFound { .. }) => { return [] }
+            .Err(clot.model.ClotError.CrossDevice { .. }) => { return [] }
+            .Err(clot.model.ClotError.SafetyRefused { .. }) => { return [] }
+            .Err(clot.model.ClotError.InsufficientSpace { .. }) => { return [] }
+            .Err(clot.model.ClotError.HashMismatch { .. }) => { return [] }
+            .Err(clot.model.ClotError.RollbackFailed { .. }) => { return [] }
         }
     } else {
         .None

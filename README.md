@@ -1,12 +1,12 @@
-# ModelVault
+# Clot
 
-**ModelVault** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`), zero FFI, and OS subprocesses solely for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)).
+**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`), zero FFI, and OS subprocesses solely for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3)).
 
-ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons, servers, or external runtime dependencies.
+Clot discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons or servers.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
-> - ModelVault (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
-> - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. ModelVault uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
+> - Clot (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
+> - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
 > - **Mutation Safety & Release Status (`v0.3.0`):** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` + `v0.3.0` (`afa89c2`, `fe36b1e`) closed **`QA-001`–`QA-047` and `QA-049`–`QA-058`** (**`QA-048`** remains open/deferred Low/Info) with **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; documented Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist). Automated 4-platform CI (`.github/workflows/ci.yml`) passed at `63b264d` (run `52696770825`) and `fe36b1e` (run `52697448295`); awaiting final `v0.3.0` reconciliation sign-off before tagging.
 
 ---
@@ -44,7 +44,7 @@ ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI
 
 ## Prerequisites & Build Instructions
 
-ModelVault pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required.
+Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required.
 
 ```sh
 # Ensure Blood 0.0.25 is on PATH
@@ -59,14 +59,14 @@ blood lint
 blood test
 
 # Build optimized native release binary
-blood build modelvault.main --release --opt 3 -o target/modelvault
+blood build clot.main --release --opt 3 -o target/clot
 
 # Verify binary
-./target/modelvault --version
-./target/modelvault --help
+./target/clot --version
+./target/clot --help
 ```
 
-*(Optionally place `./target/modelvault` on your `PATH`, e.g. `~/.local/bin/modelvault`.)*
+*(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)*
 
 ---
 
@@ -96,139 +96,139 @@ Accepted both **before** and **after** the subcommand:
 
 ---
 
-### `modelvault scan`
+### `clot scan`
 
 Discover local AI models across configured/default engine roots (or explicit `--path` targets) and atomically update the persistent index.
 
 ```sh
 # Discover all default/configured engines and parse GGUF headers
-modelvault scan
+clot scan
 
 # Also compute streaming BLAKE3 and SHA-256 digests in parallel
-modelvault scan --hash --sha256 --concurrency 4
+clot scan --hash --sha256 --concurrency 4
 
 # Scan an isolated directory without touching default $HOME roots or writing the index
-modelvault scan --path /path/to/models --no-index --json
+clot scan --path /path/to/models --no-index --json
 
 # Rebuild a corrupt or stale index from scratch
-modelvault scan --rebuild
+clot scan --rebuild
 ```
 
 Flags: `-p, --path DIR` (repeatable), `--ollama-dir DIR`, `--lmstudio-dir DIR`, `--hf-dir DIR`, `--llamacpp-dir DIR`, `--hash`, `--sha256`, `--no-index`, `--rebuild`, `--concurrency N`, `--watch`, `--interval-ms MS`, `--max-cycles N`.
 
 ---
 
-### `modelvault list`
+### `clot list`
 
 List indexed models (or live-scan with `--live` / `--path`) with filtering and sorting.
 
 ```sh
 # List indexed models sorted by size descending
-modelvault list --sort size
+clot list --sort size
 
 # Filter by engine and format as JSON
-modelvault list --engine lmstudio --format gguf --min-size 1073741824 --json
+clot list --engine lmstudio --format gguf --min-size 1073741824 --json
 
 # Live-scan a directory without a pre-existing index
-modelvault list --path /path/to/models
+clot list --path /path/to/models
 ```
 
 Flags: `-p, --path DIR`, `--live`, `-e, --engine ENGINE` (`ollama|lmstudio|huggingface|llamacpp|custom`), `-f, --format FORMAT` (`gguf|safetensors|pytorch|onnx|mlx|unknown`), `--min-size BYTES`, `-s, --sort KEY` (`size|name|modified|engine`).
 
 ---
 
-### `modelvault duplicates`
+### `clot duplicates`
 
 Detect byte-identical duplicate models (via size -> XXH64 prefilter -> full streaming BLAKE3) separately from existing hard-linked files. Never deletes or modifies files.
 
 ```sh
-modelvault duplicates
-modelvault duplicates --live --concurrency 4 --json
-modelvault duplicates --path /path/to/models
+clot duplicates
+clot duplicates --live --concurrency 4 --json
+clot duplicates --path /path/to/models
 ```
 
 Flags: `-p, --path DIR`, `--live`, `--concurrency N`.
 
 ---
 
-### `modelvault inspect <PATH_OR_ID>`
+### `clot inspect <PATH_OR_ID>`
 
 Inspect a GGUF v1/v2/v3 file (single or split-shard `*-NNNNN-of-MMMMM.gguf` group), `.safetensors` file, `.onnx` file, or MLX/Safetensors package directory (or `config.json` / `model.safetensors.index.json`), or a `blake3:<hex>` ID resolved via index. Reports metadata, quantization/dtype breakdown, missing shards, optional tensor/initializer table, and explicit-assumption memory requirements.
 
 ```sh
 # Inspect a GGUF file (or split-shard group) with default assumptions (metadata ctx or 4096, F16 KV, batch 512)
-modelvault inspect /path/to/model.gguf
+clot inspect /path/to/model.gguf
 
 # Override context length, KV precision (8-bit Q8_0 KV), batch size, and include tensors
-modelvault inspect /path/to/model.gguf --ctx 8192 --kv-bits 8 --batch 256 --tensors --json
+clot inspect /path/to/model.gguf --ctx 8192 --kv-bits 8 --batch 256 --tensors --json
 
 # Inspect Safetensors, ONNX, or an MLX/Safetensors package directory
-modelvault inspect /path/to/model.safetensors --tensors
-modelvault inspect /path/to/model.onnx
-modelvault inspect /path/to/mlx-model-dir --json
+clot inspect /path/to/model.safetensors --tensors
+clot inspect /path/to/model.onnx
+clot inspect /path/to/mlx-model-dir --json
 
 # Inspect an indexed model by BLAKE3 ID
-modelvault inspect blake3:<64-hex>
+clot inspect blake3:<64-hex>
 ```
 
 Flags: `--ctx N`, `--kv-bits 8|16|32`, `--batch N`, `--tensors`.
 
 ---
 
-### `modelvault storage`
+### `clot storage`
 
 Summarize logical storage vs unique physical storage, hard-link savings, recoverable duplicate bytes, per-engine/per-format breakdowns, and disk capacity.
 
 ```sh
-modelvault storage
-modelvault storage --live --json
-modelvault storage --path /path/to/models
+clot storage
+clot storage --live --json
+clot storage --path /path/to/models
 ```
 
 Flags: `-p, --path DIR`, `--live`, `--concurrency N`.
 
 ---
 
-### `modelvault verify [PATH_OR_ID]`
+### `clot verify [PATH_OR_ID]`
 
 Verify indexed models (or a single path / `blake3:<hex>` ID) against live filesystem metadata, streaming BLAKE3/SHA-256 digests (including Ollama manifest and HF blob `expected_sha256`), and GGUF header validity. Exits with code `1` if any file is missing, modified, hash-mismatched, or has an invalid GGUF header.
 
 ```sh
 # Full verification of all indexed models
-modelvault verify --all
+clot verify --all
 
 # Fast metadata-only check (size, mtime, dev/inode)
-modelvault verify --quick
+clot verify --quick
 
 # Direct file verification (works without an index)
-modelvault verify /path/to/model.gguf --json
+clot verify /path/to/model.gguf --json
 ```
 
 Flags: `--all`, `--quick`, `--watch`, `--interval-ms MS`, `--max-cycles N`.
 
 ---
 
-### `modelvault config <init|show|add-dir|validate>`
+### `clot config <init|show|add-dir|validate>`
 
 Manage the `schema_version: 1` configuration file atomically via sibling advisory locking and `write_durable`.
 
 ```sh
-modelvault config init              # create default config (refuses overwrite without --force)
-modelvault config show --json       # print resolved config path and active settings
-modelvault config add-dir /models   # normalize and append a custom directory (deduplicated)
-modelvault config validate --json   # validate JSON, schema_version, and directory existence
+clot config init              # create default config (refuses overwrite without --force)
+clot config show --json       # print resolved config path and active settings
+clot config add-dir /models   # normalize and append a custom directory (deduplicated)
+clot config validate --json   # validate JSON, schema_version, and directory existence
 ```
 
 ---
 
-### `modelvault doctor`
+### `clot doctor`
 
 Run health diagnostics across configuration, index schema integrity, stale temp files from interrupted writes, engine root permissions, traversal health (broken symlinks, symlink loops, non-UTF-8 filenames), disk capacity thresholds, and runtime capabilities.
 
 ```sh
-modelvault doctor
-modelvault doctor --min-free-bytes 10737418240 --json
-modelvault doctor --path /path/to/custom_models
+clot doctor
+clot doctor --min-free-bytes 10737418240 --json
+clot doctor --path /path/to/custom_models
 ```
 
 Flags: `-p, --path DIR`, `--min-free-bytes BYTES` (default `1073741824` = 1 GiB).
@@ -239,8 +239,8 @@ Flags: `-p, --path DIR`, `--min-free-bytes BYTES` (default `1073741824` = 1 GiB)
 
 Precedence order:
 
-1. **Config file:** `--config PATH` -> `$MODELVAULT_CONFIG` -> `$XDG_CONFIG_HOME/modelvault/config.json` -> `$HOME/.config/modelvault/config.json`
-2. **Index file:** `--index PATH` -> `$MODELVAULT_INDEX` -> `$XDG_STATE_HOME/modelvault/index.json` -> `$HOME/.local/state/modelvault/index.json`
+1. **Config file:** `--config PATH` -> `$CLOT_CONFIG` -> `$XDG_CONFIG_HOME/clot/config.json` -> `$HOME/.config/clot/config.json`
+2. **Index file:** `--index PATH` -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json` -> `$HOME/.local/state/clot/index.json`
 
 Example `config.json` (`schema_version: 1`):
 
@@ -268,6 +268,6 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0` extended formats & 4-platform CI, and `v0.3.0+` |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |
-| [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in ModelVault's implementation |
+| [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
 | [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (latest: `v0.3.0` Windows hold lifted, 4-platform CI green) |

@@ -1,4 +1,4 @@
-# ModelVault Requirements Traceability Matrix (`docs/REQUIREMENTS.md`)
+# Clot Requirements Traceability Matrix (`docs/REQUIREMENTS.md`)
 
 **Baseline:** `ORIGINAL_REQUEST.md` (`R1`–`R5` & Acceptance Criteria)  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
@@ -10,7 +10,7 @@
 
 | Req ID | Requirement | Implementation / Artifact | Verification / Tests |
 |---|---|---|---|
-| `R1.1` | Core application written 100% in Blood without substituting Rust/Go/C++/Python | `package.blood`, `src/{model,fs,hash,dedup,gguf,discover,index,ops,cli,main}.blood` | `blood check`, `blood lint`, `blood build modelvault.main --release --opt 3` |
+| `R1.1` | Core application written 100% in Blood without substituting Rust/Go/C++/Python | `package.blood`, `src/{model,fs,hash,dedup,gguf,discover,index,ops,cli,main}.blood` | `blood check`, `blood lint`, `blood build clot.main --release --opt 3` |
 | `R1.2` | Install & follow official Blood coding agent skill; pin compiler version | `.agents/skills/blood/SKILL.md`, `package.blood` (`toolchain: "0.0.25"`), `phase0/package.blood` (`toolchain: "0.0.25"`), `blood-lint.json` (`{"lexicon": true}`) | `blood --version` (`0.0.25`), `AGENTS.md` |
 | `R1.3` | Do not invent unsupported APIs; zero external packages (`std`-only offline resilience) | `package.blood` (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`, zero FFI/external deps) | `blood load .`, `blood check` |
 | `R1.4` | Phase 0 Topic 1: File & directory creation (`make_dir_all`, `create_dir`, `OpenHow`) | `phase0/src/fs_ops.blood` (`probe_creation`), `docs/BLOOD-RESEARCH.md` §3 Topic 1 | `phase0/tests/phase0_tests.blood` (`T1 creation on SystemFs and MemFs`) |
@@ -37,7 +37,7 @@
 
 | Req ID | Requirement | Module(s) & Key Symbols | Verification / Tests |
 |---|---|---|---|
-| `R2.1` | Single native CLI executable (no daemons, servers, web frameworks) | `src/main.blood` (`main`), `src/cli.blood` (`RootCli`, `SubCmd`, `run_args`) | `blood build modelvault.main --release --opt 3`, `tests/cli_e2e_tests.blood` |
+| `R2.1` | Single native CLI executable (no daemons, servers, web frameworks) | `src/main.blood` (`main`), `src/cli.blood` (`RootCli`, `SubCmd`, `run_args`) | `blood build clot.main --release --opt 3`, `tests/cli_e2e_tests.blood` |
 | `R2.2` | Typed filesystem abstraction & replaceable FS / storage services | `src/fs.blood` (`walk_tree`, `FaultFs`, `StorageInfo`, `StorageInfo.Fixed`, `StorageInfo.Host`) | `tests/hash_dedup_tests.blood` (`M1 StorageInfo Fixed and Host`, `M1 FaultFs permission errors...`) |
 | `R2.3` | Model discovery across Ollama, LM Studio, Hugging Face cache, llama.cpp, and custom dirs (`v0.1.x`: `QA-031`, `QA-033`, `PERF-1`, `ADR-007`) | `src/discover.blood` (`resolve_roots`, `discover_models`, `discover_ollama_root`, `discover_lmstudio_root`, `discover_hf_root`, `discover_llamacpp_root`, `discover_custom_root`, `add_consolidated_entry`, `has_structured_model_name`, `resolve_dir_cached`, `resolve_regular_path_cached`) | `tests/discover_tests.blood` (`M2 discover ...` + `QA-031` structured name preservation, `QA-033` double-symlink-to-hardlinks, `PERF-1` `ResolveCountFs` `O(dirs)` cache verification), `tests/cli_e2e_tests.blood` |
 | `R2.4` | Persistent atomic JSON index (`path`, `size_bytes`, `engine`, `format`, `identity`, hashes, GGUF summary; `v0.1.x`: `QA-032` v1 legacy diagnostics merge) | `src/model.blood` (`VaultIndex`, `ModelEntry`, `RootRecord`, `ScanDiagnostic`, `VaultConfig`), `src/index.blood` (`resolve_index_path`, `resolve_config_path`, `load_config_or_default`, `load_index`, `try_load_index`, `save_index`, `find_stale_temp_files`, `cleanup_stale_temp_files`), `src/ops.blood` (`diag_covered_by_roots`) | `tests/index_crash_tests.blood` (all 7 `M3 ...` tests), `tests/cli_e2e_tests.blood` (`QA-032` raw-JSON v1 index omitting `"gguf_invalid"` + incremental `scan --path`) |

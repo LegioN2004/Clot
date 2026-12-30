@@ -1,7 +1,7 @@
-namespace modelvault.tests
+namespace clot.tests
 
-priv fn sample_gguf_summary() -> modelvault.model.GgufSummary {
-    modelvault.model.GgufSummary {
+priv fn sample_gguf_summary() -> clot.model.GgufSummary {
+    clot.model.GgufSummary {
         version: 3,
         tensor_count: 2,
         kv_count: 4,
@@ -21,8 +21,8 @@ priv fn sample_gguf_summary() -> modelvault.model.GgufSummary {
         total_tensor_bytes: 562_500,
         estimated_params: 1_000_000,
         quant_breakdown: [
-            modelvault.model.QuantBucket {
-                kind: modelvault.model.QuantKind.Q4_K,
+            clot.model.QuantBucket {
+                kind: clot.model.QuantKind.Q4_K,
                 tensor_count: 2,
                 elements: 1_000_000,
                 bytes: 562_500,
@@ -31,15 +31,15 @@ priv fn sample_gguf_summary() -> modelvault.model.GgufSummary {
     }
 }
 
-priv fn make_sample_index(tag: str, count: u64) -> modelvault.model.VaultIndex {
-    let entries: Vec<modelvault.model.ModelEntry> = []
+priv fn make_sample_index(tag: str, count: u64) -> clot.model.VaultIndex {
+    let entries: Vec<clot.model.ModelEntry> = []
     for i in 0..count {
         let b3 = if i % 2 == 0 {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         } else {
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
-        entries.push(modelvault.model.ModelEntry {
+        entries.push(clot.model.ModelEntry {
             id: "blake3:$b3",
             path: "/models/$tag/model_$i.gguf",
             resolved_path: .None,
@@ -47,15 +47,15 @@ priv fn make_sample_index(tag: str, count: u64) -> modelvault.model.VaultIndex {
             size_bytes: 4096 + i * 512,
             modified_ns: 1_700_000_000_000_000_000,
             changed_ns: 1_700_000_000_000_000_000,
-            identity: modelvault.model.FileIdentity {
+            identity: clot.model.FileIdentity {
                 dev: 1,
                 inode_low: 100 + i,
                 inode_high: 0,
                 nlink: 1,
             },
-            engine: modelvault.model.EngineKind.LlamaCpp,
-            extra_engines: [modelvault.model.EngineKind.Custom],
-            format: modelvault.model.ModelFormat.Gguf,
+            engine: clot.model.EngineKind.LlamaCpp,
+            extra_engines: [clot.model.EngineKind.Custom],
+            format: clot.model.ModelFormat.Gguf,
             model_name: "model-$tag-$i",
             tag_or_revision: tag.clone(),
             prefilter_xxh64: .Some("0123456789abcdef"),
@@ -63,33 +63,33 @@ priv fn make_sample_index(tag: str, count: u64) -> modelvault.model.VaultIndex {
             sha256: .None,
             expected_sha256: .None,
             gguf: .Some(sample_gguf_summary()),
-            memory_estimate: .Some(modelvault.model.MemoryEstimate {
+            memory_estimate: .Some(clot.model.MemoryEstimate {
                 weights_bytes: 562_500,
                 kv_cache_bytes: 262_144,
                 kv_cache_exact: true,
                 runtime_overhead_bytes: 268_491_706,
                 total_bytes: 269_316_350,
-                assumptions: modelvault.model.MemoryAssumptions {},
+                assumptions: clot.model.MemoryAssumptions {},
             }),
         })
     }
 
-    modelvault.model.VaultIndex {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    clot.model.VaultIndex {
+        schema_version: clot.index.SCHEMA_VERSION,
         created_at_ns: 1_700_000_000_000_000_000,
         updated_at_ns: 1_700_000_100_000_000_000,
         roots: [
-            modelvault.model.RootRecord {
+            clot.model.RootRecord {
                 path: "/models/$tag",
-                engine: modelvault.model.EngineKind.LlamaCpp,
+                engine: clot.model.EngineKind.LlamaCpp,
                 exists: true,
                 files_found: count,
             },
         ],
         entries,
         diagnostics: [
-            modelvault.model.ScanDiagnostic {
-                severity: modelvault.model.DiagnosticSeverity.Info,
+            clot.model.ScanDiagnostic {
+                severity: clot.model.DiagnosticSeverity.Info,
                 code: "test_diag",
                 path: "/models/$tag",
                 message: "synthetic diagnostic for $tag",
@@ -98,7 +98,7 @@ priv fn make_sample_index(tag: str, count: u64) -> modelvault.model.VaultIndex {
     }
 }
 
-priv fn assert_is_index_corrupt(res: Result<modelvault.model.VaultIndex, modelvault.model.ModelVaultError>) {
+priv fn assert_is_index_corrupt(res: Result<clot.model.VaultIndex, clot.model.ClotError>) {
     match res {
         .Err(e) => match e {
             .IndexCorrupt { .. } => {}
@@ -113,40 +113,40 @@ test "M3 index & config path resolution precedence and config validation" {
         std.sys.Env.Test.set("HOME", "/vh")
         std.sys.Env.Test.set("XDG_STATE_HOME", "/vh/state")
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/vh/cfg")
-        std.sys.Env.Test.set("MODELVAULT_INDEX", "/env/idx.json")
-        std.sys.Env.Test.set("MODELVAULT_CONFIG", "/env/cfg.json")
+        std.sys.Env.Test.set("CLOT_INDEX", "/env/idx.json")
+        std.sys.Env.Test.set("CLOT_CONFIG", "/env/cfg.json")
 
-        assert modelvault.index.resolve_index_path(.Some("/cli/idx.json")) == "/cli/idx.json"
-        assert modelvault.index.resolve_index_path(.None) == "/env/idx.json"
-        assert modelvault.index.resolve_config_path(.Some("/cli/cfg.json")) == "/cli/cfg.json"
-        assert modelvault.index.resolve_config_path(.None) == "/env/cfg.json"
+        assert clot.index.resolve_index_path(.Some("/cli/idx.json")) == "/cli/idx.json"
+        assert clot.index.resolve_index_path(.None) == "/env/idx.json"
+        assert clot.index.resolve_config_path(.Some("/cli/cfg.json")) == "/cli/cfg.json"
+        assert clot.index.resolve_config_path(.None) == "/env/cfg.json"
 
-        std.sys.Env.Test.unset("MODELVAULT_INDEX")
-        std.sys.Env.Test.unset("MODELVAULT_CONFIG")
-        assert modelvault.index.resolve_index_path(.None) == "/vh/state/modelvault/index.json"
-        assert modelvault.index.resolve_config_path(.None) == "/vh/cfg/modelvault/config.json"
+        std.sys.Env.Test.unset("CLOT_INDEX")
+        std.sys.Env.Test.unset("CLOT_CONFIG")
+        assert clot.index.resolve_index_path(.None) == "/vh/state/clot/index.json"
+        assert clot.index.resolve_config_path(.None) == "/vh/cfg/clot/config.json"
 
         std.sys.Env.Test.unset("XDG_STATE_HOME")
         std.sys.Env.Test.unset("XDG_CONFIG_HOME")
-        assert modelvault.index.resolve_index_path(.None) == "/vh/.local/state/modelvault/index.json"
-        assert modelvault.index.resolve_config_path(.None) == "/vh/.config/modelvault/config.json"
+        assert clot.index.resolve_index_path(.None) == "/vh/.local/state/clot/index.json"
+        assert clot.index.resolve_config_path(.None) == "/vh/.config/clot/config.json"
 
         // Missing config returns default VaultConfig {}
-        let def_cfg = modelvault.index.load_config_or_default("/vh/missing_config.json")?
-        assert def_cfg == modelvault.model.VaultConfig {}
+        let def_cfg = clot.index.load_config_or_default("/vh/missing_config.json")?
+        assert def_cfg == clot.model.VaultConfig {}
 
         // Corrupt / wrong-version / empty config fails InvalidConfig
-        std.sys.Fs.make_dir_all("/vh/.config/modelvault")?
-        std.sys.write_text("/vh/.config/modelvault/empty.json", "   ")?
-        let empty_cfg = try modelvault.index.load_config_or_default("/vh/.config/modelvault/empty.json")
+        std.sys.Fs.make_dir_all("/vh/.config/clot")?
+        std.sys.write_text("/vh/.config/clot/empty.json", "   ")?
+        let empty_cfg = try clot.index.load_config_or_default("/vh/.config/clot/empty.json")
         assert empty_cfg is .Err(e1) && e1 is .InvalidConfig { .. }
 
-        std.sys.write_text("/vh/.config/modelvault/bad_ver.json", "{\"schema_version\": 99}")?
-        let bad_ver_cfg = try modelvault.index.load_config_or_default("/vh/.config/modelvault/bad_ver.json")
+        std.sys.write_text("/vh/.config/clot/bad_ver.json", "{\"schema_version\": 99}")?
+        let bad_ver_cfg = try clot.index.load_config_or_default("/vh/.config/clot/bad_ver.json")
         assert bad_ver_cfg is .Err(e2) && e2 is .InvalidConfig { .. }
 
-        std.sys.write_text("/vh/.config/modelvault/bad_json.json", "{bad")?
-        let bad_json_cfg = try modelvault.index.load_config_or_default("/vh/.config/modelvault/bad_json.json")
+        std.sys.write_text("/vh/.config/clot/bad_json.json", "{bad")?
+        let bad_json_cfg = try clot.index.load_config_or_default("/vh/.config/clot/bad_json.json")
         assert bad_json_cfg is .Err(e3) && e3 is .InvalidConfig { .. }
     }
 }
@@ -156,16 +156,16 @@ test "M3 index atomic save/load parity on MemFs and Host TempDir" {
     let idx_v2 = make_sample_index("v2", 3)
 
     provide { std.sys.MemFs } {
-        let p = "/state/modelvault/index.json"
-        assert (modelvault.index.try_load_index(p)?).is_none()
+        let p = "/state/clot/index.json"
+        assert (clot.index.try_load_index(p)?).is_none()
 
-        modelvault.index.save_index(p, idx_v1)?
-        let loaded_1 = modelvault.index.try_load_index(p)?
+        clot.index.save_index(p, idx_v1)?
+        let loaded_1 = clot.index.try_load_index(p)?
         assert loaded_1 == .Some(idx_v1.clone())
 
         // Atomic overwrite
-        modelvault.index.save_index(p, idx_v2)?
-        let loaded_2 = modelvault.index.load_index(p)?
+        clot.index.save_index(p, idx_v2)?
+        let loaded_2 = clot.index.load_index(p)?
         assert loaded_2 == idx_v2
     }
 
@@ -174,11 +174,11 @@ test "M3 index atomic save/load parity on MemFs and Host TempDir" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let p = std.path.join(tmp.path(), "nested/state/index.json")
 
-        modelvault.index.save_index(p, idx_v1)?
-        assert modelvault.index.load_index(p)? == idx_v1
+        clot.index.save_index(p, idx_v1)?
+        assert clot.index.load_index(p)? == idx_v1
 
-        modelvault.index.save_index(p, idx_v2)?
-        assert modelvault.index.load_index(p)? == idx_v2
+        clot.index.save_index(p, idx_v2)?
+        assert clot.index.load_index(p)? == idx_v2
     }
 }
 
@@ -188,33 +188,33 @@ test "M3 load_index fails IndexCorrupt on empty, truncated, bad JSON, bad UTF-8,
 
         // 1. Empty file
         std.sys.Fs.write_atomic("/corrupt/empty.json", b"")?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/empty.json"))
-        let try_res = try modelvault.index.try_load_index("/corrupt/empty.json")
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/empty.json"))
+        let try_res = try clot.index.try_load_index("/corrupt/empty.json")
         assert try_res is .Err(e_try) && e_try is .IndexCorrupt { .. }
 
         // 2. Truncated JSON
         std.sys.Fs.write_atomic("/corrupt/trunc.json", b"{\"schema_version\": 1, \"entries\": [{\"id\":")?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/trunc.json"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/trunc.json"))
 
         // 3. Invalid JSON
         std.sys.Fs.write_atomic("/corrupt/bad.json", b"not json at all")?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/bad.json"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/bad.json"))
 
         // 4. Empty JSON object missing schema_version
         std.sys.Fs.write_atomic("/corrupt/missing_schema.json", b"{}")?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/missing_schema.json"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/missing_schema.json"))
 
         // 5. Wrong schema_version
         std.sys.Fs.write_atomic("/corrupt/bad_schema.json", b"{\"schema_version\": 99, \"entries\": []}")?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/bad_schema.json"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/bad_schema.json"))
 
         // 6. Invalid UTF-8 bytes
         let bad_utf8: [u8; 4] = [0xFF, 0xFE, 0xFD, 0x80]
         std.sys.Fs.write_atomic("/corrupt/bad_utf8.json", bad_utf8)?
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/bad_utf8.json"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/bad_utf8.json"))
 
         // 7. Directory at index path
-        assert_is_index_corrupt(try modelvault.index.load_index("/corrupt/dir_as_idx"))
+        assert_is_index_corrupt(try clot.index.load_index("/corrupt/dir_as_idx"))
     }
 }
 
@@ -223,25 +223,25 @@ test "M3 stale temp file detection and safe cleanup" {
         let dir = "/stale"
         std.sys.Fs.make_dir_all(dir)?
         let idx_path = "$dir/index.json"
-        modelvault.index.save_index(idx_path, make_sample_index("keep", 1))?
+        clot.index.save_index(idx_path, make_sample_index("keep", 1))?
 
         // Create stale temp artifacts matching interrupted writes
         std.sys.Fs.write_atomic("$dir/.index.json.blood-tmp-1234", b"partial-1")?
         std.sys.Fs.write_atomic("$dir/index.json.tmp", b"partial-2")?
         std.sys.Fs.write_atomic("$dir/index.json.tmp-99", b"partial-3")?
-        std.sys.Fs.write_atomic("$dir/modelvault-tmp-interrupted.json", b"partial-4")?
+        std.sys.Fs.write_atomic("$dir/clot-tmp-interrupted.json", b"partial-4")?
         // Create unrelated files and lock file that MUST NOT be removed
         std.sys.Fs.write_atomic("$dir/config.json", b"{}")?
         std.sys.Fs.write_atomic("$dir/index.json.lock", b"")?
         std.sys.Fs.write_atomic("$dir/other.tmp", b"unrelated-1")?
         std.sys.Fs.write_atomic("$dir/tmp-unrelated.json", b"unrelated-2")?
 
-        let found = modelvault.index.find_stale_temp_files(idx_path)
+        let found = clot.index.find_stale_temp_files(idx_path)
         assert found.len() == 4
 
-        let removed = modelvault.index.cleanup_stale_temp_files(idx_path)
+        let removed = clot.index.cleanup_stale_temp_files(idx_path)
         assert removed.len() == 4
-        assert modelvault.index.find_stale_temp_files(idx_path).is_empty()
+        assert clot.index.find_stale_temp_files(idx_path).is_empty()
 
         // Valid index, lock file, and unrelated sibling files remain intact
         assert std.sys.Fs.exists(idx_path)?
@@ -249,7 +249,7 @@ test "M3 stale temp file detection and safe cleanup" {
         assert std.sys.Fs.exists("$dir/index.json.lock")?
         assert std.sys.Fs.exists("$dir/other.tmp")?
         assert std.sys.Fs.exists("$dir/tmp-unrelated.json")?
-        assert (modelvault.index.load_index(idx_path)?).entries.len() == 1
+        assert (clot.index.load_index(idx_path)?).entries.len() == 1
     }
 }
 
@@ -258,42 +258,42 @@ test "M3 FaultFs ENOSPC on write and EIO on rename preserve prior valid index" {
         let idx_path = "/fault_vault/index.json"
         let v1 = make_sample_index("v1", 1)
         let v2 = make_sample_index("v2", 2)
-        modelvault.index.save_index(idx_path, v1)?
+        clot.index.save_index(idx_path, v1)?
 
         // 1. Inject ENOSPC on Write
-        let rule_nospace = modelvault.fs.FaultRule {
+        let rule_nospace = clot.fs.FaultRule {
             match_prefix: "",
-            op: modelvault.fs.FaultOp.Write,
-            kind: modelvault.fs.FaultKind.NoSpace,
+            op: clot.fs.FaultOp.Write,
+            kind: clot.fs.FaultKind.NoSpace,
             remaining: 1,
         }
-        let fst1 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_nospace] })
-        let res1 = provide { modelvault.fs.FaultFs(move fst1) } {
-            try modelvault.index.save_index(idx_path, v2)
+        let fst1 = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule_nospace] })
+        let res1 = provide { clot.fs.FaultFs(move fst1) } {
+            try clot.index.save_index(idx_path, v2)
         }
         assert res1 is .Err(e1) && e1 is .Io { .. }
-        assert modelvault.index.load_index(idx_path)? == v1
+        assert clot.index.load_index(idx_path)? == v1
 
         // 2. Inject EIO on Rename (right before atomic commit)
-        let rule_rename = modelvault.fs.FaultRule {
+        let rule_rename = clot.fs.FaultRule {
             match_prefix: idx_path.clone(),
-            op: modelvault.fs.FaultOp.Rename,
-            kind: modelvault.fs.FaultKind.Io,
+            op: clot.fs.FaultOp.Rename,
+            kind: clot.fs.FaultKind.Io,
             remaining: 1,
         }
-        let fst2 = std.sync.Shared.new_mutex(modelvault.fs.FaultState { rules: [move rule_rename] })
-        let res2 = provide { modelvault.fs.FaultFs(move fst2) } {
-            try modelvault.index.save_index(idx_path, v2)
+        let fst2 = std.sync.Shared.new_mutex(clot.fs.FaultState { rules: [move rule_rename] })
+        let res2 = provide { clot.fs.FaultFs(move fst2) } {
+            try clot.index.save_index(idx_path, v2)
         }
         assert res2 is .Err(e2) && e2 is .Io { .. }
-        assert modelvault.index.load_index(idx_path)? == v1
+        assert clot.index.load_index(idx_path)? == v1
     }
 }
 
 pub layer VaultIndexCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } {
         let v1 = make_sample_index("cut_v1", 1)
-        modelvault.index.save_index("/sim_cut/index.json", v1) catch {
+        clot.index.save_index("/sim_cut/index.json", v1) catch {
             err => match err {
                 .Io { .. } => fail std.sys.io_of(std.os.EIO, "/sim_cut/index.json")
                 _ => fail std.sys.io_of(std.os.EINVAL, "/sim_cut/index.json")
@@ -303,7 +303,7 @@ pub layer VaultIndexCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
 
     fn run() fails { std.sys.IoError } {
         let v2 = make_sample_index("cut_v2", 2)
-        modelvault.index.save_index("/sim_cut/index.json", v2) catch {
+        clot.index.save_index("/sim_cut/index.json", v2) catch {
             err => match err {
                 .Io { .. } => fail std.sys.io_of(std.os.EIO, "/sim_cut/index.json")
                 _ => fail std.sys.io_of(std.os.EINVAL, "/sim_cut/index.json")
@@ -314,7 +314,7 @@ pub layer VaultIndexCutTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn verify() -> bool fails { std.sys.IoError } {
         let v1 = make_sample_index("cut_v1", 1)
         let v2 = make_sample_index("cut_v2", 2)
-        let loaded = modelvault.index.load_index("/sim_cut/index.json") catch {
+        let loaded = clot.index.load_index("/sim_cut/index.json") catch {
             err => match err {
                 .IndexCorrupt { .. } | .NotFound { .. } => { return false }
                 _ => { return false }
@@ -331,13 +331,13 @@ test "M3 SimFsFaults (short_write_at, eio_at, space) and sim_fs_cut_sweep crash 
         let p = "/sim_faults/index.json"
         let v1 = make_sample_index("s1", 1)
         let v2 = make_sample_index("s2", 2)
-        modelvault.index.save_index(p, v1)?
+        clot.index.save_index(p, v1)?
 
         std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 2 })
-        let sw_res = try modelvault.index.save_index(p, v2)
+        let sw_res = try clot.index.save_index(p, v2)
         std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
         assert sw_res is .Err(_)
-        assert modelvault.index.load_index(p)? == v1
+        assert clot.index.load_index(p)? == v1
     }
 
     // 2. eio_at and ENOSPC space cap on SimFs preserve prior committed index
@@ -347,13 +347,13 @@ test "M3 SimFsFaults (short_write_at, eio_at, space) and sim_fs_cut_sweep crash 
     for eio_idx in 1..8u64 {
         provide { std.sim.SimDisk(), std.sys.SimFs } {
             let p = "/sim_eio/index.json"
-            modelvault.index.save_index(p, v1_e)?
+            clot.index.save_index(p, v1_e)?
             std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: eio_idx, space: 0 })
-            let eio_res = try modelvault.index.save_index(p, v2_e)
+            let eio_res = try clot.index.save_index(p, v2_e)
             if eio_res is .Err(_) {
                 hit_eio = true
                 std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-                assert modelvault.index.load_index(p)? == v1_e
+                assert clot.index.load_index(p)? == v1_e
                 break
             }
         }
@@ -362,13 +362,13 @@ test "M3 SimFsFaults (short_write_at, eio_at, space) and sim_fs_cut_sweep crash 
 
     provide { std.sim.SimDisk(), std.sys.SimFs } {
         let p = "/sim_nospace/index.json"
-        modelvault.index.save_index(p, v1_e)?
+        clot.index.save_index(p, v1_e)?
         // ENOSPC via space limit smaller than v1+v2
         std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 64 })
-        let sp_res = try modelvault.index.save_index(p, v2_e)
+        let sp_res = try clot.index.save_index(p, v2_e)
         assert sp_res is .Err(_)
         std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-        assert modelvault.index.load_index(p)? == v1_e
+        assert clot.index.load_index(p)? == v1_e
     }
 
     // 3. Exhaustive power-loss cut sweep across every mutating/sync edge
@@ -383,22 +383,22 @@ test "M3 SimFsFaults (short_write_at, eio_at, space) and sim_fs_cut_sweep crash 
 
 test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)" (seed: u64, mut t: std.Tape) {
     let n_entries = t.pick(5)
-    let entries: Vec<modelvault.model.ModelEntry> = []
+    let entries: Vec<clot.model.ModelEntry> = []
     for i in 0..n_entries {
         let eng = match t.pick(5) {
-            0 => modelvault.model.EngineKind.Ollama
-            1 => modelvault.model.EngineKind.LmStudio
-            2 => modelvault.model.EngineKind.HuggingFace
-            3 => modelvault.model.EngineKind.LlamaCpp
-            _ => modelvault.model.EngineKind.Custom
+            0 => clot.model.EngineKind.Ollama
+            1 => clot.model.EngineKind.LmStudio
+            2 => clot.model.EngineKind.HuggingFace
+            3 => clot.model.EngineKind.LlamaCpp
+            _ => clot.model.EngineKind.Custom
         }
         let fmt = match t.pick(6) {
-            0 => modelvault.model.ModelFormat.Gguf
-            1 => modelvault.model.ModelFormat.Safetensors
-            2 => modelvault.model.ModelFormat.PyTorchBin
-            3 => modelvault.model.ModelFormat.Onnx
-            4 => modelvault.model.ModelFormat.Mlx
-            _ => modelvault.model.ModelFormat.Unknown
+            0 => clot.model.ModelFormat.Gguf
+            1 => clot.model.ModelFormat.Safetensors
+            2 => clot.model.ModelFormat.PyTorchBin
+            3 => clot.model.ModelFormat.Onnx
+            4 => clot.model.ModelFormat.Mlx
+            _ => clot.model.ModelFormat.Unknown
         }
         let has_gguf = t.pick(2) == 1
         let has_hash = t.pick(2) == 1
@@ -407,13 +407,13 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
         } else {
             .None
         }
-        let gguf_opt: Option<modelvault.model.GgufSummary> = if has_gguf {
+        let gguf_opt: Option<clot.model.GgufSummary> = if has_gguf {
             .Some(sample_gguf_summary())
         } else {
             .None
         }
 
-        entries.push(modelvault.model.ModelEntry {
+        entries.push(clot.model.ModelEntry {
             id: "/prop/${seed}/m_${i}.gguf",
             path: "/prop/${seed}/m_${i}.gguf",
             resolved_path: if t.pick(2) == 1 { .Some("/prop/blob_${i}") } else { .None },
@@ -421,7 +421,7 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
             size_bytes: 1024 + t.pick(1_000_000),
             modified_ns: 1_700_000_000_000_000_000 + t.pick(10_000).to_i64(),
             changed_ns: 1_700_000_000_000_000_000,
-            identity: modelvault.model.FileIdentity {
+            identity: clot.model.FileIdentity {
                 dev: t.pick(4),
                 inode_low: 1 + i + t.pick(100),
                 inode_high: 0,
@@ -436,14 +436,14 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
         })
     }
 
-    let idx = modelvault.model.VaultIndex {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    let idx = clot.model.VaultIndex {
+        schema_version: clot.index.SCHEMA_VERSION,
         created_at_ns: 1_700_000_000_000_000_000,
         updated_at_ns: 1_700_000_500_000_000_000,
         roots: [
-            modelvault.model.RootRecord {
+            clot.model.RootRecord {
                 path: "/prop/$seed",
-                engine: modelvault.model.EngineKind.Custom,
+                engine: clot.model.EngineKind.Custom,
                 exists: true,
                 files_found: n_entries,
             },
@@ -453,11 +453,11 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
     }
 
     let encoded = std.json.encode_pretty(idx)
-    let decoded = std.json.decode<modelvault.model.VaultIndex>(encoded)?
+    let decoded = std.json.decode<clot.model.VaultIndex>(encoded)?
     assert decoded == idx
 
-    let cfg = modelvault.model.VaultConfig {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    let cfg = clot.model.VaultConfig {
+        schema_version: clot.index.SCHEMA_VERSION,
         custom_dirs: ["/prop/$seed"],
         ollama_dir: if t.pick(2) == 1 { .Some("/prop/ollama") } else { .None },
         lmstudio_dir: .None,
@@ -466,14 +466,14 @@ test "M3 property test: VaultIndex and VaultConfig JSON round-trip on Tape (VM)"
         ignore_patterns: ["*.tmp*"],
     }
     let cfg_json = std.json.encode_pretty(cfg)
-    let cfg_decoded = std.json.decode<modelvault.model.VaultConfig>(cfg_json)?
+    let cfg_decoded = std.json.decode<clot.model.VaultConfig>(cfg_json)?
     assert cfg_decoded == cfg
 
     // Also persist and reload under MemFs
     provide { std.sys.MemFs } {
         let p = "/prop_fs_${seed}/index.json"
-        modelvault.index.save_index(p, idx)?
-        assert modelvault.index.load_index(p)? == idx
+        clot.index.save_index(p, idx)?
+        assert clot.index.load_index(p)? == idx
     }
 }
 
@@ -481,22 +481,22 @@ test "QA M3 config schema_version check, non-regular config rejection, and locke
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/qa_cfg/dir_as_cfg")?
         std.sys.write_text("/qa_cfg/empty_obj.json", "{}")?
-        let r_missing = try modelvault.index.load_config_or_default("/qa_cfg/empty_obj.json")
+        let r_missing = try clot.index.load_config_or_default("/qa_cfg/empty_obj.json")
         assert match r_missing {
-            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => true
+            .Err(clot.model.ClotError.InvalidConfig { .. }) => true
             _ => false
         }
 
-        let r_dir = try modelvault.index.load_config_or_default("/qa_cfg/dir_as_cfg")
+        let r_dir = try clot.index.load_config_or_default("/qa_cfg/dir_as_cfg")
         assert match r_dir {
-            .Err(modelvault.model.ModelVaultError.InvalidConfig { .. }) => true
+            .Err(clot.model.ClotError.InvalidConfig { .. }) => true
             _ => false
         }
 
         let idx_p = "/qa_cfg/index.json"
         std.sys.write_text("/qa_cfg/.index.json.blood-tmp-999-1", "stale")?
         std.sys.write_text("/qa_cfg/keep-other.tmp", "keep")?
-        let removed = modelvault.index.cleanup_stale_temp_files(idx_p)
+        let removed = clot.index.cleanup_stale_temp_files(idx_p)
         assert removed.len() == 1
         assert !std.sys.Fs.exists("/qa_cfg/.index.json.blood-tmp-999-1")?
         assert std.sys.Fs.exists("/qa_cfg/keep-other.tmp")?

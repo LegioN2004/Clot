@@ -1,4 +1,4 @@
-# ModelVault System Architecture (`docs/ARCHITECTURE.md`)
+# Clot System Architecture (`docs/ARCHITECTURE.md`)
 
 **Version:** `0.1.0` (Read-Only Core) + Deferred `v0.2.0` Migration Architecture  
 **Language & Runtime:** Blood `0.0.25` (`std`-only, zero FFI, single native executable)
@@ -7,7 +7,7 @@
 
 ## 1. High-Level Architecture & Module Graph
 
-ModelVault is structured as a layered, single-binary CLI with strict separation between pure domain models, effect-polymorphic systems primitives, format/engine adapters, command orchestration, and host effect wiring:
+Clot is structured as a layered, single-binary CLI with strict separation between pure domain models, effect-polymorphic systems primitives, format/engine adapters, command orchestration, and host effect wiring:
 
 ```text
                         +-----------------------------+
@@ -61,7 +61,7 @@ ModelVault is structured as a layered, single-binary CLI with strict separation 
                         +-----------------------------+
                         |       src/model.blood       |
                         | Pure domain types, FileId,  |
-                        | QuantKind, ModelVaultError  |
+                        | QuantKind, ClotError  |
                         +-----------------------------+
 ```
 
@@ -71,17 +71,17 @@ Every module below `src/main.blood` is independent of `std.sys.Host`, allowing t
 
 ## 2. Typed Effects & Replaceable Layers
 
-Blood's typed effect system (`needs { ... }` / `provide { ... }`) is the backbone of ModelVault's testability and safety isolation:
+Blood's typed effect system (`needs { ... }` / `provide { ... }`) is the backbone of Clot's testability and safety isolation:
 
 | Effect / Service | Production Layer (`src/main.blood`) | Test / Simulation Layers (`tests/*.blood`) |
 |---|---|---|
-| `std.sys.Fs` | `std.sys.Host` (`SystemFs`) | `std.sys.MemFs`, `std.sys.SimFs` (`SimDisk()`), `modelvault.fs.FaultFs` |
+| `std.sys.Fs` | `std.sys.Host` (`SystemFs`) | `std.sys.MemFs`, `std.sys.SimFs` (`SimDisk()`), `clot.fs.FaultFs` |
 | `std.sys.Env` | `std.sys.Host` | `std.sys.Env.Test`, `std.sys.Env.Empty` |
 | `std.sys.Stdio` | `std.sys.Host` | `std.sys.Stdio.Capture` |
 | `std.sys.Clock` | `std.sys.Host` | `std.sys.Clock.Fixed` |
 | `std.tasks.Tasks` | `std.tasks.PoolTasks` (work-stealing) | `std.tasks.Tasks.Deterministic` (single-fiber VM/native) |
-| `modelvault.fs.StorageInfo` | `StorageInfo.Host` (`df -Pk` via `Process`) | `StorageInfo.Fixed(space: DiskSpace)` |
-| `modelvault.gguf.GgufSource` | `FileGgufSource(move fd, path)` | `DummyGgufSource` (for pure slice `parse_gguf_bytes`) |
+| `clot.fs.StorageInfo` | `StorageInfo.Host` (`df -Pk` via `Process`) | `StorageInfo.Fixed(space: DiskSpace)` |
+| `clot.gguf.GgufSource` | `FileGgufSource(move fd, path)` | `DummyGgufSource` (for pure slice `parse_gguf_bytes`) |
 
 ### `FaultFs` Forwarding Layer (`src/fs.blood`)
 
@@ -100,7 +100,7 @@ Key design invariants verified in Phase 0 (`docs/BLOOD-RESEARCH.md`):
 
 ## 3. Core Subsystem Data Flows
 
-### 3.1 Symlink-Safe Iterative Traversal (`modelvault.fs.walk_tree`)
+### 3.1 Symlink-Safe Iterative Traversal (`clot.fs.walk_tree`)
 
 Blood `v0.0.25` does not guarantee tail-call elimination, so `walk_tree` replaces OS stack recursion with an explicit `Vec<WalkFrame>` work stack bounded by `WalkOptions { max_depth: 64, max_entries: 1_000_000 }`:
 
@@ -112,7 +112,7 @@ Blood `v0.0.25` does not guarantee tail-call elimination, so `walk_tree` replace
    - `classify_io_diagnostic` maps `Denied`/`NotPermitted` -> `"permission_denied"`, `NotFound`/`NotDir` -> `"broken_symlink"`, and `std.os.ELOOP` -> `"symlink_loop"` without aborting the traversal.
    - Pushes directory children in reverse order onto `stack` via `pending` so LIFO popping preserves lexicographical directory order.
 
-### 3.2 Engine Discovery & Overlap Consolidation (`modelvault.discover`)
+### 3.2 Engine Discovery & Overlap Consolidation (`clot.discover`)
 
 `resolve_roots` computes candidate roots per `EngineKind` using explicit override precedence (`VaultConfig` -> engine env var -> `$HOME` default, disabled when `use_env_defaults: false` or when explicit `--path` targets are supplied).
 
@@ -126,7 +126,7 @@ Blood `v0.0.25` does not guarantee tail-call elimination, so `walk_tree` replace
 
 `EntryRegistry` (`add_consolidated_entry`) deduplicates entries discovered by multiple adapters:
 - Exact normalized paths or symlink-to-canonical-target overlaps merge into `extra_engines` (preserving primary metadata and preventing double-counting).
-- Distinct regular hard-linked paths (`is_symlink == false` with different paths sharing an inode) are intentionally kept as separate `ModelEntry` records so `modelvault.dedup` can identify and account for `HardLinkedGroup` savings.
+- Distinct regular hard-linked paths (`is_symlink == false` with different paths sharing an inode) are intentionally kept as separate `ModelEntry` records so `clot.dedup` can identify and account for `HardLinkedGroup` savings.
 
 ### 3.3 Two-Phase Streaming Hashing & Deduplication (`src/hash.blood`, `src/dedup.blood`)
 
@@ -166,7 +166,7 @@ Entries
 
 ### 4.2 Hardening & Parsing Pipeline
 
-1. **Magic & version:** Accepts `b"GGUF"` versions `1`, `2`, `3`; rejects `b"FUGG"` and other versions with `ModelVaultError.UnsupportedGguf`. Version `1` uses `u32` for counts, string/array lengths, and tensor dims (with `u64` tensor data offsets); versions `2` and `3` use `u64`.
+1. **Magic & version:** Accepts `b"GGUF"` versions `1`, `2`, `3`; rejects `b"FUGG"` and other versions with `ClotError.UnsupportedGguf`. Version `1` uses `u32` for counts, string/array lengths, and tensor dims (with `u64` tensor data offsets); versions `2` and `3` use `u64`.
 2. **Adversarial limits:** Enforces `MAX_TENSOR_COUNT = 262_144`, `MAX_KV_COUNT = 65_536`, `MAX_STRING_LEN = 16 MiB`, `MAX_NESTED_DEPTH = 16`, `MAX_ARRAY_SKIP_BYTES = 64 MiB`, `MAX_METADATA_BYTES = 128 MiB` (checked after every KV entry), `MAX_TENSOR_TABLE_BYTES = 128 MiB`, `MAX_ALIGNMENT = 1_048_576` (non-negative power of two), `GGML_MAX_DIMS = 4`, checked arithmetic (`std.u64.checked_add` / `checked_mul`), EOF/alignment bounds (`data_offset + max_tensor_end <= file_size` and `total_tensor_bytes <= file_size - data_offset`), and non-overlapping tensor range validation.
 3. **HashDoS-safe direct matching:** Matches target keys directly during streaming (`general.architecture`, `general.name`, `general.file_type`, `general.alignment`, `<arch>.context_length`, `<arch>.embedding_length`, `<arch>.block_count`, `<arch>.attention.head_count`, `<arch>.attention.head_count_kv`, `<arch>.attention.key_length`, `<arch>.attention.value_length`, `tokenizer.ggml.tokens`) without inserting untrusted keys into an unseeded `Map`. Architecture-prefixed keys seen before `general.architecture` are buffered in `pending_arch: Vec<PendingArchKv>` (capped at `1024`) and resolved once the KV loop finishes.
 4. **Zero-buffering array skipping:** Fixed-width scalar arrays advance `r.pos` in `O(1)`. `STRING` and nested `ARRAY` values are skipped iteratively with an explicit `Vec<SkipFrame>` stack (`StringSeq` / `ArraySeq`) bounded by `MAX_NESTED_DEPTH = 16`.
@@ -190,7 +190,7 @@ Entries
 
 ## 5. Persistent Atomic Index & Crash Consistency (`src/index.blood`)
 
-- **Path precedence:** `--index` -> `$MODELVAULT_INDEX` -> `$XDG_STATE_HOME/modelvault/index.json` -> `$HOME/.local/state/modelvault/index.json` (and analogous config precedence for `config.json`).
+- **Path precedence:** `--index` -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json` -> `$HOME/.local/state/clot/index.json` (and analogous config precedence for `config.json`).
 - **Write path (`save_index`):**
   1. Validates `idx.schema_version == 1`.
   2. Ensures parent directory via `Fs.make_dir_all`.
@@ -198,8 +198,8 @@ Entries
   4. Acquires an exclusive advisory lock on `<index_path>.lock` via `Fs.lock_path` (`acquire_index_lock` / `release_index_lock`, falling back gracefully only if the FS layer returns `ENOTSUP` or `ENOSYS`). `run_scan` holds this lock across `try_load_index`, stale temp cleanup, discovery, hashing, non-overlapping `--path` merge, and `save_index_unlocked`.
   5. Persists via `Fs.write_durable(norm, bytes, SyncMode.Ordered)`, which creates an `O_EXCL` sibling temporary file, writes all bytes, flushes file data, closes, atomically renames over `index.json`, and flushes the parent directory.
 - **Recovery & diagnostics:**
-  - `load_index` validates non-emptiness, UTF-8, `Cursor.field("schema_version")`, full `std.json.decode`, and `schema_version == 1`, failing cleanly with `ModelVaultError.IndexCorrupt` (recommending `modelvault scan --rebuild`) rather than silently overwriting user state or deleting temp artifacts before validation.
-  - `find_stale_temp_files` / `cleanup_stale_temp_files` detect leftover `.<index_leaf>.blood-tmp-*`, `<index_leaf>.tmp*`, and `modelvault-tmp-*` sibling artifacts from interrupted runs while preserving `index.json`, `index.json.lock`, and unrelated user temp files. `cleanup_stale_temp_files` acquires `<index_path>.lock` before unlinking.
+  - `load_index` validates non-emptiness, UTF-8, `Cursor.field("schema_version")`, full `std.json.decode`, and `schema_version == 1`, failing cleanly with `ClotError.IndexCorrupt` (recommending `clot scan --rebuild`) rather than silently overwriting user state or deleting temp artifacts before validation.
+  - `find_stale_temp_files` / `cleanup_stale_temp_files` detect leftover `.<index_leaf>.blood-tmp-*`, `<index_leaf>.tmp*`, and `clot-tmp-*` sibling artifacts from interrupted runs while preserving `index.json`, `index.json.lock`, and unrelated user temp files. `cleanup_stale_temp_files` acquires `<index_path>.lock` before unlinking.
   - Verified under `SimFs` `sim_fs_cut_sweep` (`VaultIndexCutTarget` in `tests/index_crash_tests.blood`): across power-loss cuts before and after every mutating/sync edge, either the prior committed index or the new index survives intact.
 
 ---
@@ -214,7 +214,7 @@ Entries
 
 ## 7. Interoperability & Migration Readiness Architecture (Deferred to Post-QA `v0.2.0`)
 
-Per `ORIGINAL_REQUEST.md` (`R2`) and `SPEC.md` §7, mutating `modelvault share` and `modelvault move` commands are **deferred until after v0.1.0 passes external QA**, but their safety boundaries and protocols are specified here for `v0.2.0` implementation.
+Per `ORIGINAL_REQUEST.md` (`R2`) and `SPEC.md` §7, mutating `clot share` and `clot move` commands are **deferred until after v0.1.0 passes external QA**, but their safety boundaries and protocols are specified here for `v0.2.0` implementation.
 
 ### 7.1 Engine-Specific Safety Boundaries
 
@@ -225,9 +225,9 @@ Per `ORIGINAL_REQUEST.md` (`R2`) and `SPEC.md` §7, mutating `modelvault share` 
 | **LM Studio** | Hierarchical `<publisher>/<repo>/<file>.gguf`; expects regular files or transparent symlinks/hard links without `.part` download siblings. | Safe for same-FS hard linking or symlink consolidation across duplicate GGUF weights after full BLAKE3 verification (skip if `.part`/`.tmp` sibling exists). | Safe for same-FS `rename_os` or cross-FS `EXDEV` copy+verify+commit of `<publisher>/<repo>/` or individual weight files. |
 | **llama.cpp / Custom** | Flat `.gguf` files, split shards (`*-NNNNN-of-MMMMM.gguf`), and `mmproj-*.gguf` projectors. | Safe for same-FS hard linking or symlink consolidation when BLAKE3 matches. | Split shards (`*-NNNNN-of-MMMMM.gguf`) MUST be moved together as a shard group so partial splits are not stranded. |
 
-### 7.2 `modelvault share` Safe Deduplication Protocol (`v0.2.0`, QA-Hardened)
+### 7.2 `clot share` Safe Deduplication Protocol (`v0.2.0`, QA-Hardened)
 
-`modelvault share` replaces byte-identical physical duplicates (`DuplicateGroup`) with shared storage without breaking engine expectations:
+`clot share` replaces byte-identical physical duplicates (`DuplicateGroup`) with shared storage without breaking engine expectations:
 
 1. **Dry-run by default / explicit confirmation:** Require `--apply` (or `--yes`) to mutate; default or `--dry-run` emits the planned link graph and recoverable bytes.
 2. **Symlink, hard-link & `EMLINK` semantics:**
@@ -237,12 +237,12 @@ Per `ORIGINAL_REQUEST.md` (`R2`) and `SPEC.md` §7, mutating `modelvault share` 
 3. **Same-filesystem check (`FileIdentity.dev`):** Hard links (`Fs.link_os`) require `canonical.identity.dev == duplicate.identity.dev` (and handle `EXDEV` even when `dev` matches on Linux bind mounts/subvolumes). Cross-device duplicates are rejected for hard linking unless `--symlink` is explicitly enabled and compatible with the target engine.
 4. **Pre-link full verification:** Re-stat both files (`stat_follow_os`), stream-verify full **BLAKE3** equality (and **SHA-256** when either entry has `expected_sha256`), and abort if either file changed (`FileChangedMidScan`).
 5. **Pre-mutation rollback WAL & atomic staging:**
-   - **Before mutating `<dup>`:** stage backup link `<dup>.mv-bak-<nonce>` via `Fs.link_os`, `Fs.sync_dir_os`, and durably persist `$XDG_STATE_HOME/modelvault/rollback/<tx_id>.json` (`status: "prepared"`, original path, canonical path, expected BLAKE3, backup link path) via `write_durable`.
-   - Create temporary link `<dup>.mv-link-<nonce>` pointing to the canonical inode (or symlink), `Fs.sync_dir_os`, and atomically `Fs.rename_os` onto `<dup>`, then `Fs.sync_dir_os`.
+   - **Before mutating `<dup>`:** stage backup link `<dup>.clot-bak-<nonce>` via `Fs.link_os`, `Fs.sync_dir_os`, and durably persist `$XDG_STATE_HOME/clot/rollback/<tx_id>.json` (`status: "prepared"`, original path, canonical path, expected BLAKE3, backup link path) via `write_durable`.
+   - Create temporary link `<dup>.clot-link-<nonce>` pointing to the canonical inode (or symlink), `Fs.sync_dir_os`, and atomically `Fs.rename_os` onto `<dup>`, then `Fs.sync_dir_os`.
    - Verify `stat_follow_os(dup).file_id() == canonical.file_id()`, then mark WAL `status: "committed"`.
-   - Keep `<dup>.mv-bak-<nonce>` only while `--keep-backup` is requested (for instant inode-swap `modelvault rollback <tx_id>`); when backup is unlinked during `--prune-backup`/finalization, record `backup_removed: true` so `rollback` transparently falls back to copying from `canonical` after BLAKE3 verification.
+   - Keep `<dup>.clot-bak-<nonce>` only while `--keep-backup` is requested (for instant inode-swap `clot rollback <tx_id>`); when backup is unlinked during `--prune-backup`/finalization, record `backup_removed: true` so `rollback` transparently falls back to copying from `canonical` after BLAKE3 verification.
 
-### 7.3 `modelvault move` Cross-Filesystem Migration Protocol (`v0.2.0`, QA-Hardened)
+### 7.3 `clot move` Cross-Filesystem Migration Protocol (`v0.2.0`, QA-Hardened)
 
 Phase 0 Topic 10 (`phase0/src/fs_ops.blood` `move_with_exdev_fallback`) verified `Fs.rename_os` and `std.os.EXDEV` handling. For production large-model migration in `v0.2.0`:
 

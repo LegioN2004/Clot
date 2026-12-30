@@ -1,6 +1,6 @@
-# ModelVault Roadmap (`docs/ROADMAP.md`)
+# Clot Roadmap (`docs/ROADMAP.md`)
 
-ModelVault follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.25`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
+Clot follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.25`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
 
 ---
 
@@ -13,10 +13,10 @@ ModelVault follows a strict **safety-first, QA-gated release progression**. Core
    - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.
    - *(Historical note: `QA-023` macOS Sequoia + real Ollama `0.40.17` passed in `origin/agent/qa` @ `2f318e5` §13.)*
 2. **Scope Clarifications ("Deferred Deduplication" & "Deferred Benchmarks"):**
-   - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `modelvault share` and `modelvault rollback`). **Read-only duplicate detection** (`modelvault duplicates`, hard-link collapse via `FileIdentity`, XXH64 prefilter, and full streaming BLAKE3 verification) remains **active and in scope** in `v0.1.0` / `v0.1.x`.
+   - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `clot share` and `clot rollback`). **Read-only duplicate detection** (`clot duplicates`, hard-link collapse via `FileIdentity`, XXH64 prefilter, and full streaming BLAKE3 verification) remains **active and in scope** in `v0.1.0` / `v0.1.x`.
    - **"Deferred benchmarks"** refers strictly to future **user-facing model inference-benchmarking features** (`v0.3.0+`). **Development performance benchmarks** (`blood bench` over `tests/bench_tests.blood` and `./scripts/bench.sh`) remain **active and required** for `v0.1.x` and all subsequent releases.
 3. **Hard Gate on Mutating `v0.2.0+` Features (Historical — Satisfied for `v0.2.0`):**
-   - `modelvault share`, `modelvault rollback`, and `modelvault move` remained gated until `v0.1.x` passed QA and `QA-023`; future mutating features (resumable downloads and inference benchmarks) remain deferred behind dedicated ADRs.
+   - `clot share`, `clot rollback`, and `clot move` remained gated until `v0.1.x` passed QA and `QA-023`; future mutating features (resumable downloads and inference benchmarks) remain deferred behind dedicated ADRs.
 
 ---
 
@@ -30,10 +30,10 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 | **`v0.1.x` QA follow-up** | `QA-030`–`QA-034`, `PERF-1`, `OBS-1` | Complete (`agent/dev` `3951b94`, `origin/agent/qa` `7a9f49f` PASS) | **Phase 1.5: `v0.1.x`** | Complete |
 | **Real-host macOS check** | `QA-023` smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17` (`manifests-v2/`) | **PASS** (user-supplied gate recorded in `origin/agent/qa` `2f318e5` §13) | **Phase 1.5: `v0.1.x`** | Complete |
 | **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Investigated: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP (`ADR-008`); retains `logical_upper_bound` | **Phase 2: `v0.2.0`** | Deferred until upstream `std` or approved FFI ADR |
-| **Mutating deduplication** | `modelvault share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `modelvault rollback <tx_id>` | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + macOS/APFS re-test |
-| **Model migration** | `modelvault move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + cross-FS / macOS re-test |
+| **Mutating deduplication** | `clot share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `clot rollback <tx_id>` | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + macOS/APFS re-test |
+| **Model migration** | `clot move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Implemented in `src/migrate.blood` + `tests/migrate_tests.blood` (`ready_for_QA`) | **Phase 2: `v0.2.0`** | External QA + cross-FS / macOS re-test |
 | **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Implemented (`src/formats.blood`, `src/ops.blood`, `tests/formats_tests.blood`) | **Phase 3: `v0.3.0`** | External QA |
-| **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Implemented via `index.save_config` + bounded polling with `std.sys.Signals` (`ADR-009`) | **Phase 3: `v0.3.0`** | External QA |
+| **Config & watch ergonomics** | `clot config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Implemented via `index.save_config` + bounded polling with `std.sys.Signals` (`ADR-009`) | **Phase 3: `v0.3.0`** | External QA |
 | **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (HTTP/TLS client over raw `std.sys.Net` + unaudited `std.crypto` and inference runner boundary require dedicated ADRs; dev benchmarks remain active) | **Phase 3: `v0.3.0+`** | Dedicated ADRs + audited crypto |
 | **Cross-arch CI & Blood `1.0`** | Automated CI for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | **4-platform CI green** (`.github/workflows/ci.yml`, runs `52696770825` & `52697448295`); Windows symlink tests (`26` root + `2` `phase0`) gated by strict `ENOSYS` allowlist pending upstream Blood Win32 symlink support | **Phase 3: `v0.3.0+`** | Upstream Blood `1.0` / Win32 symlink support |
 
@@ -59,7 +59,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 - [x] **Baseline Benchmarks & Initial External QA Closure (`QA-001`–`QA-029`):**
   - Completed 8-metric isolated benchmarks (`tests/bench_tests.blood` + `scripts/bench.sh`) and remediated `QA-001`–`QA-029` + minor nits from `origin/agent/qa` (`540e24a`).
 
-**Acceptance Verification:** `blood check`, `blood lint` (`0` errors/warnings), `blood test` (`36/36` passing at `c8d96c0`), `blood test --engine vm -k "(VM)"` (`3/3`), `blood build modelvault.main --release --opt 3`, and `(cd phase0 && blood check && blood lint && blood test)` (`19/19`).
+**Acceptance Verification:** `blood check`, `blood lint` (`0` errors/warnings), `blood test` (`36/36` passing at `c8d96c0`), `blood test --engine vm -k "(VM)"` (`3/3`), `blood build clot.main --release --opt 3`, and `(cd phase0 && blood check && blood lint && blood test)` (`19/19`).
 
 ---
 
@@ -113,7 +113,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 - [ ] `blood test` passes 100% (all existing tests + `QA-030`, `QA-031`, `QA-032`, `QA-033`, `PERF-1`, `OBS-1` regression tests).
 - [ ] `blood test --engine vm -k "(VM)"` passes all `Tape` VM property tests.
 - [ ] `blood bench` and `./scripts/bench.sh` run cleanly against isolated `TempDir`/`mktemp -d` fixtures and real numbers are recorded in `docs/PROGRESS.md`.
-- [ ] `blood build modelvault.main --release --opt 3 -o target/modelvault` succeeds.
+- [ ] `blood build clot.main --release --opt 3 -o target/clot` succeeds.
 - [ ] `(cd phase0 && blood check && blood lint && blood test)` passes `19/19`.
 - [ ] Zero tests or benchmarks access `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, or download large real models.
 
@@ -126,16 +126,16 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 2. Checkout `agent/dev` at the `ready_for_QA` commit and build:
    ```sh
    blood load . && blood check && blood lint && blood test
-   blood build modelvault.main --release --opt 3 -o target/modelvault
+   blood build clot.main --release --opt 3 -o target/clot
    ```
 3. Using a macOS host with real Ollama `0.40.17+` (populated via `manifests-v2/` + `blobs/sha256-*`), run read-only verification against an isolated index path:
    ```sh
    TMP_IDX="$(mktemp -d)/index.json"
-   ./target/modelvault --index "$TMP_IDX" scan --ollama-dir "${OLLAMA_MODELS:-$HOME/.ollama/models}" --json
-   ./target/modelvault --index "$TMP_IDX" list --engine ollama --json
-   ./target/modelvault --index "$TMP_IDX" verify --all --json
-   ./target/modelvault --index "$TMP_IDX" storage --json
-   ./target/modelvault --index "$TMP_IDX" doctor --json
+   ./target/clot --index "$TMP_IDX" scan --ollama-dir "${OLLAMA_MODELS:-$HOME/.ollama/models}" --json
+   ./target/clot --index "$TMP_IDX" list --engine ollama --json
+   ./target/clot --index "$TMP_IDX" verify --all --json
+   ./target/clot --index "$TMP_IDX" storage --json
+   ./target/clot --index "$TMP_IDX" doctor --json
    ```
 4. **Pass Criteria:**
    - All `manifests-v2/` models appear with `engine: "Ollama"`, non-empty `model_name`, valid `expected_sha256`, and resolved `blobs/sha256-*` regular paths.
@@ -150,13 +150,13 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 - Reuses `v0.1.x` safety primitives: `FileIdentity`, `StorageInfo.{Host, Fixed}`, streaming `1 MiB` `BLAKE3`/`SHA-256` verification + `FileChangedMidScan`, `write_durable`, `FaultFs`, and `SimFs` `sim_fs_cut_sweep`.
 - Must conform strictly to every protocol invariant in `docs/ARCHITECTURE.md` §7.
 
-**Goal:** Enable opt-in mutating storage reclamation (`modelvault share`, `modelvault rollback`) and safe model relocation (`modelvault move`) without violating external engine invariants or losing user data on crash/interrupt.
+**Goal:** Enable opt-in mutating storage reclamation (`clot share`, `clot rollback`) and safe model relocation (`clot move`) without violating external engine invariants or losing user data on crash/interrupt.
 
-1. [x] **`modelvault share` (Cross-Engine Weight Deduplication — `src/migrate.blood`):**
-   - Defaults to `--dry-run`; requires `--apply` or `--yes`; handles `EXDEV`, `EMLINK` (`31`), `EPERM`/`EACCES`, HF/Ollama/LM Studio `.part` guardrails, `--allow-mutable-alias`, `--allow-symlink-replace`, pre-link BLAKE3/SHA-256 re-verification, sibling `.mv-bak-*` link, isolated `rollback/<tx_id>.json` WAL via `write_durable`, atomic swap, `--keep-backup`/`--prune-backup`, and refreshes both `canon` and `dup` index metadata (`ADR-008`).
-2. [x] **`modelvault rollback <tx_id>` (Transaction Recovery — `src/migrate.blood`):**
+1. [x] **`clot share` (Cross-Engine Weight Deduplication — `src/migrate.blood`):**
+   - Defaults to `--dry-run`; requires `--apply` or `--yes`; handles `EXDEV`, `EMLINK` (`31`), `EPERM`/`EACCES`, HF/Ollama/LM Studio `.part` guardrails, `--allow-mutable-alias`, `--allow-symlink-replace`, pre-link BLAKE3/SHA-256 re-verification, sibling `.clot-bak-*` link, isolated `rollback/<tx_id>.json` WAL via `write_durable`, atomic swap, `--keep-backup`/`--prune-backup`, and refreshes both `canon` and `dup` index metadata (`ADR-008`).
+2. [x] **`clot rollback <tx_id>` (Transaction Recovery — `src/migrate.blood`):**
    - Strict `tx_id` traversal validation, `backup_inode_swap` restore, transparent verified `canonical_copy` fallback when `backup_removed == true`, `symlink_restore` mode, double-rollback rejection, and clear `RollbackFailed` diagnostics.
-3. [x] **`modelvault move` (Same-FS & Cross-FS Migration — `src/migrate.blood`):**
+3. [x] **`clot move` (Same-FS & Cross-FS Migration — `src/migrate.blood`):**
    - Defaults to `--dry-run`; non-clobbering same-FS `link_os` + `remove_os` (`--force` enables `rename_os`); handles `EXDEV` even when `dev` matches; symlink refusal; `nlink > 1` `--break-hardlink` guard; `StorageInfo` capacity gate; Phase A/B/C/D 2-phase copy + `SyncMode.Ordered` + on-disk re-read BLAKE3 check + `FileChangedMidScan` abort; atomic llama.cpp split-shard group moves (`parse_shard_info` reused from `src/discover.blood`).
 4. [x] **`FaultFs` & `SimFs` Cut-Sweep Verification (`tests/migrate_tests.blood`):**
    - `7/7` `v0.2.0` tests passing (`65/65` total workspace tests at `v0.2.0`; `77/77` at `v0.3.0`), covering `EXDEV`, `EMLINK`, `NotPermitted`, `NoSpace`, `Io`, `Exists`, `MutateOnRead`, `StorageInfo.Fixed`, `ShareCutTarget`, `MoveCutTarget` (`sim_fs_cut_sweep`), and CLI `--json` E2E.
@@ -174,14 +174,14 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
    - **Safetensors:** Bounded JSON header (`<= 64 MiB`) via `std.json.Cursor`, dtype breakdown, param count, overflow-checked `shape * dtype` validation, overlapping span rejection, streaming sparse-file support, and memory estimation.
    - **ONNX:** Bounded iterative protobuf wire header decoder (`OnnxSource` `64 KiB` window + offset skipping) extracting IR/model version, producer, opsets, graph counts, and initializer summaries without loading raw weights into RAM.
    - **MLX / Safetensors Package Directories:** Parses `config.json` and `model.safetensors.index.json` (with traversal protection), reports missing shards, reuses `gguf.estimate_memory_with_file_size` for exact GQA KV cache when architecture metadata is present, and qualifies `mlx_qualified` strictly on `.mlx` files / `quantization.bits` / explicit MLX metadata.
-   - **Split-Shard GGUF Aggregation:** `modelvault inspect` detects `*-NNNNN-of-MMMMM.gguf` groups, flags missing shard indices and architecture mismatches, sums tensors/params/bytes, and computes combined memory estimates (preserving backward-compatible `InspectResult.gguf`).
+   - **Split-Shard GGUF Aggregation:** `clot inspect` detects `*-NNNNN-of-MMMMM.gguf` groups, flags missing shard indices and architecture mismatches, sums tensors/params/bytes, and computes combined memory estimates (preserving backward-compatible `InspectResult.gguf`).
 2. [x] **Workflow Ergonomics (`config` & `--watch` — `src/index.blood`, `src/ops.blood`, `src/cli.blood`):**
-   - **`modelvault config` (`init`, `show`, `add-dir`, `validate`):** Atomic `write_durable` updates under sibling advisory lock, `--force` overwrite gate, path normalization/dedup, missing-dir warnings, and `FaultFs` regression coverage.
+   - **`clot config` (`init`, `show`, `add-dir`, `validate`):** Atomic `write_durable` updates under sibling advisory lock, `--force` overwrite gate, path normalization/dedup, missing-dir warnings, and `FaultFs` regression coverage.
    - **`scan --watch` / `verify --watch`:** Cross-platform bounded polling using `std.sys.Signals` (`SIGINT`/`SIGTERM`), `--interval-ms`, `--max-cycles`, and lightweight metadata fingerprinting to skip redundant index writes/hashes (`ADR-009`).
 3. [ ] **Resumable Verified Model Downloads (`Deferred — ADR Required`):**
    - **Dependencies:** Blood `std` HTTP/TLS networking support (absent in `0.0.25` offline `std`) + audited digest verification status (or explicit ADR).
    - **Acceptance Criteria:**
-     - Supports resumable partial staging (`.mv-part`), `write_durable` finalization, mandatory streaming SHA-256 / BLAKE3 verification before promoting to target directory, `StorageInfo.disk_space` pre-flight check, and `FaultFs`/simulated transport interruption tests.
+     - Supports resumable partial staging (`.clot-part`), `write_durable` finalization, mandatory streaming SHA-256 / BLAKE3 verification before promoting to target directory, `StorageInfo.disk_space` pre-flight check, and `FaultFs`/simulated transport interruption tests.
 4. **Optional User-Facing Inference Benchmarking:**
    - **Dependencies:** Distinct from dev `blood bench` / `./scripts/bench.sh`; requires explicit runtime integration boundary (local `llama.cpp` / Ollama process adapter or future pure-Blood inference crate) approved via ADR.
    - **Acceptance Criteria:**

@@ -1,7 +1,7 @@
-namespace modelvault.migrate
+namespace clot.migrate
 
-// Safe mutating interoperability and storage migration (`modelvault share`,
-// `modelvault rollback`, `modelvault move`) conforming to docs/ARCHITECTURE.md §7.
+// Safe mutating interoperability and storage migration (`clot share`,
+// `clot rollback`, `clot move`) conforming to docs/ARCHITECTURE.md §7.
 // All mutations go strictly through `std.sys.Fs` (never raw `std.os` paths),
 // keeping FaultFs and SimFs cut-sweep verification airtight.
 
@@ -68,7 +68,7 @@ priv fn file_name_of(path: str) -> str {
 }
 
 /// Resolve rollback WAL directory adjacent to the active index path so
-/// `--index`, `MODELVAULT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` stay isolated.
+/// `--index`, `CLOT_INDEX`, `XDG_STATE_HOME`, and `Env.Test` stay isolated.
 pub fn resolve_rollback_dir(index_path: str) -> str {
     let parent = parent_dir_of(std.path.normalize(index_path))
     std.path.normalize(std.path.join(parent, "rollback"))
@@ -103,9 +103,9 @@ priv fn generate_nonce(seq: u64) -> str needs { std.sys.Clock, std.sys.Random } 
         }
         .Err(std.os.Errno { .. }) => seq.wrapping_mul(0x9e3779b97f4a7c15)
     }
-    let t_hex = modelvault.model.u64_to_hex_16(now_u)
-    let r_hex = modelvault.model.u64_to_hex_16(rand_u)
-    let s_hex = modelvault.model.u64_to_hex_16(seq)
+    let t_hex = clot.model.u64_to_hex_16(now_u)
+    let r_hex = clot.model.u64_to_hex_16(rand_u)
+    let s_hex = clot.model.u64_to_hex_16(seq)
     "${t_hex}-${r_hex}-${s_hex}"
 }
 
@@ -118,7 +118,7 @@ priv fn is_exdev(err: std.sys.IoError) -> bool {
 
 priv fn is_emlink(err: std.sys.IoError) -> bool {
     if err.kind is .Other { code } {
-        return code == modelvault.fs.EMLINK_ERRNO
+        return code == clot.fs.EMLINK_ERRNO
     }
     false
 }
@@ -132,8 +132,8 @@ priv fn is_ascii_alpha(c: u8) -> bool {
 }
 
 priv fn with_leading_slash(path: str) -> str {
-    let clean = modelvault.model.strip_win_extended_prefix(path)
-    let p = modelvault.model.strip_win_extended_prefix(std.path.normalize(clean))
+    let clean = clot.model.strip_win_extended_prefix(path)
+    let p = clot.model.strip_win_extended_prefix(std.path.normalize(clean))
     if p.starts_with("/") {
         return p
     }
@@ -171,13 +171,13 @@ priv fn guardrail_candidates(path: str) -> Vec<str> needs { std.sys.Fs } {
     let cands: Vec<str> = []
     let norm = std.path.normalize(path)
     let p_leaf = resolve_parent_plus_leaf(norm)
-    cands.push(modelvault.model.to_lower_ascii(with_leading_slash(norm)))
-    let pl_s = modelvault.model.to_lower_ascii(with_leading_slash(p_leaf))
+    cands.push(clot.model.to_lower_ascii(with_leading_slash(norm)))
+    let pl_s = clot.model.to_lower_ascii(with_leading_slash(p_leaf))
     if !cands.contains(pl_s) {
         cands.push(pl_s)
     }
     if (try std.sys.Fs.resolve(norm)).ok() is .Some(full_res) {
-        let fr_s = modelvault.model.to_lower_ascii(with_leading_slash(full_res))
+        let fr_s = clot.model.to_lower_ascii(with_leading_slash(full_res))
         if !cands.contains(fr_s) {
             cands.push(fr_s)
         }
@@ -193,12 +193,12 @@ priv fn push_ollama_root_with_resolved(
     mut roots: Vec<str>,
     raw_dir: str,
 ) -> () needs { std.sys.Fs } {
-    let p = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(raw_dir)))
+    let p = ensure_trailing_slash(clot.model.to_lower_ascii(with_leading_slash(raw_dir)))
     if !roots.contains(p) {
         roots.push(p)
     }
     if (try std.sys.Fs.resolve(raw_dir)).ok() is .Some(res_dir) {
-        let rp = ensure_trailing_slash(modelvault.model.to_lower_ascii(with_leading_slash(res_dir)))
+        let rp = ensure_trailing_slash(clot.model.to_lower_ascii(with_leading_slash(res_dir)))
         if !roots.contains(rp) {
             roots.push(rp)
         }
@@ -212,8 +212,8 @@ priv fn collect_ollama_root_prefixes(
     global_config: Option<str>,
 ) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let roots: Vec<str> = []
-    let cfg_path = modelvault.index.resolve_config_path(global_config)
-    if (try modelvault.index.load_config_or_default(cfg_path)).ok() is .Some(cfg) {
+    let cfg_path = clot.index.resolve_config_path(global_config)
+    if (try clot.index.load_config_or_default(cfg_path)).ok() is .Some(cfg) {
         if cfg.ollama_dir is .Some(od) {
             if !od.trim().is_empty() {
                 push_ollama_root_with_resolved(mut roots, od)
@@ -314,14 +314,14 @@ priv fn is_hf_snapshot_path(path: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn is_immutable_blob_entry(entry: modelvault.model.ModelEntry) -> bool needs { std.sys.Fs } {
+priv fn is_immutable_blob_entry(entry: clot.model.ModelEntry) -> bool needs { std.sys.Fs } {
     entry.engine is .Ollama
         || entry.engine is .HuggingFace
         || is_ollama_blob_path(entry.path)
         || is_hf_blob_path(entry.path)
 }
 
-priv fn is_writable_engine(eng: modelvault.model.EngineKind) -> bool {
+priv fn is_writable_engine(eng: clot.model.EngineKind) -> bool {
     eng is .Custom || eng is .LlamaCpp || eng is .LmStudio
 }
 
@@ -337,7 +337,7 @@ priv fn has_partial_sibling(path: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn engine_canonical_priority(entry: modelvault.model.ModelEntry) -> u64 {
+priv fn engine_canonical_priority(entry: clot.model.ModelEntry) -> u64 {
     // Prefer immutable regular sources over writable engines, and regular files over symlinks.
     let sym_pen: u64 = if entry.is_symlink { 10 } else { 0 }
     let eng_rank: u64 = match entry.engine {
@@ -371,7 +371,7 @@ priv fn normalize_blake3_filter(raw: str) -> Option<str> {
     } else {
         trimmed
     }
-    modelvault.model.normalize_hex_64(hex)
+    clot.model.normalize_hex_64(hex)
 }
 
 priv fn stat_matches(a: std.sys.Stat, b: std.sys.Stat) -> bool {
@@ -405,7 +405,7 @@ priv fn remove_quiet_one(path: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn sync_dir_best_effort(dir: str) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+priv fn sync_dir_best_effort(dir: str) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let norm = if dir.is_empty() { "." } else { dir }
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(norm)) catch {
         std.sys.IoError { kind, path: ep } => {
@@ -414,7 +414,7 @@ priv fn sync_dir_best_effort(dir: str) needs { std.sys.Fs } fails { modelvault.m
                     return
                 }
             }
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm)
         }
     }
 }
@@ -425,16 +425,16 @@ priv fn tx_path_for(rollback_dir: str, tx_id: str) -> str {
 
 priv fn save_rollback_tx(
     rollback_dir: str,
-    tx: modelvault.model.RollbackTx,
-) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+    tx: clot.model.RollbackTx,
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
     if !is_valid_tx_id(tx.tx_id) {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id.clone(),
             reason: "invalid transaction ID",
         }
     }
     std.sys.Fs.make_dir_all(rollback_dir) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, rollback_dir)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, rollback_dir)
     }
     let path = tx_path_for(rollback_dir, tx.tx_id)
     let pretty = std.json.encode_pretty(tx)
@@ -442,16 +442,16 @@ priv fn save_rollback_tx(
     out.push_str(pretty)
     out.push_byte('\n')
     std.sys.Fs.write_durable(path, out.view_of(), std.os.SyncMode.Ordered) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
     }
 }
 
 priv fn load_rollback_tx(
     rollback_dir: str,
     tx_id: str,
-) -> modelvault.model.RollbackTx needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> clot.model.RollbackTx needs { std.sys.Fs } fails { clot.model.ClotError } {
     if !is_valid_tx_id(tx_id) {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx_id.clone(),
             reason: "invalid transaction ID (must be 1..128 ASCII [A-Za-z0-9_-] characters)",
         }
@@ -460,15 +460,15 @@ priv fn load_rollback_tx(
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, path: ep } => {
             if kind is .NotFound {
-                fail modelvault.model.ModelVaultError.RollbackFailed {
+                fail clot.model.ClotError.RollbackFailed {
                     tx_id: tx_id.clone(),
                     reason: "rollback record not found at '$path'",
                 }
             }
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
         }
         std.Malformed { .. } => {
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx_id.clone(),
                 reason: "rollback record '$path' contains invalid UTF-8",
             }
@@ -476,25 +476,25 @@ priv fn load_rollback_tx(
     }
     let cur = std.json.Cursor.new(text)
     let _ = cur.field("schema_version") catch {
-        jb => fail modelvault.model.ModelVaultError.RollbackFailed {
+        jb => fail clot.model.ClotError.RollbackFailed {
             tx_id: tx_id.clone(),
             reason: "rollback record '$path' missing schema_version (${jb.format()})",
         }
     }
-    let tx = std.json.decode<modelvault.model.RollbackTx>(text) catch {
-        jb => fail modelvault.model.ModelVaultError.RollbackFailed {
+    let tx = std.json.decode<clot.model.RollbackTx>(text) catch {
+        jb => fail clot.model.ClotError.RollbackFailed {
             tx_id: tx_id.clone(),
             reason: "corrupt rollback record '$path' (${jb.format()})",
         }
     }
     if tx.schema_version != WAL_SCHEMA_VERSION {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx_id.clone(),
             reason: "unsupported rollback schema_version ${tx.schema_version}",
         }
     }
     if tx.tx_id != tx_id {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx_id.clone(),
             reason: "rollback record tx_id mismatch ('${tx.tx_id}')",
         }
@@ -508,37 +508,37 @@ priv fn stream_copy_fd_to_new_file(
     pre_stat: std.sys.Stat,
     tmp_path: str,
     mut buf: std.bytes.Bytes,
-) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> str needs { std.sys.Fs } fails { clot.model.ClotError } {
     let dst_fd = std.sys.Fs.open_mode_os(
         std.path.OsPath.from_str(tmp_path),
         std.sys.OpenHow.CreateNew,
         0o644,
     ) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
     }
     let b3 = std.hash.Blake3.new()
     let total_read: u64 = 0
-    let copy_res: Result<(), modelvault.model.ModelVaultError> = try {
+    let copy_res: Result<(), clot.model.ClotError> = try {
         loop {
             buf.clear()
-            let got = std.sys.Fs.read_some_max(src_fd, mut buf, modelvault.hash.CHUNK_SIZE) catch {
-                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, src_path)
+            let got = std.sys.Fs.read_some_max(src_fd, mut buf, clot.hash.CHUNK_SIZE) catch {
+                std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, src_path)
             }
             if got == 0 { break }
             if got > pre_stat.len - total_read {
-                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: src_path.clone() }
+                fail clot.model.ClotError.FileChangedMidScan { path: src_path.clone() }
             }
             b3.update(buf.view_of())
             std.sys.Fs.write_all(dst_fd, buf.view_of()) catch {
-                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+                std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
             }
             total_read += got
         }
         if total_read != pre_stat.len {
-            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: src_path.clone() }
+            fail clot.model.ClotError.FileChangedMidScan { path: src_path.clone() }
         }
         std.sys.Fs.sync(dst_fd, std.os.SyncMode.Ordered) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tmp_path)
         }
     }
     let close_res = try std.sys.Fs.close(move dst_fd)
@@ -551,12 +551,12 @@ priv fn stream_copy_fd_to_new_file(
     }
     if close_res is .Err(ce) {
         remove_quiet_one(tmp_path)
-        fail modelvault.model.ModelVaultError.from_io(ce, tmp_path)
+        fail clot.model.ClotError.from_io(ce, tmp_path)
     }
 
-    let expected_hex = modelvault.model.to_hex_lower(b3.finish())
+    let expected_hex = clot.model.to_hex_lower(b3.finish())
     // Mandatory on-disk re-read verification of staged copy
-    let reread = modelvault.hash.compute_full_hashes_with_buf(tmp_path, false, mut buf) catch {
+    let reread = clot.hash.compute_full_hashes_with_buf(tmp_path, false, mut buf) catch {
         e => {
             remove_quiet_one(tmp_path)
             fail e
@@ -564,7 +564,7 @@ priv fn stream_copy_fd_to_new_file(
     }
     if reread.size_bytes != pre_stat.len {
         remove_quiet_one(tmp_path)
-        fail modelvault.model.ModelVaultError.HashMismatch {
+        fail clot.model.ClotError.HashMismatch {
             path: tmp_path.clone(),
             expected: "len=${pre_stat.len}",
             actual: "len=${reread.size_bytes}",
@@ -572,7 +572,7 @@ priv fn stream_copy_fd_to_new_file(
     }
     if reread.blake3 != expected_hex {
         remove_quiet_one(tmp_path)
-        fail modelvault.model.ModelVaultError.HashMismatch {
+        fail clot.model.ClotError.HashMismatch {
             path: tmp_path.clone(),
             expected: expected_hex,
             actual: reread.blake3,
@@ -586,25 +586,25 @@ priv fn hash_open_fd_blake3(
     expected_len: u64,
     path: str,
     mut buf: std.bytes.Bytes,
-) -> (str, u64) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> (str, u64) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let b3 = std.hash.Blake3.new()
     let total_read: u64 = 0
     loop {
         buf.clear()
-        let got = std.sys.Fs.read_some_max(fd, mut buf, modelvault.hash.CHUNK_SIZE) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, path)
+        let got = std.sys.Fs.read_some_max(fd, mut buf, clot.hash.CHUNK_SIZE) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
         }
         if got == 0 { break }
         if got > expected_len - total_read {
-            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
         }
         b3.update(buf.view_of())
         total_read += got
     }
     if total_read != expected_len {
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
     }
-    (modelvault.model.to_hex_lower(b3.finish()), total_read)
+    (clot.model.to_hex_lower(b3.finish()), total_read)
 }
 
 priv fn refresh_index_paths(
@@ -626,7 +626,7 @@ priv fn refresh_index_paths_inner(
     if old_paths.is_empty() || old_paths.len() != new_paths.len() {
         return false
     }
-    let lock_res = try modelvault.index.acquire_index_lock(index_path)
+    let lock_res = try clot.index.acquire_index_lock(index_path)
     let lock_opt = match lock_res {
         .Ok(opt) => opt
         .Err(e) => {
@@ -634,9 +634,9 @@ priv fn refresh_index_paths_inner(
             return false
         }
     }
-    defer modelvault.index.release_index_lock(move lock_opt)
+    defer clot.index.release_index_lock(move lock_opt)
 
-    let idx_res = try modelvault.index.try_load_index(index_path)
+    let idx_res = try clot.index.try_load_index(index_path)
     let idx_opt = match idx_res {
         .Ok(opt) => opt
         .Err(e) => {
@@ -651,22 +651,22 @@ priv fn refresh_index_paths_inner(
     let new_norms: Vec<str> = []
     let new_canons: Vec<str> = []
     for i in 0..old_paths.len() {
-        let on = modelvault.model.normalize_slashes(std.path.normalize(old_paths[i]))
-        old_canons.push(modelvault.model.normalize_slashes(resolve_parent_plus_leaf(on)))
+        let on = clot.model.normalize_slashes(std.path.normalize(old_paths[i]))
+        old_canons.push(clot.model.normalize_slashes(resolve_parent_plus_leaf(on)))
         old_norms.push(on)
         if drop_overwritten {
-            let nn = modelvault.model.normalize_slashes(std.path.normalize(new_paths[i]))
-            new_canons.push(modelvault.model.normalize_slashes(resolve_parent_plus_leaf(nn)))
+            let nn = clot.model.normalize_slashes(std.path.normalize(new_paths[i]))
+            new_canons.push(clot.model.normalize_slashes(resolve_parent_plus_leaf(nn)))
             new_norms.push(nn)
         }
     }
 
     let changed = false
-    let updated_entries: Vec<modelvault.model.ModelEntry> = []
+    let updated_entries: Vec<clot.model.ModelEntry> = []
     for e in move idx.entries {
         let matched: Option<u64> = .None
-        let e_norm = modelvault.model.normalize_slashes(std.path.normalize(e.path))
-        let e_canon = modelvault.model.normalize_slashes(resolve_parent_plus_leaf(e_norm))
+        let e_norm = clot.model.normalize_slashes(std.path.normalize(e.path))
+        let e_canon = clot.model.normalize_slashes(resolve_parent_plus_leaf(e_norm))
         for i in 0..old_norms.len() {
             if e_norm == old_norms[i] || e_canon == old_canons[i] {
                 matched = .Some(i)
@@ -685,7 +685,7 @@ priv fn refresh_index_paths_inner(
                 } else {
                     .None
                 }
-                updated_entries.push(modelvault.model.ModelEntry {
+                updated_entries.push(clot.model.ModelEntry {
                     id: e.id,
                     path: np,
                     resolved_path: resolved,
@@ -693,7 +693,7 @@ priv fn refresh_index_paths_inner(
                     size_bytes: id_st.len,
                     modified_ns: id_st.modified.ns,
                     changed_ns: id_st.changed.ns,
-                    identity: modelvault.model.FileIdentity.from_stat(id_st),
+                    identity: clot.model.FileIdentity.from_stat(id_st),
                     engine: e.engine,
                     extra_engines: e.extra_engines,
                     format: e.format,
@@ -726,11 +726,11 @@ priv fn refresh_index_paths_inner(
         }
         updated_entries.push(move e)
     }
-    let updated_diags: Vec<modelvault.model.ScanDiagnostic> = []
+    let updated_diags: Vec<clot.model.ScanDiagnostic> = []
     if drop_overwritten {
         for d in move idx.diagnostics {
-            let d_norm = modelvault.model.normalize_slashes(std.path.normalize(d.path))
-            let d_canon = modelvault.model.normalize_slashes(resolve_parent_plus_leaf(d_norm))
+            let d_norm = clot.model.normalize_slashes(std.path.normalize(d.path))
+            let d_canon = clot.model.normalize_slashes(resolve_parent_plus_leaf(d_norm))
             let d_overwritten = for j in 0..new_norms.len() {
                 if d_norm == new_norms[j] || d_canon == new_canons[j] {
                     break true
@@ -750,15 +750,15 @@ priv fn refresh_index_paths_inner(
     if !changed {
         return false
     }
-    let next_idx = modelvault.model.VaultIndex {
-        schema_version: modelvault.index.SCHEMA_VERSION,
+    let next_idx = clot.model.VaultIndex {
+        schema_version: clot.index.SCHEMA_VERSION,
         created_at_ns: idx.created_at_ns,
         updated_at_ns: std.sys.Clock.wall().ns,
         roots: idx.roots,
         entries: updated_entries,
         diagnostics: updated_diags,
     }
-    match try modelvault.index.save_index(index_path, next_idx, false) {
+    match try clot.index.save_index(index_path, next_idx, false) {
         .Ok(()) => true
         .Err(se) => {
             warnings.push("failed saving refreshed index '$index_path': ${se.message()}")
@@ -768,9 +768,9 @@ priv fn refresh_index_paths_inner(
 }
 
 priv fn find_entry_by_path(
-    entries: [modelvault.model.ModelEntry],
+    entries: [clot.model.ModelEntry],
     path: str,
-) -> Option<modelvault.model.ModelEntry> {
+) -> Option<clot.model.ModelEntry> {
     for i in 0..entries.len() {
         if entries[i].path == path {
             return .Some(entries[i].clone())
@@ -780,44 +780,44 @@ priv fn find_entry_by_path(
 }
 
 // ============================================================================
-// modelvault share (QA-hardened cross-engine deduplication)
+// clot share (QA-hardened cross-engine deduplication)
 // ============================================================================
 
-pub fn share_exit_code(res: modelvault.model.ShareResult) -> u8 {
+pub fn share_exit_code(res: clot.model.ShareResult) -> u8 {
     if res.failed_count > 0 { 1 } else { 0 }
 }
 
 pub fn run_share(
     options: ShareOptions,
-    global: modelvault.ops.GlobalOptions,
-) -> modelvault.model.ShareResult needs {
+    global: clot.ops.GlobalOptions,
+) -> clot.model.ShareResult needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Clock,
     std.tasks.Tasks,
     std.sys.Random,
-} fails { modelvault.model.ModelVaultError } {
+} fails { clot.model.ClotError } {
     let filter_b3: Option<str> = match options.blake3 {
         .None => .None
         .Some(raw) => {
             match normalize_blake3_filter(raw) {
                 .Some(hex) => .Some(hex)
-                .None => fail modelvault.model.ModelVaultError.InvalidConfig {
+                .None => fail clot.model.ClotError.InvalidConfig {
                     message: "invalid --blake3 digest '$raw' (expected 64 hex chars, optionally prefixed with 'blake3:')",
                 }
             }
         }
     }
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
-    let index_path = modelvault.index.resolve_index_path(global.index)
+    let index_path = clot.index.resolve_index_path(global.index)
     let rollback_dir = resolve_rollback_dir(index_path)
     let ollama_roots = collect_ollama_root_prefixes(global.config)
 
-    let entries: Vec<modelvault.model.ModelEntry> = if !options.paths.is_empty() || options.live {
-        let cfg_path = modelvault.index.resolve_config_path(global.config)
-        let cfg = modelvault.index.load_config_or_default(cfg_path)?
-        let disc = modelvault.discover.discover_models(
-            modelvault.discover.DiscoveryOptions {
+    let entries: Vec<clot.model.ModelEntry> = if !options.paths.is_empty() || options.live {
+        let cfg_path = clot.index.resolve_config_path(global.config)
+        let cfg = clot.index.load_config_or_default(cfg_path)?
+        let disc = clot.discover.discover_models(
+            clot.discover.DiscoveryOptions {
                 config: cfg,
                 extra_paths: options.paths.clone(),
                 use_env_defaults: options.paths.is_empty(),
@@ -826,12 +826,12 @@ pub fn run_share(
         )
         disc.entries
     } else {
-        let idx = modelvault.index.load_index(index_path)?
+        let idx = clot.index.load_index(index_path)?
         idx.entries
     }
 
-    let report = modelvault.dedup.find_duplicates(entries.view_of(), options.concurrency)
-    let actions: Vec<modelvault.model.ShareAction> = []
+    let report = clot.dedup.find_duplicates(entries.view_of(), options.concurrency)
+    let actions: Vec<clot.model.ShareAction> = []
     let tx_ids: Vec<str> = []
     let warnings: Vec<str> = []
     let planned_count: u64 = 0
@@ -841,7 +841,7 @@ pub fn run_share(
     let total_saved_bytes: u64 = 0
     let updated_paths: Vec<str> = []
     let seq: u64 = 0
-    let hash_buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+    let hash_buf = std.bytes.Bytes.with_capacity(clot.hash.CHUNK_SIZE)
 
     for grp in move report.duplicate_groups {
         if filter_b3 is .Some(want_hex) {
@@ -850,7 +850,7 @@ pub fn run_share(
             }
         }
         // Build full candidate records sorted to prefer immutable regular blobs.
-        let cands: Vec<modelvault.model.ModelEntry> = []
+        let cands: Vec<clot.model.ModelEntry> = []
         for m in move grp.entries {
             if find_entry_by_path(entries.view_of(), m.path) is .Some(fe) {
                 cands.push(move fe)
@@ -873,7 +873,7 @@ pub fn run_share(
             for ci in 1..cands.len() {
                 let d = cands[ci].clone()
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: d.path,
@@ -901,7 +901,7 @@ pub fn run_share(
             let canon_id_opt = canon.identity.key()
             if canon_id_opt.is_some() && canon_id_opt == dup_id_opt {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -922,7 +922,7 @@ pub fn run_share(
                 || is_hf_lock_path(dup.path)
             {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -938,7 +938,7 @@ pub fn run_share(
             }
             if is_ollama_blob_path(dup.path) || is_hf_blob_path(dup.path) {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -954,7 +954,7 @@ pub fn run_share(
             }
             if dup.is_symlink && is_hf_snapshot_path(dup.path) {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -970,7 +970,7 @@ pub fn run_share(
             }
             if dup.is_symlink && !options.allow_symlink_replace {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -986,7 +986,7 @@ pub fn run_share(
             }
             if dup.engine is .LmStudio && has_partial_sibling(dup.path) {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1006,7 +1006,7 @@ pub fn run_share(
                 warn_msg = "aliasing immutable Ollama/HF blob into writable engine (${dup.engine.label()})"
                 if !options.allow_mutable_alias {
                     skipped_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1034,7 +1034,7 @@ pub fn run_share(
             let cross_dev = canon.identity.dev != dup.identity.dev
             if cross_dev && !options.symlink {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1044,7 +1044,7 @@ pub fn run_share(
                     size_bytes: grp.size_bytes,
                     saved_bytes: 0,
                     status: "skipped",
-                    reason: "cross-device target (canon dev=${canon.identity.dev}, dup dev=${dup.identity.dev}); pass --symlink or use 'modelvault move'",
+                    reason: "cross-device target (canon dev=${canon.identity.dev}, dup dev=${dup.identity.dev}); pass --symlink or use 'clot move'",
                     warning: warn_msg,
                 })
                 continue
@@ -1054,7 +1054,7 @@ pub fn run_share(
             if is_dry_run {
                 planned_count += 1
                 total_saved_bytes = total_saved_bytes.saturating_add(grp.size_bytes)
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1077,7 +1077,7 @@ pub fn run_share(
                 .Ok(s) => s
                 .Err(e) => {
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1095,7 +1095,7 @@ pub fn run_share(
             }
             if !(c_lstat.kind is .File) {
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1116,7 +1116,7 @@ pub fn run_share(
                 .Ok(s) => s
                 .Err(e) => {
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1135,7 +1135,7 @@ pub fn run_share(
             let live_is_sym = d_lstat.kind is .Symlink
             if live_is_sym && is_hf_snapshot_path(dup.path) {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1152,7 +1152,7 @@ pub fn run_share(
             }
             if live_is_sym && !options.allow_symlink_replace {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1174,12 +1174,12 @@ pub fn run_share(
                 .None
             }
 
-            let ch_res = try modelvault.hash.compute_full_hashes_with_buf(canon.path, need_sha256, mut hash_buf)
+            let ch_res = try clot.hash.compute_full_hashes_with_buf(canon.path, need_sha256, mut hash_buf)
             let c_digest = match ch_res {
                 .Ok(d) => d
                 .Err(e) => {
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1195,12 +1195,12 @@ pub fn run_share(
                     continue
                 }
             }
-            let dh_res = try modelvault.hash.compute_full_hashes_with_buf(dup.path, need_sha256, mut hash_buf)
+            let dh_res = try clot.hash.compute_full_hashes_with_buf(dup.path, need_sha256, mut hash_buf)
             let d_digest = match dh_res {
                 .Ok(d) => d
                 .Err(e) => {
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1223,7 +1223,7 @@ pub fn run_share(
                 || d_digest.blake3 != grp.blake3
             {
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1246,7 +1246,7 @@ pub fn run_share(
                 dup.expected_sha256.clone()
             }
             if exp_sha is .Some(want_sha) {
-                if modelvault.model.normalize_hex_64(want_sha) is .Some(norm_sha) {
+                if clot.model.normalize_hex_64(want_sha) is .Some(norm_sha) {
                     if c_digest.sha256 != .Some(norm_sha.clone()) || d_digest.sha256 != .Some(norm_sha) {
                         sha_ok = false
                     }
@@ -1254,7 +1254,7 @@ pub fn run_share(
             }
             if !sha_ok {
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1274,7 +1274,7 @@ pub fn run_share(
             let d_live_id = d_digest.identity.key()
             if c_live_id.is_some() && c_live_id == d_live_id {
                 skipped_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1294,8 +1294,8 @@ pub fn run_share(
             let nonce = generate_nonce(seq)
             let tx_id = "share-$nonce"
             let dup_parent = parent_dir_of(dup.path)
-            let backup_path = if live_is_sym { "" } else { "${dup.path}.mv-bak-$nonce" }
-            let tmp_link = "${dup.path}.mv-link-$nonce"
+            let backup_path = if live_is_sym { "" } else { "${dup.path}.clot-bak-$nonce" }
+            let tmp_link = "${dup.path}.clot-link-$nonce"
             let now_ns = std.sys.Clock.wall().ns
 
             // Step 5a: Create backup hard link BEFORE mutating `<dup>`.
@@ -1315,7 +1315,7 @@ pub fn run_share(
                         ""
                     }
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1334,7 +1334,7 @@ pub fn run_share(
                 if sync_b is .Err(se) {
                     remove_quiet_one(backup_path)
                     failed_count += 1
-                    actions.push(modelvault.model.ShareAction {
+                    actions.push(clot.model.ShareAction {
                         group_blake3: grp.blake3.clone(),
                         canonical_path: canon.path.clone(),
                         duplicate_path: dup.path,
@@ -1352,7 +1352,7 @@ pub fn run_share(
             }
 
             // Step 5b: Persist pre-mutation rollback WAL (`status: "prepared"`).
-            let tx = modelvault.model.RollbackTx {
+            let tx = clot.model.RollbackTx {
                 schema_version: WAL_SCHEMA_VERSION,
                 tx_id: tx_id.clone(),
                 created_at_ns: now_ns,
@@ -1378,7 +1378,7 @@ pub fn run_share(
                     updated_paths.push(dup.path.clone())
                 }
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1413,7 +1413,7 @@ pub fn run_share(
                         .Err(se) => warnings.push("dir sync failed after backup cleanup: ${se.message()}")
                     }
                 }
-                let failed_tx = modelvault.model.RollbackTx {
+                let failed_tx = clot.model.RollbackTx {
                     status: "failed",
                     backup_removed: true,
                     updated_at_ns: std.sys.Clock.wall().ns,
@@ -1433,7 +1433,7 @@ pub fn run_share(
                     ""
                 }
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1460,7 +1460,7 @@ pub fn run_share(
                     remove_quiet_one(backup_path)
                     updated_paths.push(dup.path.clone())
                 }
-                let failed_tx = modelvault.model.RollbackTx {
+                let failed_tx = clot.model.RollbackTx {
                     status: "failed",
                     backup_removed: true,
                     updated_at_ns: std.sys.Clock.wall().ns,
@@ -1471,7 +1471,7 @@ pub fn run_share(
                     .Err(we) => warnings.push("failed updating rollback WAL to failed: ${we.message()}")
                 }
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1506,7 +1506,7 @@ pub fn run_share(
                         .Err(se) => warnings.push("dir sync failed after backup cleanup: ${se.message()}")
                     }
                 }
-                let failed_tx = modelvault.model.RollbackTx {
+                let failed_tx = clot.model.RollbackTx {
                     status: "failed",
                     backup_removed: true,
                     updated_at_ns: std.sys.Clock.wall().ns,
@@ -1517,7 +1517,7 @@ pub fn run_share(
                     .Err(we) => warnings.push("failed updating rollback WAL to failed: ${we.message()}")
                 }
                 failed_count += 1
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1542,7 +1542,7 @@ pub fn run_share(
             let post_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dup.path))
             let post_ok = match post_res {
                 .Ok(pst) => {
-                    let pid = modelvault.model.FileIdKey.from_stat(pst)
+                    let pid = clot.model.FileIdKey.from_stat(pst)
                     c_live_id.is_some() && pid == c_live_id
                 }
                 .Err(std.sys.IoError { .. }) => false
@@ -1550,7 +1550,7 @@ pub fn run_share(
             if !post_ok {
                 failed_count += 1
                 tx_ids.push(tx_id.clone())
-                actions.push(modelvault.model.ShareAction {
+                actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
                     duplicate_path: dup.path,
@@ -1563,14 +1563,14 @@ pub fn run_share(
                     backup_path,
                     backup_removed: live_is_sym,
                     status: "failed",
-                    reason: "post-swap identity verification failed; run 'modelvault rollback $tx_id'",
+                    reason: "post-swap identity verification failed; run 'clot rollback $tx_id'",
                     warning: warn_msg,
                 })
                 continue
             }
 
             // Step 5f: Mark WAL committed (with backup still present on disk first).
-            let committed_tx = modelvault.model.RollbackTx {
+            let committed_tx = clot.model.RollbackTx {
                 status: "committed",
                 updated_at_ns: std.sys.Clock.wall().ns,
                 ..tx
@@ -1591,7 +1591,7 @@ pub fn run_share(
                         .Err(se) => warnings.push("dir sync failed after pruning backup '$backup_path': ${se.message()}")
                     }
                     final_backup_removed = true
-                    let pruned_tx = modelvault.model.RollbackTx {
+                    let pruned_tx = clot.model.RollbackTx {
                         backup_removed: true,
                         updated_at_ns: std.sys.Clock.wall().ns,
                         ..committed_tx
@@ -1610,7 +1610,7 @@ pub fn run_share(
                 updated_paths.push(canon.path.clone())
             }
             updated_paths.push(dup.path.clone())
-            actions.push(modelvault.model.ShareAction {
+            actions.push(clot.model.ShareAction {
                 group_blake3: grp.blake3.clone(),
                 canonical_path: canon.path.clone(),
                 duplicate_path: dup.path,
@@ -1632,7 +1632,7 @@ pub fn run_share(
         let _ = refresh_index_paths(index_path, updated_paths.view_of(), updated_paths.view_of(), mut warnings)
     }
 
-    modelvault.model.ShareResult {
+    clot.model.ShareResult {
         schema_version: 1,
         dry_run: is_dry_run,
         planned_count,
@@ -1648,31 +1648,31 @@ pub fn run_share(
 }
 
 // ============================================================================
-// modelvault rollback <tx_id>
+// clot rollback <tx_id>
 // ============================================================================
 
 pub fn run_rollback(
     options: RollbackOptions,
-    global: modelvault.ops.GlobalOptions,
-) -> modelvault.model.RollbackResult needs {
+    global: clot.ops.GlobalOptions,
+) -> clot.model.RollbackResult needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Clock,
-    modelvault.fs.StorageInfo,
+    clot.fs.StorageInfo,
     std.sys.Random,
-} fails { modelvault.model.ModelVaultError } {
-    let index_path = modelvault.index.resolve_index_path(global.index)
+} fails { clot.model.ClotError } {
+    let index_path = clot.index.resolve_index_path(global.index)
     let rollback_dir = resolve_rollback_dir(index_path)
     let tx = load_rollback_tx(rollback_dir, options.tx_id)?
 
     if tx.status == "rolled_back" {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id,
             reason: "transaction was already rolled back",
         }
     }
     if tx.status == "failed" {
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id,
             reason: "transaction failed before modifying target; nothing to roll back",
         }
@@ -1680,17 +1680,17 @@ pub fn run_rollback(
 
     let dup_parent = parent_dir_of(tx.duplicate_path)
     let nonce = generate_nonce(1)
-    let tmp_rb = "${tx.duplicate_path}.mv-rb-$nonce"
+    let tmp_rb = "${tx.duplicate_path}.clot-rb-$nonce"
 
     if tx.was_symlink {
         let .Some(target) = tx.original_symlink_target else {
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "missing original symlink target in rollback record",
             }
         }
         std.sys.Fs.symlink(target, tmp_rb) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
         }
         let sync_res = try sync_dir_best_effort(dup_parent)
         if sync_res is .Err(se) {
@@ -1703,11 +1703,11 @@ pub fn run_rollback(
         ) catch {
             std.sys.IoError { kind, path: ep } => {
                 remove_quiet_one(tmp_rb)
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
             }
         }
         sync_dir_best_effort(dup_parent)?
-        let rb_tx = modelvault.model.RollbackTx {
+        let rb_tx = clot.model.RollbackTx {
             status: "rolled_back",
             backup_removed: true,
             updated_at_ns: std.sys.Clock.wall().ns,
@@ -1722,7 +1722,7 @@ pub fn run_rollback(
         } else {
             "restored original symbolic link target (warning: ${rb_warns[0]})"
         }
-        return modelvault.model.RollbackResult {
+        return clot.model.RollbackResult {
             schema_version: 1,
             tx_id: tx.tx_id,
             status: "rolled_back",
@@ -1735,7 +1735,7 @@ pub fn run_rollback(
         }
     }
 
-    let hash_buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+    let hash_buf = std.bytes.Bytes.with_capacity(clot.hash.CHUNK_SIZE)
     let backup_exists = !tx.backup_removed
         && !tx.backup_path.is_empty()
         && ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(tx.backup_path))).ok() ?? false)
@@ -1743,13 +1743,13 @@ pub fn run_rollback(
     if backup_exists {
         // QA-041: Require backup_path to be a regular file via no-follow lstat + O_NOFOLLOW fd checks.
         let bak_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(tx.backup_path)) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "failed lstat backup '${tx.backup_path}' ($ep: ${kind.message()})",
             }
         }
         if !(bak_lstat.kind is .File) {
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' is not a regular file (refusing symlink or special file)",
             }
@@ -1759,7 +1759,7 @@ pub fn run_rollback(
             std.sys.OpenHow.ReadNonBlockNoFollow,
             0,
         ) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "failed opening backup '${tx.backup_path}' with O_NOFOLLOW ($ep: ${kind.message()})",
             }
@@ -1769,17 +1769,17 @@ pub fn run_rollback(
             .Ok(s) => s
             .Err(e) => {
                 std.sys.Fs.close_quiet(move bak_fd)
-                fail modelvault.model.ModelVaultError.RollbackFailed {
+                fail clot.model.ClotError.RollbackFailed {
                     tx_id: tx.tx_id,
                     reason: "failed fstat backup '${tx.backup_path}': ${e.kind.message()}",
                 }
             }
         }
-        let bak_fid = modelvault.model.FileIdKey.from_stat(bak_fd_st)
-        let bak_lstat_fid = modelvault.model.FileIdKey.from_stat(bak_lstat)
+        let bak_fid = clot.model.FileIdKey.from_stat(bak_fd_st)
+        let bak_lstat_fid = clot.model.FileIdKey.from_stat(bak_lstat)
         if !(bak_fd_st.kind is .File) || bak_fid != bak_lstat_fid {
             std.sys.Fs.close_quiet(move bak_fd)
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' identity changed or is not a regular file",
             }
@@ -1787,7 +1787,7 @@ pub fn run_rollback(
         if tx.duplicate_id is .Some(orig_dup_id) {
             if bak_fid != .Some(orig_dup_id) {
                 std.sys.Fs.close_quiet(move bak_fd)
-                fail modelvault.model.ModelVaultError.RollbackFailed {
+                fail clot.model.ClotError.RollbackFailed {
                     tx_id: tx.tx_id,
                     reason: "backup '${tx.backup_path}' inode does not match recorded original duplicate_id",
                 }
@@ -1795,7 +1795,7 @@ pub fn run_rollback(
         }
         if bak_fd_st.len != tx.size_bytes {
             std.sys.Fs.close_quiet(move bak_fd)
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' size mismatch (expected ${tx.size_bytes}, got ${bak_fd_st.len})",
             }
@@ -1804,26 +1804,26 @@ pub fn run_rollback(
         std.sys.Fs.close_quiet(move bak_fd)
         let (bak_b3, _bak_len) = match bak_hash_res {
             .Ok(pair) => pair
-            .Err(e) => fail modelvault.model.ModelVaultError.RollbackFailed {
+            .Err(e) => fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "failed verifying backup '${tx.backup_path}': ${e.message()}",
             }
         }
         if bak_b3 != tx.expected_blake3 {
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' digest mismatch (expected ${tx.expected_blake3}, got $bak_b3)",
             }
         }
         // Re-verify no-follow lstat immediately before hard-linking into tmp_rb.
         let bak_post_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(tx.backup_path)) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' vanished before restore ($ep: ${kind.message()})",
             }
         }
-        if !(bak_post_lstat.kind is .File) || modelvault.model.FileIdKey.from_stat(bak_post_lstat) != bak_fid {
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+        if !(bak_post_lstat.kind is .File) || clot.model.FileIdKey.from_stat(bak_post_lstat) != bak_fid {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "backup '${tx.backup_path}' changed before restore (refusing swap)",
             }
@@ -1832,7 +1832,7 @@ pub fn run_rollback(
             std.path.OsPath.from_str(tx.backup_path),
             std.path.OsPath.from_str(tmp_rb),
         ) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tmp_rb)
         }
         let sync_res = try sync_dir_best_effort(dup_parent)
         if sync_res is .Err(se) {
@@ -1845,7 +1845,7 @@ pub fn run_rollback(
         ) catch {
             std.sys.IoError { kind, path: ep } => {
                 remove_quiet_one(tmp_rb)
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
             }
         }
         sync_dir_best_effort(dup_parent)?
@@ -1855,7 +1855,7 @@ pub fn run_rollback(
         if bak_removed {
             sync_dir_best_effort(dup_parent)?
         }
-        let rb_tx = modelvault.model.RollbackTx {
+        let rb_tx = clot.model.RollbackTx {
             status: "rolled_back",
             backup_removed: bak_removed,
             updated_at_ns: std.sys.Clock.wall().ns,
@@ -1870,7 +1870,7 @@ pub fn run_rollback(
         } else {
             "restored original inode atomically from backup hard link (warning: ${rb_warns[0]})"
         }
-        return modelvault.model.RollbackResult {
+        return clot.model.RollbackResult {
             schema_version: 1,
             tx_id: tx.tx_id,
             status: "rolled_back",
@@ -1884,10 +1884,10 @@ pub fn run_rollback(
     }
 
     // Fallback: verified chunked copy from canonical path when backup_removed == true or missing.
-    let space_res = try modelvault.fs.StorageInfo.disk_space(dup_parent)
+    let space_res = try clot.fs.StorageInfo.disk_space(dup_parent)
     if space_res is .Ok(sp) {
         if sp.available && sp.available_bytes < tx.size_bytes {
-            fail modelvault.model.ModelVaultError.InsufficientSpace {
+            fail clot.model.ClotError.InsufficientSpace {
                 path: dup_parent,
                 required_bytes: tx.size_bytes,
                 available_bytes: sp.available_bytes,
@@ -1896,7 +1896,7 @@ pub fn run_rollback(
     }
 
     let src_fd = std.sys.Fs.open(tx.canonical_path, std.sys.OpenHow.ReadNonBlock) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.RollbackFailed {
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id,
             reason: "backup unavailable and canonical '${tx.canonical_path}' could not be opened ($ep: ${kind.message()})",
         }
@@ -1904,7 +1904,7 @@ pub fn run_rollback(
     let pre_stat = std.sys.Fs.stat_fd(src_fd) catch {
         std.sys.IoError { kind, path: ep } => {
             std.sys.Fs.close_quiet(move src_fd)
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "failed stat canonical '${tx.canonical_path}' ($ep: ${kind.message()})",
             }
@@ -1912,7 +1912,7 @@ pub fn run_rollback(
     }
     if !(pre_stat.kind is .File) || pre_stat.len != tx.size_bytes {
         std.sys.Fs.close_quiet(move src_fd)
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id,
             reason: "canonical '${tx.canonical_path}' is not a regular file of expected size ${tx.size_bytes}",
         }
@@ -1927,7 +1927,7 @@ pub fn run_rollback(
         .Ok(h) => h
         .Err(e) => {
             remove_quiet_one(tmp_rb)
-            fail modelvault.model.ModelVaultError.RollbackFailed {
+            fail clot.model.ClotError.RollbackFailed {
                 tx_id: tx.tx_id,
                 reason: "fallback copy from canonical failed: ${e.message()}",
             }
@@ -1935,7 +1935,7 @@ pub fn run_rollback(
     }
     if copied_b3 != tx.expected_blake3 {
         remove_quiet_one(tmp_rb)
-        fail modelvault.model.ModelVaultError.RollbackFailed {
+        fail clot.model.ClotError.RollbackFailed {
             tx_id: tx.tx_id,
             reason: "canonical '${tx.canonical_path}' BLAKE3 mismatch (expected ${tx.expected_blake3}, got $copied_b3)",
         }
@@ -1946,7 +1946,7 @@ pub fn run_rollback(
     }
     if !stable {
         remove_quiet_one(tmp_rb)
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: tx.canonical_path }
+        fail clot.model.ClotError.FileChangedMidScan { path: tx.canonical_path }
     }
 
     std.sys.Fs.rename_os(
@@ -1955,12 +1955,12 @@ pub fn run_rollback(
     ) catch {
         std.sys.IoError { kind, path: ep } => {
             remove_quiet_one(tmp_rb)
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, tx.duplicate_path)
         }
     }
     sync_dir_best_effort(dup_parent)?
 
-    let rb_tx = modelvault.model.RollbackTx {
+    let rb_tx = clot.model.RollbackTx {
         status: "rolled_back",
         backup_removed: true,
         updated_at_ns: std.sys.Clock.wall().ns,
@@ -1975,7 +1975,7 @@ pub fn run_rollback(
     } else {
         "backup absent; restored independent copy verified from canonical source (warning: ${rb_warns[0]})"
     }
-    modelvault.model.RollbackResult {
+    clot.model.RollbackResult {
         schema_version: 1,
         tx_id: tx.tx_id,
         status: "rolled_back",
@@ -1989,7 +1989,7 @@ pub fn run_rollback(
 }
 
 // ============================================================================
-// modelvault move (same-FS non-clobbering & 2-phase EXDEV cross-FS protocol)
+// clot move (same-FS non-clobbering & 2-phase EXDEV cross-FS protocol)
 // ============================================================================
 
 priv fn is_move_protected_engine_path(path: str, ollama_roots: [str]) -> bool needs { std.sys.Fs } {
@@ -2011,7 +2011,7 @@ priv fn commit_multi_shard_force_with_backups(
     src_parent: str,
     dst_parent: str,
     bak_nonce: str,
-) -> Result<(), modelvault.model.ModelVaultError> needs { std.sys.Fs } {
+) -> Result<(), clot.model.ClotError> needs { std.sys.Fs } {
     let n = rename_from.len()
     let bak_paths: Vec<str> = []
     let sym_targets: Vec<Option<str>> = []
@@ -2027,7 +2027,7 @@ priv fn commit_multi_shard_force_with_backups(
                     sym_targets.push(.None)
                 } else {
                     remove_quiet_list(created_baks.view_of())
-                    return .Err(modelvault.model.ModelVaultError.from_io(e, dp))
+                    return .Err(clot.model.ClotError.from_io(e, dp))
                 }
             }
             .Ok(dst_st) => {
@@ -2035,27 +2035,27 @@ priv fn commit_multi_shard_force_with_backups(
                     let tgt = std.sys.Fs.read_link(dp) catch {
                         std.sys.IoError { kind, path: ep } => {
                             remove_quiet_list(created_baks.view_of())
-                            return .Err(modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dp))
+                            return .Err(clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, dp))
                         }
                     }
                     bak_paths.push("")
                     sym_targets.push(.Some(tgt))
                 } else if dst_st.kind is .File {
-                    let bp = "${dp}.mv-dstbak-${bak_nonce}-${i}"
+                    let bp = "${dp}.clot-dstbak-${bak_nonce}-${i}"
                     let lr = try std.sys.Fs.link_os(
                         std.path.OsPath.from_str(dp),
                         std.path.OsPath.from_str(bp),
                     )
                     if lr is .Err(le) {
                         remove_quiet_list(created_baks.view_of())
-                        return .Err(modelvault.model.ModelVaultError.from_io(le, bp))
+                        return .Err(clot.model.ClotError.from_io(le, bp))
                     }
                     created_baks.push(bp.clone())
                     bak_paths.push(bp)
                     sym_targets.push(.None)
                 } else {
                     remove_quiet_list(created_baks.view_of())
-                    return .Err(modelvault.model.ModelVaultError.SafetyRefused {
+                    return .Err(clot.model.ClotError.SafetyRefused {
                         path: dp,
                         reason: "destination shard path exists and is not a regular file or symlink",
                     })
@@ -2072,7 +2072,7 @@ priv fn commit_multi_shard_force_with_backups(
     }
 
     let renamed_count: u64 = 0
-    let fail_err: Option<modelvault.model.ModelVaultError> = .None
+    let fail_err: Option<clot.model.ClotError> = .None
     for i in 0..n {
         let rr = try std.sys.Fs.rename_os(
             std.path.OsPath.from_str(rename_from[i]),
@@ -2082,12 +2082,12 @@ priv fn commit_multi_shard_force_with_backups(
             .Ok(()) => { renamed_count += 1 }
             .Err(e) => {
                 if is_exdev(e) && renamed_count == 0 {
-                    fail_err = .Some(modelvault.model.ModelVaultError.CrossDevice {
+                    fail_err = .Some(clot.model.ClotError.CrossDevice {
                         from: rename_from[i].clone(),
                         to: dests[i].clone(),
                     })
                 } else {
-                    fail_err = .Some(modelvault.model.ModelVaultError.from_io(e, dests[i]))
+                    fail_err = .Some(clot.model.ClotError.from_io(e, dests[i]))
                 }
                 break
             }
@@ -2128,7 +2128,7 @@ priv fn commit_multi_shard_force_with_backups(
                     }
                 }
             } else if sym_targets[j] is .Some(orig_tgt) {
-                let tmp_sym = "${dests[j]}.mv-symrb-${bak_nonce}-${j}"
+                let tmp_sym = "${dests[j]}.clot-symrb-${bak_nonce}-${j}"
                 if (try std.sys.Fs.symlink(orig_tgt, tmp_sym)).is_ok() {
                     let sr = try std.sys.Fs.rename_os(
                         std.path.OsPath.from_str(tmp_sym),
@@ -2162,7 +2162,7 @@ priv fn commit_multi_shard_force_with_backups(
         }
         if !rb_notes.is_empty() {
             let detail = std.text.join(rb_notes, "; ")
-            return .Err(modelvault.model.ModelVaultError.Io {
+            return .Err(clot.model.ClotError.Io {
                 kind: "RollbackIncomplete",
                 path: dst_parent.clone(),
                 message: "${err.message()}; rollback warnings: $detail",
@@ -2197,11 +2197,11 @@ priv fn commit_multi_shard_force_with_backups(
 priv fn collect_move_sources(
     norm_src: str,
     allow_partial_shard: bool,
-) -> (Vec<str>, bool, Vec<str>) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> (Vec<str>, bool, Vec<str>) needs { std.sys.Fs } fails { clot.model.ClotError } {
     let warnings: Vec<str> = []
     let leaf = file_name_of(norm_src)
     let parent = parent_dir_of(norm_src)
-    let shard_opt = modelvault.discover.parse_shard_info(leaf)
+    let shard_opt = clot.discover.parse_shard_info(leaf)
     if shard_opt is .None || allow_partial_shard {
         if shard_opt.is_some() && allow_partial_shard {
             warnings.push("moving single split shard with --allow-partial-shard; remaining shards left in '$parent'")
@@ -2215,14 +2215,14 @@ priv fn collect_move_sources(
     let list_res = try std.sys.Fs.list_lossless(parent)
     let listing = match list_res {
         .Ok(l) => l
-        .Err(e) => fail modelvault.model.ModelVaultError.from_io(e, parent)
+        .Err(e) => fail clot.model.ClotError.from_io(e, parent)
     }
     let siblings: Vec<str> = []
     for i in 0..listing.entries.len() {
         let de_v = listing.entries.get_view(i)
         let .Some(de) = de_v else { continue }
         if !(de.kind is .File) { continue }
-        if modelvault.discover.parse_shard_info(de.name) is .Some(si) {
+        if clot.discover.parse_shard_info(de.name) is .Some(si) {
             if si.base == info.base && si.total == info.total {
                 siblings.push(std.path.normalize(std.path.join(parent, de.name)))
             }
@@ -2233,7 +2233,7 @@ priv fn collect_move_sources(
         return ([norm_src.clone()], true, warnings)
     }
     if siblings.len() < info.total {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src.clone(),
             reason: "incomplete split shard group '${info.base}' (found ${siblings.len()} of ${info.total} shards); pass --allow-partial-shard to override",
         }
@@ -2250,7 +2250,7 @@ priv fn attempt_same_fs_move(
     sizes: [u64],
     is_shard_group: bool,
     bak_nonce: str,
-) -> Option<Vec<modelvault.model.MoveFileOutcome>> needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> Option<Vec<clot.model.MoveFileOutcome>> needs { std.sys.Fs } fails { clot.model.ClotError } {
     if force && sources.len() == 1 {
         let ren_res = try std.sys.Fs.rename_os(
             std.path.OsPath.from_str(sources[0]),
@@ -2260,7 +2260,7 @@ priv fn attempt_same_fs_move(
             .Ok(()) => {
                 sync_dir_best_effort(dst_parent)?
                 sync_dir_best_effort(src_parent)?
-                return .Some([modelvault.model.MoveFileOutcome {
+                return .Some([clot.model.MoveFileOutcome {
                     source_path: sources[0].clone(),
                     dest_path: dests[0].clone(),
                     size_bytes: sizes[0],
@@ -2272,7 +2272,7 @@ priv fn attempt_same_fs_move(
                 if is_exdev(e) {
                     return .None
                 }
-                fail modelvault.model.ModelVaultError.from_io(e, dests[0])
+                fail clot.model.ClotError.from_io(e, dests[0])
             }
         }
     }
@@ -2281,10 +2281,10 @@ priv fn attempt_same_fs_move(
         // Multi-shard --force uses cross-FS 2-phase protocol when devices differ,
         // and stages destination backups before renaming on the same device (QA-037).
         let s_st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(src_parent)) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, src_parent)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, src_parent)
         }
         let d_st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dst_parent)) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
         }
         if s_st.dev != d_st.dev {
             return .None
@@ -2299,9 +2299,9 @@ priv fn attempt_same_fs_move(
         )
         match commit_res {
             .Ok(()) => {
-                let outs: Vec<modelvault.model.MoveFileOutcome> = []
+                let outs: Vec<clot.model.MoveFileOutcome> = []
                 for i in 0..sources.len() {
-                    outs.push(modelvault.model.MoveFileOutcome {
+                    outs.push(clot.model.MoveFileOutcome {
                         source_path: sources[i].clone(),
                         dest_path: dests[i].clone(),
                         size_bytes: sizes[i],
@@ -2335,12 +2335,12 @@ priv fn attempt_same_fs_move(
                     return .None
                 }
                 if e.kind is .Exists {
-                    fail modelvault.model.ModelVaultError.SafetyRefused {
+                    fail clot.model.ClotError.SafetyRefused {
                         path: dests[i].clone(),
                         reason: "destination already exists (pass --force to overwrite)",
                     }
                 }
-                fail modelvault.model.ModelVaultError.from_io(e, dests[i])
+                fail clot.model.ClotError.from_io(e, dests[i])
             }
         }
     }
@@ -2362,14 +2362,14 @@ priv fn attempt_same_fs_move(
                 for k in i..linked_dsts.len() {
                     remove_quiet_one(linked_dsts[k])
                 }
-                fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sources[i])
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, sources[i])
             }
         }
     }
     sync_dir_best_effort(src_parent)?
-    let outs: Vec<modelvault.model.MoveFileOutcome> = []
+    let outs: Vec<clot.model.MoveFileOutcome> = []
     for i in 0..sources.len() {
-        outs.push(modelvault.model.MoveFileOutcome {
+        outs.push(clot.model.MoveFileOutcome {
             source_path: sources[i].clone(),
             dest_path: dests[i].clone(),
             size_bytes: sizes[i],
@@ -2382,16 +2382,16 @@ priv fn attempt_same_fs_move(
 
 pub fn run_move(
     options: MoveOptions,
-    global: modelvault.ops.GlobalOptions,
-) -> modelvault.model.MoveResult needs {
+    global: clot.ops.GlobalOptions,
+) -> clot.model.MoveResult needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Clock,
-    modelvault.fs.StorageInfo,
+    clot.fs.StorageInfo,
     std.sys.Random,
-} fails { modelvault.model.ModelVaultError } {
+} fails { clot.model.ClotError } {
     if options.source.trim().is_empty() || options.destination.trim().is_empty() {
-        fail modelvault.model.ModelVaultError.InvalidConfig {
+        fail clot.model.ClotError.InvalidConfig {
             message: "source and destination paths must be non-empty",
         }
     }
@@ -2399,19 +2399,19 @@ pub fn run_move(
     let dst_trim = options.destination.trim()
     let dst_has_trailing_slash = dst_trim.ends_with("/") || dst_trim.ends_with("\\")
     let norm_src = std.path.normalize(options.source)
-    let norm_dst = std.path.normalize(modelvault.model.strip_trailing_slashes(dst_trim))
+    let norm_dst = std.path.normalize(clot.model.strip_trailing_slashes(dst_trim))
     let is_dry_run = options.dry_run || (!options.apply && !options.yes)
     let ollama_roots = collect_ollama_root_prefixes(global.config)
 
     if is_move_protected_engine_path(norm_src, ollama_roots.view_of()) {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src,
             reason: "refusing to move individual Ollama/Hugging Face managed file; move the entire root/repo directory or update engine config",
         }
     }
     // QA-035: Refuse destinations inside Ollama/Hugging Face managed stores even with --force.
     if is_move_protected_engine_path(norm_dst, ollama_roots.view_of()) {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_dst,
             reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
         }
@@ -2420,19 +2420,19 @@ pub fn run_move(
     let src_lstat = std.sys.Fs.stat_os(std.path.OsPath.from_str(norm_src)) catch {
         std.sys.IoError { kind, path: ep } => {
             if kind is .NotFound {
-                fail modelvault.model.ModelVaultError.NotFound { target: norm_src }
+                fail clot.model.ClotError.NotFound { target: norm_src }
             }
-            fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, norm_src)
+            fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, norm_src)
         }
     }
     if src_lstat.kind is .Symlink {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src,
             reason: "refusing to move symbolic link; move the backing regular file or containing directory",
         }
     }
     if !(src_lstat.kind is .File) {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src,
             reason: "source is not a regular file",
         }
@@ -2446,7 +2446,7 @@ pub fn run_move(
     }
     if dst_has_trailing_slash && !dst_is_dir {
         if dst_lstat_opt.is_some() {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: norm_dst,
                 reason: "destination ends with a path separator ('/' or '\\') but exists as a non-directory",
             }
@@ -2455,7 +2455,7 @@ pub fn run_move(
     }
     if sources.len() > 1 && !dst_is_dir {
         if dst_lstat_opt.is_some() {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: norm_dst,
                 reason: "destination must be a directory when moving a multi-shard group (${sources.len()} files)",
             }
@@ -2471,16 +2471,16 @@ pub fn run_move(
     for i in 0..sources.len() {
         let sp = sources[i].clone()
         if is_move_protected_engine_path(sp, ollama_roots.view_of()) {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: sp,
                 reason: "refusing to move engine-managed shard path",
             }
         }
         let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(sp)) catch {
-            std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sp)
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, sp)
         }
         if st.kind is .Symlink || !(st.kind is .File) {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: sp,
                 reason: "shard group member is not a regular file",
             }
@@ -2491,7 +2491,7 @@ pub fn run_move(
         sizes.push(st.len)
         let next_tot = (try std.u64.checked_add(total_bytes, st.len)).ok()
         let .Some(tb) = next_tot else {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: sp,
                 reason: "total group byte size overflowed u64",
             }
@@ -2504,7 +2504,7 @@ pub fn run_move(
         }
         // QA-035: Validate every resolved destination path against engine guardrails.
         if is_move_protected_engine_path(dp, ollama_roots.view_of()) {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: dp,
                 reason: "refusing to write or overwrite inside an Ollama/Hugging Face managed directory",
             }
@@ -2512,17 +2512,17 @@ pub fn run_move(
         let sp_canon = resolve_parent_plus_leaf(sp)
         let dp_canon = resolve_parent_plus_leaf(dp)
         if dp == sp || dp_canon == sp_canon {
-            fail modelvault.model.ModelVaultError.SafetyRefused {
+            fail clot.model.ClotError.SafetyRefused {
                 path: sp,
                 reason: "source and destination refer to the same directory entry",
             }
         }
         // QA-038: Refuse moving onto an existing hard link sharing the same inode (POSIX rename no-op).
         if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(dp))).ok() is .Some(dp_st) {
-            let src_fid = modelvault.model.FileIdKey.from_stat(st)
-            let dst_fid = modelvault.model.FileIdKey.from_stat(dp_st)
+            let src_fid = clot.model.FileIdKey.from_stat(st)
+            let dst_fid = clot.model.FileIdKey.from_stat(dp_st)
             if dp_st.kind is .File && src_fid.is_some() && src_fid == dst_fid {
-                fail modelvault.model.ModelVaultError.SafetyRefused {
+                fail clot.model.ClotError.SafetyRefused {
                     path: sp,
                     reason: "source and destination refer to the same physical inode (rename would be a no-op)",
                 }
@@ -2547,16 +2547,16 @@ pub fn run_move(
         }
     }
     if has_hardlink && !same_dev_hint && !options.break_hardlink {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src,
             reason: "source is hard-linked (nlink > 1) and moving across devices requires --break-hardlink",
         }
     }
 
     if is_dry_run {
-        let planned_outs: Vec<modelvault.model.MoveFileOutcome> = []
+        let planned_outs: Vec<clot.model.MoveFileOutcome> = []
         for i in 0..sources.len() {
-            planned_outs.push(modelvault.model.MoveFileOutcome {
+            planned_outs.push(clot.model.MoveFileOutcome {
                 source_path: sources[i].clone(),
                 dest_path: dests[i].clone(),
                 size_bytes: sizes[i],
@@ -2565,7 +2565,7 @@ pub fn run_move(
             })
         }
         let mode_lbl = if same_dev_hint { "dry_run_same_fs" } else { "dry_run_cross_fs" }
-        return modelvault.model.MoveResult {
+        return clot.model.MoveResult {
             schema_version: 1,
             dry_run: true,
             source: norm_src,
@@ -2582,7 +2582,7 @@ pub fn run_move(
     if !options.force {
         for i in 0..dests.len() {
             if ((try std.sys.Fs.exists_os(std.path.OsPath.from_str(dests[i]))).ok() ?? false) {
-                fail modelvault.model.ModelVaultError.SafetyRefused {
+                fail clot.model.ClotError.SafetyRefused {
                     path: dests[i].clone(),
                     reason: "destination already exists (pass --force to overwrite)",
                 }
@@ -2591,10 +2591,10 @@ pub fn run_move(
     }
 
     std.sys.Fs.make_dir_all(dst_parent) catch {
-        std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, dst_parent)
     }
 
-    let index_path = modelvault.index.resolve_index_path(global.index)
+    let index_path = clot.index.resolve_index_path(global.index)
     let move_bak_nonce = generate_nonce(9000)
     // Attempt same-FS move first (handles EXDEV even when dev matches on bind mounts/subvolumes).
     let same_res = attempt_same_fs_move(
@@ -2609,7 +2609,7 @@ pub fn run_move(
     )?
     if same_res is .Some(outs) {
         let idx_updated = refresh_index_paths_inner(index_path, sources.view_of(), dests.view_of(), options.force, mut warnings)
-        return modelvault.model.MoveResult {
+        return clot.model.MoveResult {
             schema_version: 1,
             dry_run: false,
             source: norm_src,
@@ -2625,17 +2625,17 @@ pub fn run_move(
 
     // EXDEV cross-FS 2-phase protocol (docs/ARCHITECTURE.md §7.3 item 2)
     if has_hardlink && !options.break_hardlink {
-        fail modelvault.model.ModelVaultError.SafetyRefused {
+        fail clot.model.ClotError.SafetyRefused {
             path: norm_src,
             reason: "EXDEV encountered on hard-linked source (nlink > 1); pass --break-hardlink to copy and unlink this link",
         }
     }
 
     let required_bytes = total_bytes.saturating_add(options.reserve_bytes)
-    let space_res = try modelvault.fs.StorageInfo.disk_space(dst_parent)
+    let space_res = try clot.fs.StorageInfo.disk_space(dst_parent)
     if space_res is .Ok(sp) {
         if sp.available && sp.available_bytes < required_bytes {
-            fail modelvault.model.ModelVaultError.InsufficientSpace {
+            fail clot.model.ClotError.InsufficientSpace {
                 path: dst_parent,
                 required_bytes,
                 available_bytes: sp.available_bytes,
@@ -2644,29 +2644,29 @@ pub fn run_move(
     }
 
     // Phase A: Open all source fds, copy all N files to O_EXCL temps, ordered sync, re-read verify.
-    let buf = std.bytes.Bytes.with_capacity(modelvault.hash.CHUNK_SIZE)
+    let buf = std.bytes.Bytes.with_capacity(clot.hash.CHUNK_SIZE)
     let src_fds = std.Vec.new_linear<std.os.Fd>()
     let staged: Vec<PreparedMoveFile> = []
     let tmp_paths: Vec<str> = []
 
-    let phase_a_res: Result<(), modelvault.model.ModelVaultError> = try {
+    let phase_a_res: Result<(), clot.model.ClotError> = try {
         for i in 0..sources.len() {
             let sp = sources[i].clone()
             let dp = dests[i].clone()
             let fd = std.sys.Fs.open(sp, std.sys.OpenHow.ReadNonBlock) catch {
-                std.sys.IoError { kind, path: ep } => fail modelvault.model.ModelVaultError.from_io(std.sys.IoError { kind, path: ep }, sp)
+                std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, sp)
             }
             let pre_res = try std.sys.Fs.stat_fd(fd)
             let pre_st = match pre_res {
                 .Ok(s) => s
                 .Err(e) => {
                     std.sys.Fs.close_quiet(move fd)
-                    fail modelvault.model.ModelVaultError.from_io(e, sp)
+                    fail clot.model.ClotError.from_io(e, sp)
                 }
             }
             if !(pre_st.kind is .File) {
                 std.sys.Fs.close_quiet(move fd)
-                fail modelvault.model.ModelVaultError.SafetyRefused {
+                fail clot.model.ClotError.SafetyRefused {
                     path: sp,
                     reason: "source ceased to be a regular file",
                 }
@@ -2676,15 +2676,15 @@ pub fn run_move(
                 .Ok(s) => s
                 .Err(e) => {
                     std.sys.Fs.close_quiet(move fd)
-                    fail modelvault.model.ModelVaultError.from_io(e, sp)
+                    fail clot.model.ClotError.from_io(e, sp)
                 }
             }
             if pf_st.file_id() != pre_st.file_id() {
                 std.sys.Fs.close_quiet(move fd)
-                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: sp }
+                fail clot.model.ClotError.FileChangedMidScan { path: sp }
             }
             let nonce = generate_nonce(i + 1)
-            let tmp_p = "${dp}.mv-tmp-$nonce"
+            let tmp_p = "${dp}.clot-tmp-$nonce"
             tmp_paths.push(tmp_p.clone())
             let copy_res = try stream_copy_fd_to_new_file(fd, sp, pre_st, tmp_p, mut buf)
             match copy_res {
@@ -2716,7 +2716,7 @@ pub fn run_move(
 
     // Phase B: Source stability gate across ALL N files BEFORE any destination commit.
     let unstable_path: Option<str> = .None
-    let stability_err: Option<modelvault.model.ModelVaultError> = .None
+    let stability_err: Option<clot.model.ClotError> = .None
     let checked_fds = std.Vec.new_linear<std.os.Fd>()
     let idx_b: u64 = 0
     while !src_fds.is_empty() {
@@ -2740,7 +2740,7 @@ pub fn run_move(
                 if e.kind is .NotFound {
                     unstable_path = .Some(item.src_path)
                 } else {
-                    stability_err = .Some(modelvault.model.ModelVaultError.from_io(e, item.src_path))
+                    stability_err = .Some(clot.model.ClotError.from_io(e, item.src_path))
                 }
                 break
             }
@@ -2748,7 +2748,7 @@ pub fn run_move(
                 if e.kind is .NotFound {
                     unstable_path = .Some(item.src_path)
                 } else {
-                    stability_err = .Some(modelvault.model.ModelVaultError.from_io(e, item.src_path))
+                    stability_err = .Some(clot.model.ClotError.from_io(e, item.src_path))
                 }
                 break
             }
@@ -2760,7 +2760,7 @@ pub fn run_move(
 
     if unstable_path is .Some(up) {
         remove_quiet_list(tmp_paths.view_of())
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: up }
+        fail clot.model.ClotError.FileChangedMidScan { path: up }
     }
     if stability_err is .Some(se) {
         remove_quiet_list(tmp_paths.view_of())
@@ -2791,7 +2791,7 @@ pub fn run_move(
             )
             if rr is .Err(e) {
                 remove_quiet_list(tmp_paths.view_of())
-                fail modelvault.model.ModelVaultError.from_io(e, staged[0].dst_path)
+                fail clot.model.ClotError.from_io(e, staged[0].dst_path)
             }
             sync_dir_best_effort(dst_parent)?
         }
@@ -2805,12 +2805,12 @@ pub fn run_move(
                 remove_quiet_list(committed_dsts.view_of())
                 remove_quiet_list(tmp_paths.view_of())
                 if e.kind is .Exists {
-                    fail modelvault.model.ModelVaultError.SafetyRefused {
+                    fail clot.model.ClotError.SafetyRefused {
                         path: staged[i].dst_path.clone(),
                         reason: "destination appeared concurrently (pass --force to overwrite)",
                     }
                 }
-                fail modelvault.model.ModelVaultError.from_io(e, staged[i].dst_path)
+                fail clot.model.ClotError.from_io(e, staged[i].dst_path)
             }
             committed_dsts.push(staged[i].dst_path.clone())
         }
@@ -2822,7 +2822,7 @@ pub fn run_move(
     for i in 0..staged.len() {
         std.sys.Fs.remove_os(std.path.OsPath.from_str(staged[i].src_path)) catch {
             std.sys.IoError { kind, path: ep } => {
-                fail modelvault.model.ModelVaultError.Io {
+                fail clot.model.ClotError.Io {
                     kind: "${kind.message()}",
                     path: staged[i].src_path.clone(),
                     message: "destination copy verified and committed at '${staged[i].dst_path}', but removing source failed ($ep); both copies retained safely",
@@ -2832,9 +2832,9 @@ pub fn run_move(
     }
     sync_dir_best_effort(src_parent)?
 
-    let outs: Vec<modelvault.model.MoveFileOutcome> = []
+    let outs: Vec<clot.model.MoveFileOutcome> = []
     for item in move staged {
-        outs.push(modelvault.model.MoveFileOutcome {
+        outs.push(clot.model.MoveFileOutcome {
             source_path: item.src_path,
             dest_path: item.dst_path,
             size_bytes: item.size_bytes,
@@ -2844,7 +2844,7 @@ pub fn run_move(
         })
     }
     let idx_updated = refresh_index_paths_inner(index_path, sources.view_of(), dests.view_of(), options.force, mut warnings)
-    modelvault.model.MoveResult {
+    clot.model.MoveResult {
         schema_version: 1,
         dry_run: false,
         source: norm_src,
@@ -2862,10 +2862,10 @@ pub fn run_move(
 // Human-Readable Formatters
 // ============================================================================
 
-pub fn format_share_human(res: modelvault.model.ShareResult) -> str {
+pub fn format_share_human(res: clot.model.ShareResult) -> str {
     let out = ""
     let hdr = if res.dry_run { "Share plan (dry-run)" } else { "Share results" }
-    out.push("$hdr: planned=${res.planned_count}, applied=${res.applied_count}, skipped=${res.skipped_count}, failed=${res.failed_count}, saved=${modelvault.model.format_bytes_human(res.total_saved_bytes)} (logical upper bound)\n")
+    out.push("$hdr: planned=${res.planned_count}, applied=${res.applied_count}, skipped=${res.skipped_count}, failed=${res.failed_count}, saved=${clot.model.format_bytes_human(res.total_saved_bytes)} (logical upper bound)\n")
     for w in res.warnings {
         out.push("  [warn] $w\n")
     }
@@ -2882,19 +2882,19 @@ pub fn format_share_human(res: modelvault.model.ShareResult) -> str {
     out
 }
 
-pub fn format_rollback_human(res: modelvault.model.RollbackResult) -> str {
+pub fn format_rollback_human(res: clot.model.RollbackResult) -> str {
     "Rollback ${res.tx_id}: status=${res.status}, mode=${res.mode}, restored=${res.restored_path}, backup_removed=${res.backup_removed}\n  ${res.detail}\n"
 }
 
-pub fn format_move_human(res: modelvault.model.MoveResult) -> str {
+pub fn format_move_human(res: clot.model.MoveResult) -> str {
     let out = ""
     let hdr = if res.dry_run { "Move plan (dry-run)" } else { "Move complete" }
-    out.push("$hdr: mode=${res.mode}, files=${res.shard_count}, total=${modelvault.model.format_bytes_human(res.total_bytes)}, index_updated=${res.index_updated}\n")
+    out.push("$hdr: mode=${res.mode}, files=${res.shard_count}, total=${clot.model.format_bytes_human(res.total_bytes)}, index_updated=${res.index_updated}\n")
     for w in res.warnings {
         out.push("  [warn] $w\n")
     }
     for m in res.moved {
-        out.push("  [${m.method}] ${m.source_path} -> ${m.dest_path} (${modelvault.model.format_bytes_human(m.size_bytes)})\n")
+        out.push("  [${m.method}] ${m.source_path} -> ${m.dest_path} (${clot.model.format_bytes_human(m.size_bytes)})\n")
     }
     out
 }

@@ -1,4 +1,4 @@
-namespace modelvault.hash
+namespace clot.hash
 
 // Streaming chunked hashing (XXH64 prefilter + BLAKE3 + optional SHA-256)
 // with zero-allocation buffer reuse and TOCTOU / mid-scan change detection.
@@ -15,7 +15,7 @@ pub struct HashDigest {
     pub size_bytes: u64
     pub modified_ns: i64
     pub changed_ns: i64
-    pub identity: modelvault.model.FileIdentity
+    pub identity: clot.model.FileIdentity
 }
 
 /// Per-file outcome from `hash_candidates_parallel` (never aborts sibling files).
@@ -24,7 +24,7 @@ pub struct CandidateHashOutcome {
     pub path: str
     pub digest: Option<HashDigest>
     pub changed_mid_scan: bool
-    pub error: Option<modelvault.model.ModelVaultError>
+    pub error: Option<clot.model.ClotError>
 }
 
 struct IndexedHashOutcome {
@@ -32,8 +32,8 @@ struct IndexedHashOutcome {
     outcome: CandidateHashOutcome
 }
 
-priv fn io_to_mv(err: std.sys.IoError, path: str) -> modelvault.model.ModelVaultError {
-    modelvault.model.ModelVaultError.from_io(err, path)
+priv fn io_to_mv(err: std.sys.IoError, path: str) -> clot.model.ClotError {
+    clot.model.ClotError.from_io(err, path)
 }
 
 priv fn read_at_exact(
@@ -42,7 +42,7 @@ priv fn read_at_exact(
     len: u64,
     mut buf: std.bytes.Bytes,
     path: str,
-) needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
     buf.clear()
     let remaining = len
     let cur_off = offset
@@ -51,7 +51,7 @@ priv fn read_at_exact(
             std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
         }
         if got == 0 || got > remaining {
-            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
         }
         cur_off += got
         remaining -= got
@@ -62,7 +62,7 @@ priv fn read_at_exact(
 /// Reads the full file if <= 192 KiB, or three 64 KiB windows (head, mid, tail)
 /// plus the 64-bit little-endian file length tag.
 /// NEVER used alone to declare files identical; only eliminates non-matches.
-pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { clot.model.ClotError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
         std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
     }
@@ -72,7 +72,7 @@ pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { mo
         std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
     }
     if !(st.kind is .File) {
-        fail modelvault.model.ModelVaultError.Io {
+        fail clot.model.ClotError.Io {
             kind: "Invalid",
             path: path.clone(),
             message: "prefilter target is not a regular file",
@@ -96,13 +96,13 @@ pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { mo
             }
             if got == 0 { break }
             if got > st.len - total_read {
-                fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+                fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
             }
             h.update(buf.view_of())
             total_read += got
         }
         if total_read != st.len {
-            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
         }
     } else {
         // Head 64 KiB
@@ -125,7 +125,7 @@ pub fn compute_prefilter_xxh64(path: str) -> str needs { std.sys.Fs } fails { mo
     buf.push_u64_le(st.len)
     h.update(buf.view_of())
 
-    modelvault.model.u64_to_hex_16(h.finish())
+    clot.model.u64_to_hex_16(h.finish())
 }
 
 /// Stream-hash `path` with BLAKE3 (and optionally SHA-256) reusing caller's `buf`
@@ -135,7 +135,7 @@ pub fn compute_full_hashes_with_buf(
     path: str,
     want_sha256: bool,
     mut buf: std.bytes.Bytes,
-) -> HashDigest needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+) -> HashDigest needs { std.sys.Fs } fails { clot.model.ClotError } {
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch {
         std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
     }
@@ -145,7 +145,7 @@ pub fn compute_full_hashes_with_buf(
         std.sys.IoError { kind, path: ep } => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
     }
     if !(pre_stat.kind is .File) {
-        fail modelvault.model.ModelVaultError.Io {
+        fail clot.model.ClotError.Io {
             kind: "Invalid",
             path: path.clone(),
             message: "hash target is not a regular file",
@@ -154,12 +154,12 @@ pub fn compute_full_hashes_with_buf(
 
     let pre_follow = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { kind, path: ep } => match kind {
-            .NotFound => fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            .NotFound => fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
             _ => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
         }
     }
     if pre_follow.file_id() != pre_stat.file_id() {
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
     }
 
     let b3 = std.hash.Blake3.new()
@@ -173,7 +173,7 @@ pub fn compute_full_hashes_with_buf(
         }
         if got == 0 { break }
         if got > pre_stat.len - total_read {
-            fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
         }
         b3.update(buf.view_of())
         if want_sha256 {
@@ -183,7 +183,7 @@ pub fn compute_full_hashes_with_buf(
     }
 
     if total_read != pre_stat.len {
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
     }
 
     let post_stat = std.sys.Fs.stat_fd(fd) catch {
@@ -194,12 +194,12 @@ pub fn compute_full_hashes_with_buf(
         || post_stat.changed != pre_stat.changed
         || post_stat.file_id() != pre_stat.file_id()
     {
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
     }
 
     let post_follow = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { kind, path: ep } => match kind {
-            .NotFound => fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+            .NotFound => fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
             _ => fail io_to_mv(std.sys.IoError { kind, path: ep }, path)
         }
     }
@@ -208,14 +208,14 @@ pub fn compute_full_hashes_with_buf(
         || post_follow.modified != pre_stat.modified
         || post_follow.changed != pre_stat.changed
     {
-        fail modelvault.model.ModelVaultError.FileChangedMidScan { path: path.clone() }
+        fail clot.model.ClotError.FileChangedMidScan { path: path.clone() }
     }
 
     let b3_bytes = b3.finish()
-    let blake3_hex = modelvault.model.to_hex_lower(b3_bytes)
+    let blake3_hex = clot.model.to_hex_lower(b3_bytes)
     let sha256_hex: Option<str> = if want_sha256 {
         let s_bytes = s256.finish()
-        .Some(modelvault.model.to_hex_lower(s_bytes))
+        .Some(clot.model.to_hex_lower(s_bytes))
     } else {
         .None
     }
@@ -226,12 +226,12 @@ pub fn compute_full_hashes_with_buf(
         size_bytes: pre_stat.len,
         modified_ns: pre_stat.modified.ns,
         changed_ns: pre_stat.changed.ns,
-        identity: modelvault.model.FileIdentity.from_stat(pre_stat),
+        identity: clot.model.FileIdentity.from_stat(pre_stat),
     }
 }
 
 /// Convenience wrapper allocating a single 1 MiB reusable buffer to hash `path`.
-pub fn compute_full_hashes(path: str, want_sha256: bool) -> HashDigest needs { std.sys.Fs } fails { modelvault.model.ModelVaultError } {
+pub fn compute_full_hashes(path: str, want_sha256: bool) -> HashDigest needs { std.sys.Fs } fails { clot.model.ClotError } {
     let buf = std.bytes.Bytes.with_capacity(CHUNK_SIZE)
     compute_full_hashes_with_buf(path, want_sha256, mut buf)?
 }
@@ -340,7 +340,7 @@ pub fn hash_candidates_parallel(
                 path: paths[i].clone(),
                 digest: .None,
                 changed_mid_scan: false,
-                error: .Some(modelvault.model.ModelVaultError.Io {
+                error: .Some(clot.model.ClotError.Io {
                     kind: "Other",
                     path: paths[i].clone(),
                     message: "worker did not return hash outcome",

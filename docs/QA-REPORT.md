@@ -1943,6 +1943,31 @@ All 4 primary platforms are now verified green on identical application source (
 - **Optional final local check:** One quick **read-only** smoke check against real `~/.ollama` / `~/.lmstudio` / HF cache (with isolated temp `--index` / `--config`) on your Mac/desktop right before tagging, if desired.
 - **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), HTTP/TLS downloads & inference benchmarking (`ADR-009`), native APFS/`FIEMAP` CoW extent accounting (`logical_upper_bound`), Windows symlink tests (upstream Blood `0.0.25` `ENOSYS` + Dev Mode), and native Intel `x86_64-apple-darwin` `blood test` (no Blood `0.0.25` tarball).
 
+---
+
+## 25. Pre-Release Policy, CI & Documentation Reconciliation Audit (`fe36b1e`) — **Tag `v0.3.0` Held Pending 3 Reconciliations**
+
+**Audited Target:** `agent/dev` @ `fe36b1e49b70a6ddd21f5a17704c2787d65c6f64` (`fe36b1e`) + `agent/qa` docs  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 25.1 Revised Pre-Tag Verdict: **`CONDITIONAL PASS` — Hold `v0.3.0` Tag Until 3 Items Are Reconciled**
+
+Functional tests across Linux `x86_64`, Linux `arm64`, macOS `arm64`, and Windows `x86_64` remain valid (`afa89c2` / `63b264d` / `fe36b1e`, no runtime regressions found). However, a pre-release audit confirmed **3 real policy/CI/documentation gaps** that should be resolved before tagging `v0.3.0` (superseding the unconditional "Approved to Tag `v0.3.0`" wording in Section 24.1/24.3):
+
+| ID | Severity | Area | Confirmed Evidence (`fe36b1e`) | Required Action |
+|---|---|---|---|---|
+| **`QA-059`** | **Policy / Medium** | External OS subprocesses (`src/fs.blood:1059-1103`, `phase0/src/fs_ops.blood:247-279`, `docs/DECISIONS.md:20, 28`) | Blood `0.0.25` `std` exposes **no** native `statvfs` / `GetDiskFreeSpaceExW` API. ModelVault is **zero-FFI, pure Blood source**, **not** zero-external-OS-tools at runtime: it runs `df -Pk --` on Unix and `powershell.exe` / `pwsh` (`[System.IO.DriveInfo]`) on Windows. `ADR-001` (`docs/DECISIONS.md:20, 28`) explicitly approved `df -Pk`, **but** PowerShell (`QA-050`, `5f0adfc`) was added without updating `ADR-001` or adding a new ADR. | **User policy decision:** (A, recommended) accept `df` + `powershell.exe`/`pwsh` in `ADR-001` / new ADR and state "zero FFI; OS subprocesses only for disk-space queries" accurately; (B) approve a minimal native FFI ADR (`statvfs`/`GetDiskFreeSpaceExW`); or (C) drop subprocesses and return `available: false`. |
+| **`QA-060`** | **CI / Medium** | Windows test masking (`.github/workflows/ci.yml:317-329`) | Full Windows `blood test` (`51/77`, `26` symlink failures) and `phase0` (`17/19`, `2` symlink failures) run under `continue-on-error: true`, which would silently mask any *new* non-symlink Windows regression as a green CI run. | Replace `continue-on-error: true` with an explicit PowerShell verifier that asserts **every** failing test name matches the documented Win32 symlink `ENOSYS` allowlist (`26` root + `2` `phase0`) and fails CI immediately on any unexpected failure. |
+| **`QA-061`** | **Docs / Low–Medium** | Contradictory status text (`README.md`, `docs/ROADMAP.md`, `docs/HANDOFF.md`, `docs/QA-REPORT.md`, `docs/QA-HANDOFF.md`) | (1) Multiple docs (including prior Section 24 of `agent/qa`!) state `"QA-001–QA-058 closed"` while also listing **`QA-048`** as open/deferred. (2) `docs/ROADMAP.md:14` and `:120-122` still retain obsolete *"pending `QA-023` macOS Sequoia + real Ollama `0.40.17`"* release-gate text beneath line 10's completion summary. (3) `README.md:267` still says `"deferred share/move design"`. (4) `docs/ROADMAP.md:38` blurs Blood `0.0.25` Win32 symlink `ENOSYS` with pending work. | **Reconciled on `agent/qa` here:** accurate summary is **`QA-001`–`QA-047` and `QA-049`–`QA-058` closed; `QA-048` open/deferred (Low/Info)**. On `agent/dev`, update `README.md:10, 267`, `docs/HANDOFF.md:4, 21`, `docs/ROADMAP.md:10, 14, 38, 120-122`, and `docs/DECISIONS.md` (`ADR-001`). |
+
+### 25.2 Hardware Testing Guidance
+- **Do NOT re-run synthetic cross-platform tests now** while `QA-059`–`QA-061` are being reconciled.
+- **Once reconciled before tagging `v0.3.0`:**
+  - If **Option A** (accept `df` + PowerShell): run at most **one quick read-only check** on your Mac/PC against real `~/.ollama` / `~/.lmstudio` / HF cache (isolated temp `--index` / `--config`).
+  - If **Option B** (native FFI) or **Option C** (remove subprocesses): wait for CI green, then run a quick `storage` / `doctor` / `move` smoke check on real **macOS + Windows** hardware because `StorageInfo.Host` code changed.
+
+
 
 
 

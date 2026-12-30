@@ -2043,6 +2043,44 @@ All three pre-tag reconciliation items (`QA-059`, `QA-060`, `QA-061`) are **veri
 - Non-bug Windows note: `locked duplicate share --apply --yes` exited `rc=1` cleanly with `nlink=(1,1)` and zero leaked temp/backup files.
 - OrbStack container `modelvault-linux-arm64` (`modelvault-blood:0.0.25-arm64`) stopped and preserved by user.
 
+---
+
+## 28. Independent Re-QA of `QA-062`–`QA-068` (`4cefe41` / `25f9119`) — **`PASS` on Linux `x86_64` & 4-Platform CI** *(Ready for `v0.3.1` Bump After Optional Native NTFS Spot Check)*
+
+**Reviewed Target Commit:** `4cefe414174564c60a5565385eae9ad32392461f` (`4cefe41`; source commit `25f9119`, range `eb31dc7..4cefe41`, `12` files, `+238/-63`)  
+**Host / Environment:** `Linux devbox 6.18.65 x86_64` (`overlay` on `/tmp`), `blood 0.0.25 (store vintage #e480e909)`, `Ubuntu clang version 18.1.3`  
+**Isolation:** Detached read-only worktree `/tmp/clot-qa-4cefe41` (removed after verification); synthetic temp fixtures only.  
+**Date (UTC):** `2026-12-30`  
+**Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is early pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations used strictly for content identification and integrity verification — not production cryptographic security guarantees.
+
+### 28.1 Verdict Summary
+
+- **`x86_64-unknown-linux-gnu` (`4cefe41`, independent QA):** **`PASS`** — `blood load`/`check`/`lint` (`0` err/warn, `7` pre-existing `src/` advice), **`77/77`** unit tests, **`3/3`** VM, **`19/19`** `phase0`, release `target/clot` (`0.3.0`), and **`35/35`** live adversarial CLI probes (`9/9` `QA-062` + `26/26` `QA-063`–`QA-068`).
+- **4-Platform Zero-Bill CI ([run `52731952693`](https://github.com/LegioN2004/Clot/actions/runs/52731952693) @ `4cefe41`):** **`completed/success`** across all 4 platforms:
+  - `ubuntu-24.04` (`59s`): **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - `ubuntu-24.04-arm` (`56s`): **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - `macos-15` APFS (`1m19s`): **`PASS`** (`77/77`, VM `3/3`, `phase0` `19/19`, `0.3.0`)
+  - `windows-latest` NTFS (`1m51s`): **`PASS`** (VM `3/3`, `QA-050`, `DriveInfo` `235742322688` B free, Windows CLI smoke battery, strict allowlist **`51/77` + `26` symlink `ENOSYS`** & **`17/19` + `2` symlink `ENOSYS`**)
+- **Version Note:** `package.blood` / `MODELVAULT_VERSION` intentionally remain **`0.3.0`** pending explicit user approval to bump to **`0.3.1`** and tag `v0.3.1` (tag `v0.3.0` stays immutable at `a238f7c`).
+
+### 28.2 Closure Matrix (`eb31dc7` → `4cefe41`)
+
+| ID | Status at `4cefe41` | Evidence (Source Audit + Live CLI Probes) |
+|---|---|---|
+| **`QA-062`** (CRITICAL) | **Verified Fixed (Linux CLI + Audit)** | `src/model.blood:770-792` (`strip_win_segment_dots_spaces`), `src/migrate.blood:134-136`. **`9/9` live CLI probes refused (`rc=1`, `refused unsafe operation`):** `blobs.\tdot.gguf`, `Manifests .\tdot`, `blobs \tspace.gguf`, `blobs. .\x.gguf`, `\\?\C:\ollama_root\manifests-v3.\x.gguf`, `.ollama.\models.\Blobs.\sha256-abc`, `models--a--b.\Snapshots.\rev\m.gguf`, `.locks.\x.lock`, `metadata.\m.json`. |
+| **`QA-063`** (HIGH) | **Verified Fixed (Linux CLI + Audit)** | `src/index.blood:25-84` (`resolve_home_dir`, `LOCALAPPDATA`/`APPDATA`/`USERPROFILE` fallbacks), `src/discover.blood:486-493`, `src/migrate.blood:226-228`. Live `doctor` & `move` verified `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `USERPROFILE\.ollama\models` guardrail (`rc=1`). |
+| **`QA-064`** (MEDIUM) | **Verified Fixed (Linux CLI + Audit)** | `src/ops.blood:2731-2747` (`canonical_dir_cmp`). `7/7` Windows variants (`C:\dedup_dir\`, `C:/dedup_dir/`, `c:\dedup_dir`, `\\?\C:\dedup_dir`, `C:\DEDUP_DIR`, `//?/C:/dedup_dir.`, `C:\DEDUP_DIR `) deduped (`added=false`); POSIX `/tmp/ClotCaseA` vs `/tmp/clotcasea` stayed distinct. |
+| **`QA-065`** (MEDIUM) | **Verified Fixed (Linux CLI + Audit)** | `src/ops.blood:371-374, 2356-2360`, `src/cli.blood:447`, `src/migrate.blood:800, 1665, 2395`. **`8/8` empty `-i ""` / `-c ""` probes** across `doctor`, `share`, `rollback`, and `move` returned **`rc=1` `invalid config`**. |
+| **`QA-066`** (LOW) | **Verified Fixed (Linux CLI + Audit)** | `src/formats.blood:1565-1597` (`is_safe_shard_rel_name`). **`9/9` probes refused (`rc=1`, `refused unsafe operation`):** `model.safetensors.`, `model.safetensors `, `CON.safetensors`, `con .safetensors`, `PRN`, `AUX.safetensors`, `NUL.a.b.safetensors`, `COM1.safetensors`, `LPT9.safetensors`. |
+| **`QA-067`** (LOW) | **Verified Fixed (Linux CLI + Audit)** | `src/ops.blood:1096-1101` (`format_scan_human`). Live Ollama scan printed **`[info:unreferenced_ollama_blob]`** (`has_info=True, has_warn=False`). |
+| **`QA-068`** (LOW / UX) | **Verified Fixed** | `src/cli.blood:102`, `README.md:196`. `clot storage --help` warns to avoid drive/filesystem roots (`/` or `C:\`). |
+
+### 28.3 Remaining Optional Checks & Unchanged Deferrals
+- **Optional native Windows spot check (`~10s`):** CI's Windows runner doesn't yet explicitly probe `blobs.\tdot.gguf`, `Manifests .\tdot`, `blobs \tspace.gguf`, `USERPROFILE`-only (no `HOME`), or `CON.safetensors` on real NTFS. Confirming those on Windows (or adding them to `.github/workflows/ci.yml` during the `v0.3.1` bump commit) closes native NTFS verification cleanly. *(No Mac or Linux `arm64` manual re-run needed — CI already passed both.)*
+- **Unchanged Deferrals:** `QA-048` (binary trailing bytes, Low/Info), `ADR-009` downloads/inference benchmarks, `QA-024` CoW extent accounting (`logical_upper_bound`), [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3) (native disk-space API / scoped FFI), Win32 symlink `ENOSYS` / Dev Mode, and native Intel `x86_64-apple-darwin` `blood test`.
+- **Cleanup:** Detached worktree `/tmp/clot-qa-4cefe41` and temp probe dirs removed.
+
+
 
 
 

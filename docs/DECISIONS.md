@@ -17,15 +17,16 @@ This document captures the foundational architectural decisions made during Phas
 ### Decision
 1. Pin `toolchain: "0.0.25"` (`store vintage #e480e909`) in `package.blood` and `phase0/package.blood`.
 2. Build ModelVault with **zero external `pkg/*` dependencies** and **zero FFI symbols** (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`), implementing GGUF parsing, iterative directory walking, fault injection, and discovery directly over `std`.
-3. Implement `StorageInfo.Host` (`src/fs.blood`) using `std.sys.Process.run` (`df -Pk`) with a graceful `available: false` fallback instead of `statvfs` C-struct FFI.
+3. Implement `StorageInfo.Host` (`src/fs.blood`, mirrored in `phase0/src/fs_ops.blood`) using `std.sys.Process.run` with **zero FFI**: `df -Pk --` on Unix and `powershell.exe` / `pwsh` (`[System.IO.DriveInfo]` with a strictly ASCII-validated `'A'..'Z'` drive letter) on Windows (`QA-050`, `QA-059` Option A), with a graceful `available: false` fallback instead of `statvfs` / `GetDiskFreeSpaceExW` C-struct FFI. Replacing these subprocesses with a native `std` API or scoped FFI is tracked in GitHub Issue #3 (`v0.4.0+`).
 
 ### Alternatives Considered
 - *Adding external `pkg/*` via `blood pkg add`:* Impossible in offline builds and introduces external supply-chain surface.
-- *Adding `statvfs` FFI in `package.blood`:* Couples the build to Linux `x86_64` C struct offsets and breaks pure-Blood portability.
+- *Adding `statvfs` / `GetDiskFreeSpaceExW` FFI in `package.blood`:* Couples the build to OS-specific C struct offsets / ABI linkage and breaks zero-FFI pure-Blood source portability (deferred for evaluation in `v0.4.0+` via Issue #3).
+- *Removing disk-space subprocesses and returning `available: false`:* Breaks pre-flight capacity checks for `move`, `storage`, and `doctor`.
 
 ### Consequences
-- **Positive:** 100% offline reproducible builds; single self-contained Blood codebase; no C ABI layout bugs.
-- **Negative:** We maintain our own GGUF parser (`src/gguf.blood`) and traversal (`src/fs.blood`), and `StorageInfo.Host` assumes POSIX `df -Pk` availability on host OSes (mitigated by `StorageInfo.Fixed` in tests and `available: false` fallback).
+- **Positive:** 100% offline reproducible builds; single self-contained zero-FFI Blood codebase; accurate disk capacity on both Unix and Windows (no Scoop `df.exe` EFI-volume bug).
+- **Negative:** We maintain our own GGUF parser (`src/gguf.blood`) and traversal (`src/fs.blood`), and ModelVault is **zero FFI, not zero external OS tools at runtime**: `StorageInfo.Host` invokes `df -Pk --` on Unix or `powershell.exe`/`pwsh` on Windows solely for disk-space queries (mitigated by `StorageInfo.Fixed` in tests and `available: false` fallback).
 
 ---
 

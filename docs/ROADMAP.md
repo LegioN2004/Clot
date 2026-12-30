@@ -1,22 +1,22 @@
 # ModelVault Roadmap (`docs/ROADMAP.md`)
 
-ModelVault follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.25`** (`std`-only, zero external `pkg/*` dependencies, zero FFI). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
+ModelVault follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.25`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
 
 ---
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.3.0` — Extended Formats, Workflow Ergonomics & 4-Platform CI (`PASS` — Final QA Check; Tagging Gated on User Approval)**  
-> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` + `v0.3.0` (`afa89c2`, `origin/agent/qa` @ `a4c3199` §22–§23) closed `QA-001`–`QA-058` with **`PASS`** on Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; Win32 symlink `ENOSYS` / Dev Mode limit documented). GitHub Actions 4-platform CI (`.github/workflows/ci.yml`) is green at `63b264d` (run `52696770825`).
+> **Active Milestone:** **`v0.3.0` — Extended Formats, Workflow Ergonomics & 4-Platform CI (`CONDITIONAL PASS` — Reconciling `QA-059`–`QA-061` Before Tag)**  
+> `v0.1.x` read-only core passed final QA sign-off (`agent/dev` `3951b94`, `origin/agent/qa` `2f318e5`). `v0.2.0` + `v0.3.0` (`afa89c2`, `origin/agent/qa` @ `a8dc9bb` §22–§25) closed **`QA-001`–`QA-047` and `QA-049`–`QA-058`** (**`QA-048`** remains open/deferred Low/Info) with **`PASS`** on Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; Win32 symlink `ENOSYS` / Dev Mode limit enforced via CI allowlist). GitHub Actions 4-platform CI (`.github/workflows/ci.yml`) passed at `63b264d` (run `52696770825`) and `fe36b1e` (run `52697448295`).
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
-   - Passing all automated Linux `x86_64` checks moves `v0.1.x` to `ready_for_QA`.
-   - Full release approval for `v0.1.x` remains explicitly conditioned on completing the **pending `QA-023` macOS Sequoia (`aarch64-apple-darwin`) + real Ollama `0.40.17` (`manifests-v2/`)** external verification check (blocked in the Linux WSL2 container; see reproduction steps in Phase 1.5 below).
+   - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.
+   - *(Historical note: `QA-023` macOS Sequoia + real Ollama `0.40.17` passed in `origin/agent/qa` @ `2f318e5` §13.)*
 2. **Scope Clarifications ("Deferred Deduplication" & "Deferred Benchmarks"):**
    - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `modelvault share` and `modelvault rollback`). **Read-only duplicate detection** (`modelvault duplicates`, hard-link collapse via `FileIdentity`, XXH64 prefilter, and full streaming BLAKE3 verification) remains **active and in scope** in `v0.1.0` / `v0.1.x`.
    - **"Deferred benchmarks"** refers strictly to future **user-facing model inference-benchmarking features** (`v0.3.0+`). **Development performance benchmarks** (`blood bench` over `tests/bench_tests.blood` and `./scripts/bench.sh`) remain **active and required** for `v0.1.x` and all subsequent releases.
-3. **Hard Gate on Mutating `v0.2.0+` Features:**
-   - All mutating `v0.2.0+` features (`modelvault share`, `modelvault rollback`, `modelvault move`, resumable downloads, and user-facing inference benchmarks) remain **blocked and unimplemented** until `v0.1.x` passes both automated QA re-verification and the external `QA-023` macOS/Ollama sign-off.
+3. **Hard Gate on Mutating `v0.2.0+` Features (Historical — Satisfied for `v0.2.0`):**
+   - `modelvault share`, `modelvault rollback`, and `modelvault move` remained gated until `v0.1.x` passed QA and `QA-023`; future mutating features (resumable downloads and inference benchmarks) remain deferred behind dedicated ADRs.
 
 ---
 
@@ -35,7 +35,7 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 | **Extended format inspectors** | Read-only Safetensors JSON header parser (dtype/shape/params/BF16/FP16/FP8), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Implemented (`src/formats.blood`, `src/ops.blood`, `tests/formats_tests.blood`) | **Phase 3: `v0.3.0`** | External QA |
 | **Config & watch ergonomics** | `modelvault config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Implemented via `index.save_config` + bounded polling with `std.sys.Signals` (`ADR-009`) | **Phase 3: `v0.3.0`** | External QA |
 | **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (HTTP/TLS client over raw `std.sys.Net` + unaudited `std.crypto` and inference runner boundary require dedicated ADRs; dev benchmarks remain active) | **Phase 3: `v0.3.0+`** | Dedicated ADRs + audited crypto |
-| **Cross-arch CI & Blood `1.0`** | Automated CI for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | **4-platform CI green** (`.github/workflows/ci.yml`, run `52696770825` @ `63b264d`); Windows symlink tests & Blood `1.0` upstream pending | **Phase 3: `v0.3.0+`** | Upstream Blood `1.0` milestones |
+| **Cross-arch CI & Blood `1.0`** | Automated CI for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | **4-platform CI green** (`.github/workflows/ci.yml`, runs `52696770825` & `52697448295`); Windows symlink tests (`26` root + `2` `phase0`) gated by strict `ENOSYS` allowlist pending upstream Blood Win32 symlink support | **Phase 3: `v0.3.0+`** | Upstream Blood `1.0` / Win32 symlink support |
 
 ---
 
@@ -117,9 +117,9 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
 - [ ] `(cd phase0 && blood check && blood lint && blood test)` passes `19/19`.
 - [ ] Zero tests or benchmarks access `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, or download large real models.
 
-### Pending External Release Gate: `QA-023` macOS Sequoia + Real Ollama `0.40.17`
+### Historical External Release Gate: `QA-023` macOS Sequoia + Real Ollama `0.40.17` (`PASS`)
 
-> **Status:** **Pending External Verification** (blocked in Linux WSL2 build environment). `v0.1.x` `ready_for_QA` status does **not** constitute release approval until an external tester on `aarch64-apple-darwin` (macOS Sequoia) signs off on this check.
+> **Status:** **`PASS`** — Completed external verification recorded in `origin/agent/qa` @ `2f318e5` §13 (`v0.1.x` approved at `3951b94`; preserved below as the reproduction recipe).
 
 **Reproduction Steps (`aarch64-apple-darwin` / macOS Sequoia):**
 1. Install Blood `0.0.25` (`store vintage #e480e909`) and Xcode Command Line Tools on macOS Sequoia (`aarch64-apple-darwin`), setting `BLOOD_CPU=generic` if Armv8.2 compatibility is needed (see `.agents/skills/blood/SKILL.md` and `docs/BLOOD-RESEARCH.md` Topic 19).

@@ -1,13 +1,13 @@
 # ModelVault
 
-**ModelVault** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`).
+**ModelVault** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`), zero FFI, and OS subprocesses solely for disk-space queries (`df -Pk --` on Unix, PowerShell `[System.IO.DriveInfo]` on Windows; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/ModelVault/issues/3)).
 
 ModelVault discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons, servers, or external runtime dependencies.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
 > - ModelVault (`v0.3.0`) is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. ModelVault uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status (`v0.3.0`):** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` + `v0.3.0` (`afa89c2`) closed `QA-001`–`QA-058` with **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; documented Win32 symlink `ENOSYS` / Dev Mode limit). Automated 4-platform CI (`.github/workflows/ci.yml`) is green at `63b264d` (run `52696770825`), awaiting final QA check before tagging `v0.3.0`.
+> - **Mutation Safety & Release Status (`v0.3.0`):** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, and `\\?\` extended-length paths) and pre-mutation rollback WALs (`rollback`). `v0.1.x` (`3951b94`) passed full Linux + macOS QA; `v0.2.0` + `v0.3.0` (`afa89c2`, `fe36b1e`) closed **`QA-001`–`QA-047` and `QA-049`–`QA-058`** (**`QA-048`** remains open/deferred Low/Info) with **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS (Release Hold lifted; documented Win32 symlink `ENOSYS` / Dev Mode limit enforced by CI allowlist). Automated 4-platform CI (`.github/workflows/ci.yml`) passed at `63b264d` (run `52696770825`) and `fe36b1e` (run `52697448295`); awaiting final `v0.3.0` reconciliation sign-off before tagging.
 
 ---
 
@@ -264,7 +264,7 @@ Example `config.json` (`schema_version: 1`):
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and deferred `share`/`move` design |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and `share`/`rollback`/`move` protocol design |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0` extended formats & 4-platform CI, and `v0.3.0+` |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-009`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings |

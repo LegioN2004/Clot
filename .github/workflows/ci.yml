@@ -314,16 +314,115 @@ jobs:
             Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
           }
 
-      - name: Run full Windows test suite (informational while Blood 0.0.25 lacks Win32 symlink)
-        continue-on-error: true
+      - name: Run full Windows test suite (allowlist Win32 symlink ENOSYS only)
         shell: pwsh
         run: |
-          blood test
-          Write-Host "root blood test exit=$LASTEXITCODE"
+          $ErrorActionPreference = "Stop"
+
+          function Assert-SymlinkOnlyFailures {
+            param(
+              [string]$Label,
+              [string[]]$OutputLines,
+              [string[]]$AllowList
+            )
+            $summary = $OutputLines | Where-Object { $_ -match '^listed=\d+ picked=(\d+) executed=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+) refused=(\d+)$' } | Select-Object -Last 1
+            if (-not $summary) {
+              throw "${Label}: missing blood test summary line"
+            }
+            $null = $summary -match '^listed=\d+ picked=(\d+) executed=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+) refused=(\d+)$'
+            $picked = [int]$Matches[1]
+            $executed = [int]$Matches[2]
+            $passed = [int]$Matches[3]
+            $failed = [int]$Matches[4]
+            $skipped = [int]$Matches[5]
+            $refused = [int]$Matches[6]
+            if ($picked -le 0 -or $executed -ne $picked -or $skipped -ne 0 -or $refused -ne 0) {
+              throw "${Label}: unexpected summary counts: $summary"
+            }
+
+            $failLines = @($OutputLines | Where-Object { $_ -match '^\s*fail cases=' })
+            if ($failLines.Count -ne $failed) {
+              throw "${Label}: summary reported failed=$failed but parsed $($failLines.Count) fail lines"
+            }
+
+            $unexpected = @()
+            foreach ($line in $failLines) {
+              if ($line -match "^\s*fail cases=\d+: blood failure: test (.+) returned error std\.sys\.IoError \(tag 1\), propagated by '\?' or 'fail'$") {
+                $testName = $Matches[1]
+                if ($AllowList -notcontains $testName) {
+                  $unexpected += "NON-ALLOWLISTED: $line"
+                }
+              } else {
+                $unexpected += "NON-SYMLINK-ERROR: $line"
+              }
+            }
+            if ($unexpected.Count -gt 0) {
+              $msg = ($unexpected -join "`n")
+              throw "${Label}: unexpected Windows test failure(s):`n$msg"
+            }
+            Write-Host "${Label}: OK (passed=$passed, allowlisted_symlink_enosys=$failed, picked=$picked)"
+          }
+
+          $rootAllow = @(
+            "modelvault.tests.M1 broken symlinks, symlink loops (mutual and ancestor), DAG dedup, and non-UTF-8",
+            "modelvault.tests.M2 discover Hugging Face cache nested snapshots, blob symlinks, empty snapshots, and broken symlinks",
+            "modelvault.tests.M2 discover consolidates cross-adapter overlaps without collapsing distinct hard links",
+            "modelvault.tests.M2 discover custom dirs, ignore patterns, empty dirs, permission denied, and symlink loops",
+            "modelvault.tests.M3 CLI E2E across all 7 commands on synthetic Ollama, LM Studio, HF, llama.cpp, and custom dirs",
+            "modelvault.tests.M4 CLI E2E symlinked-root parity for scan, list, duplicates, storage, HF sha256, and OBS-2",
+            "modelvault.tests.M4 discover symlinked-root HF expected_sha256, regular/symlink consolidation, OBS-2 model_name, and hardlink separation",
+            "modelvault.tests.M4 logical_entry_indices parity excludes unconsolidated symlink alias and keeps symlink-only and hard links",
+            "modelvault.tests.PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient errors, MemFs ENOSYS, and symlinked HF blobs",
+            "modelvault.tests.PERF-1 discover caches Fs.resolve per parent directory while resolving symlinked parent dirs",
+            "modelvault.tests.QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and df -Pk parser",
+            "modelvault.tests.QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glob, and HF confinement",
+            "modelvault.tests.QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and symlink+hardlink inode counting",
+            "modelvault.tests.QA-031 discover promote_regular_over_symlink preserves structured HuggingFace, LmStudio, and Ollama model_name",
+            "modelvault.tests.QA-031 discover structured name preservation across merge_entry, LlamaCpp promotion, and 3-way chain",
+            "modelvault.tests.QA-033 discover chained symlinks s1 -> s2 -> hl1 and s3 -> hl2 preserve extra_engines on both hardlinks",
+            "modelvault.tests.QA-033 discover double-symlink-to-hardlinks preserves extra_engines on both hardlinked paths",
+            "modelvault.tests.QA-034 CLI incremental scan --path symlinked parent vs real parent evicts deleted entries and deduplicates roots",
+            "modelvault.tests.QA-034 CLI incremental scan --path symlinked root evicts deleted entries and stale malformed_gguf diagnostics",
+            "modelvault.tests.QA-034 CLI incremental scan handles retargeted symlinks and dangling symlink roots",
+            "modelvault.tests.QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexical fallback",
+            "modelvault.tests.v0.2.0 QA-035 and QA-036 move destination guardrails and relative engine paths",
+            "modelvault.tests.v0.2.0 QA-038 same-inode hardlink and symlinked-parent alias refused by move --force",
+            "modelvault.tests.v0.2.0 QA-039, QA-040, and QA-041 canonical index refresh, trailing slash, and rollback symlink rejection",
+            "modelvault.tests.v0.2.0 move same-FS non-clobbering, --force, symlink refusal, and EXDEV 2-phase protocol",
+            "modelvault.tests.v0.2.0 share engine guardrails (HF snapshot, Ollama blob, LM Studio .part, mutable alias, symlink replace)"
+          )
+          $phase0Allow = @(
+            "phase0.tests.T6 and T7 symlinks, ELOOP, hard links, and FileId on SystemFs and MemFs",
+            "phase0.tests.T9 atomic rename and symlink replacement"
+          )
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          try {
+            $rootOut = @(blood test 2>&1 | ForEach-Object { "$_" })
+            $rootOut | ForEach-Object { Write-Host $_ }
+          } finally {
+            $ErrorActionPreference = $prevEap
+          }
+          Assert-SymlinkOnlyFailures -Label "root blood test" -OutputLines $rootOut -AllowList $rootAllow
+
           Push-Location phase0
-          blood load .
-          blood check
-          blood lint
-          blood test
-          Write-Host "phase0 blood test exit=$LASTEXITCODE"
-          Pop-Location
+          try {
+            blood load .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            blood check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            blood lint
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              $p0Out = @(blood test 2>&1 | ForEach-Object { "$_" })
+              $p0Out | ForEach-Object { Write-Host $_ }
+            } finally {
+              $ErrorActionPreference = $prevEap
+            }
+            Assert-SymlinkOnlyFailures -Label "phase0 blood test" -OutputLines $p0Out -AllowList $phase0Allow
+          } finally {
+            Pop-Location
+          }

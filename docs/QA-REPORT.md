@@ -2219,6 +2219,64 @@ When a fixed `feature/desktop-gui` SHA is delivered, QA will verify independentl
 ### 31.4 Cross-Platform Manual Check & Stop Condition
 - **Status:** **`WAIT`** — no `feature/desktop-gui` checkpoint available yet. Ending this QA run cleanly without polling per Section 12.
 
+---
+
+## 32. `v0.4.0` "Native Desktop GUI — Blood UI" Review (`feature/desktop-gui` @ `9e302e9`) — **`FAIL`**
+
+- **Date:** `2026-12-30`
+- **Target:** `origin/feature/desktop-gui` @ `9e302e99f683d31a660738b90408649608e8e222` (4 commits on top of `e69bea5`: `1fb2a17`, `3f32757`, `ca7d072`, `9e302e9`; 21 files, `+3,230/-59`). Also verified `agent/dev` @ `e69bea5` CI run `52790955249` **`success`** (`2m6s`) and `v0.3.2` CI run `52790512101` **`success`** (`1m57s`, matching `README.md` benchmark table job totals: `46s` / `51s` / `1m21s` / `1m53s`). Open Issue `#4` noted (local benchmark TODO, non-blocking).
+- **Method:** Detached temp worktree `/tmp/clot-qa-9e302e9` (removed cleanly afterward), zero edits to `src/`, `desktop/`, `feature/desktop-gui`, `agent/dev`, or `main`.
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib modules used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+### 32.1 Build, Test & Standalone CLI Gates (`x86_64-unknown-linux-gnu`, `clang 18.1.3`)
+
+| Gate | Command | Status | Exact Output |
+|---|---|---|---|
+| Fetch locked Blood UI deps | `blood pkg fetch` | **`PASS`** | `12 verified dependencies` (`ui`, `ui.app`, `ui.desktop` FFI; pinned rev `427981f4d5a5` / `v0.0.25`) |
+| Workspace load & check | `blood load . && blood check` | **`PASS`** | `ok: load`, `ok: check` *(Note: fresh checkout requires `blood pkg fetch` before `blood load .`)* |
+| Core lint | `blood lint clot` | **`PASS`** | `0` err/warn, `7` pre-existing `src/` advice items |
+| Desktop lint | `blood lint clot_desktop` | **`PASS`** | `ok: 0 lint findings` |
+| Full workspace tests | `blood test --timeout 120` | **`PASS`** | `82/82` (`77` core + `5` desktop; `failed=0 skipped=0 refused=0`) |
+| VM property tests | `blood test --engine vm -k "(VM)"` | **`PASS`** | `3/3` (`cases=8` each) |
+| Phase 0 suite | `(cd phase0 && blood load . && blood check && blood lint && blood test)` | **`PASS`** | `19/19`, `0` lint findings |
+| Standalone `clot` CLI (`-O3`) | `blood build clot.main --release --opt 3 -o target/clot` | **`PASS`** | `2,726,304` B; `ldd`: `libc.so.6` only; `--version` -> `0.3.2` |
+| Standalone CLI smoke (`DISPLAY`/`WAYLAND_DISPLAY` unset) | Synthetic `mktemp -d` (spaces, Unicode CJK, hardlink, duplicate, bad GGUF) | **`PASS`** | `scan`: `3` models / `3` hashed / `1824` B; `duplicates`: `1` dup / `1` hardlink (`logical_upper_bound`); `verify`: `3/3 ok`; `doctor`: `ok` (`11/0/0`); `inspect bad.gguf`: `rc=1` |
+| `clot_desktop` build | `blood build clot_desktop.main -o target/clot-desktop` | **`BUILD PASS`** | `3,344,840` B with `clang 18.1.3` (`ldd`: `libc.so.6` only; missing `wayland-client`/`xkbcommon`/`harfbuzz`/`dbus-1`/`wgpu-native`) |
+| `clot_desktop` launch (`--config`/`--index`, `DISPLAY` unset, `--headless-render`, `--version`, `--help`) | `timeout 5s ./target/clot-desktop ...` | **`FAIL` (`QA-070`)** | **Infinite spin-loop** (hung 10 min in initial run; `timeout 5s` hit on probes; stderr spammed `ui linux: built without Wayland/XCB/xkbcommon headers; native window host unavailable` thousands of times — `48,677` truncated lines on `--help`) |
+
+### 32.2 Per-Platform GUI Coverage Matrix
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| **Linux `x86_64`** (this VM, `clang 18.1.3`, no `wgpu-native`/Wayland/xkbcommon/HarfBuzz) | **`BUILD PASS`** | **`FAIL` (`QA-070`)** | **`BLOCKED`** | Built `3,344,840` B, but launch enters infinite retry spin-loop instead of exiting `rc=2` |
+| **Linux `x86_64`/`arm64`** (with `clang-19` + `/usr/local` `wgpu-native` v29) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Requires external host/CI with `/usr/local` write access |
+| **macOS `arm64`** (Xcode CLT `16.3+`) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Requires external macOS desktop run |
+| **Windows `x86_64`** (Experimental Blood UI) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Requires external Windows Win32/D3D12 run |
+| **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+### 32.3 Findings (`QA-069`–`QA-081` on `9e302e9`)
+
+| ID | Severity | Location | Finding & Required Fix |
+|---|---|---|---|
+| **`QA-069`** | **CRITICAL** | `desktop/src/state.blood:476-482`, `desktop/src/worker.blood:80-105` | **Stale `move_preview` cross-file safety bug:** `SelectModel` overwrites `s.move_src_input` without clearing `s.move_preview`, and `build_job_request` rebuilds `ApplyMove`/`ApplyShare` options from live UI fields instead of `mp.options`/`sp.options`. Previewing `move A -> dst`, selecting `B` in Models, and clicking Apply Move executes `move B -> dst` against `A`'s snapshot. **Fix:** Clear `s.move_preview` in `SelectModel` and execute `sp.options`/`mp.options` directly for Apply jobs. Add regression test. |
+| **`QA-070`** | **HIGH** | `desktop/src/main.blood:239-339` | **Launch infinite spin-loop when native window host is unavailable:** On Linux without Wayland/XCB/xkbcommon headers, `clot-desktop` spins at 100% CPU printing `ui linux: built without Wayland/XCB/xkbcommon headers; native window host unavailable` instead of exiting `rc=2` once (contradicts `README.md` / `docs/BLOOD-RESEARCH.md` Section 5.2). **Fix:** Break immediately when `runner.open_error_count() > 0` and return `2`. |
+| **`QA-071`** | **HIGH** | `desktop/src/worker.blood:167-176`, `desktop/src/state.blood:693-731` | **`PreviewMove` does not fingerprint `dest_path`:** `collect_move_paths` only snapshots `m.source_path`, and `PreviewFingerprint` has no `existed` flag. A destination file created or replaced between Preview and Apply (especially with Force overwrite) bypasses stale-preview checks. **Fix:** Snapshot `m.dest_path` (including absent-file state) and reject ApplyMove if destination state changes. |
+| **`QA-072`** | **HIGH** | `desktop/src/state.blood:476-482`, `desktop/src/main.blood:304` | **UI-thread block on busy `SelectModel`:** `SelectModel` returns `.Some(.Inspect)` without checking `is_busy(s)`, causing `main.blood:304` to synchronously call `join_active_tasks` on the UI thread until a long scan/hash/move finishes. **Fix:** Guard `SelectModel` with `is_busy(s)` and never block the UI thread joining active workers during normal interaction. |
+| **`QA-073`** | **MEDIUM** | `desktop/src/main.blood:265-274` | **Auto-quit hides failed job/rollback errors:** `.PollWorker` calls `cmds.quit()` whenever `!s.close_blocked_msg.is_empty() && !is_busy(s)` — even when `outcome.error.is_some()`. **Fix:** Keep the window open and clear `close_blocked_msg` when `s.job_status is .Failed` so errors and recovery steps stay visible. |
+| **`QA-074`** | **MEDIUM** | `desktop/src/main.blood:117-146` | **Settings read-modify-write lost-update race:** `handle_save_settings` builds `next_cfg` from stale in-memory `s.config.custom_dirs` before `save_config(..., true)` acquires the lock (and skips `validate_non_empty_global`). Concurrent CLI `config add-dir`/`remove-dir` edits are silently dropped on Save. **Fix:** Add a locked reload-merge-save helper in `src/ops.blood`. *(Note: `save_config(..., true)` itself does acquire the advisory lock at `src/index.blood:334`.)* |
+| **`QA-075`** | **MEDIUM** | `desktop/src/views.blood:204` | **`inspect_path` fires `.InspectPath` on every keystroke:** `v.field` invokes its callback on each edit (`pkg/ui` README), spawning background `Inspect` jobs per character when idle and dropping edits when busy. **Fix:** Add `Msg.SetInspectTarget(str)` and trigger `.Inspect` only from the Inspect button (or Enter). |
+| **`QA-076`** | **MEDIUM** | `desktop/src/main.blood:287-292`, `desktop/src/worker.blood:185-200` | **Cancel only checked before job starts:** `cancel_before` is never re-read inside `execute_job` during `Scan`, `Duplicates`, or `Verify`, so clicking Cancel on a running read-only job leaves it running to completion. **Fix:** Thread cooperative cancel checks into long loops or honestly label cancellation as "pending next boundary". |
+| **`QA-077`** | **MEDIUM** | `desktop/src/views.blood:422-429, 450-456` | **Dry-run preview hides warning messages:** `PreviewShare` and `PreviewMove` show warning count in `summary` without rendering `plan.warnings` strings. **Fix:** Render each warning line in the preview card before Apply. |
+| **`QA-078`** | **LOW** | `desktop/src/worker.blood:235-246, 269-276, 313-316, 380-381, 456-457` | **Silent sub-call errors in worker:** Failures from `run_doctor`, `run_storage`, and `list_rollback_txs` are ignored (`if ... is .Ok(...)`), potentially displaying `"No recorded rollback transactions"` on error. |
+| **`QA-079`** | **LOW** | `desktop/src/main.blood:7-24`, `desktop/src/state.blood:679-686`, `desktop/src/views.blood:39` | **Arg handling, `QuitRequested`, and header version mismatch:** `parse_desktop_args` ignores `--help`/`--version`, dangling/unknown flags, and empty `--config ""`/`--index ""`; `QuitRequested` skips read-only cancel/wait; header displays `v0.3.2` (`CLOT_VERSION`) while `desktop/package.blood` is `0.4.0`. |
+| **`QA-080`** | **LOW** | `desktop/src/views.blood:6, 91-96, 163-189`, `desktop/src/state.blood:651-655` | **250-row cap & manual copy field:** `Models` uses `v.scroll` capped at `250` rows instead of virtualized `ui.VList`; `CopyText` shows a manual copy field instead of native clipboard where supported. |
+| **`QA-081`** | **LOW** | `README.md:109-121`, `docs/REQUIREMENTS.md`, `docs/DECISIONS.md`, `.github/workflows/ci.yml` | **Docs/CI drift:** `README.md` omits `blood pkg fetch` before build/check/test; `REQUIREMENTS.md` R5 cites `desktop/package.lock`, `.Path { path: ".." }`, `desktop/src/app.blood`, and `ui.lint_layout`; `ADR-011` cites `Shared<Mutex<bool>>` and `ui.lint_layout` (not called in `desktop_tests.blood`); `ci.yml` does not yet build/test `feature/desktop-gui` or `clot_desktop`. |
+
+### 32.4 Positive Verification Summary & Cleanup
+- Clean workspace isolation: `target/clot` links `libc.so.6` only (`2,726,304` B) and passed headless CLI smoke with `DISPLAY`/`WAYLAND_DISPLAY` unset.
+- Pure Blood UI stack pinned cleanly (`package.lock` rev `427981f4d5a5`, `ADR-011` scope honored, zero foreign frameworks); `ADR-010`/Issue `#3`, `ADR-009`, and `QA-024` preserved in backlog.
+- Detached worktree `/tmp/clot-qa-9e302e9` and temp fixtures removed cleanly.
+
 
 
 

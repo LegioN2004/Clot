@@ -99,7 +99,7 @@ pub enum SubCmd {
     }
     /// Summarize logical vs unique physical storage, hard-link savings, and disk capacity
     Storage {
-        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit path(s) without requiring an index")
+        @cli.Command(short: "p", long: "path", value_name: "DIR", help: "Live-scan explicit model directory path(s) without requiring an index (avoid drive/filesystem roots like / or C:\\)")
         paths: Vec<str> = []
         @cli.Command(long: "live", help: "Discover models live across configured/default roots")
         live: bool = false
@@ -444,7 +444,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     paths,
                     min_free_bytes,
                 }
-                let res = clot.ops.run_doctor(opts, global)
+                let res = clot.ops.run_doctor(opts, global)?
                 let code = clot.ops.doctor_exit_code(res)
                 let io_rc = if global.json {
                     emit_json_payload(res)

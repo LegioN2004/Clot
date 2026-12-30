@@ -1468,6 +1468,10 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
             "//?/C:/custom_ol/manifests-v3/y.gguf", // QA-057 forward-slash extended-length prefix
             "\\\\?\\c:\\custom_ol\\blobs\\z.gguf", // QA-057 lowercase drive extended-length prefix
             "\\\\?\\UNC\\srv\\share\\ollama\\metadata\\m.json", // QA-057 extended-length UNC prefix
+            "C:\\custom_ol\\blobs.\\tdot.gguf", // QA-062 NTFS trailing dot
+            "C:\\custom_ol\\Manifests .\\tdot", // QA-062 NTFS trailing space + dot
+            "C:\\custom_ol\\blobs \\tspace.gguf", // QA-062 NTFS trailing space
+            "\\\\?\\C:\\custom_ol\\manifests-v3.\\x.gguf", // QA-062 extended-length + trailing dot
             "/real_ol/manifests-v3/via_real.gguf", // §18.4 symlink-resolved OLLAMA_MODELS
         ]
         for wt in win_targets {
@@ -1482,6 +1486,15 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
             )
             assert res is .Err(clot.model.ClotError.SafetyRefused { .. })
         }
+
+        // QA-065: Empty --index or --config must fail InvalidConfig across doctor/share/rollback/move.
+        let g_empty_idx = clot.ops.GlobalOptions { config: .Some("/cfg/clot.json"), index: .Some("") }
+        let g_empty_cfg = clot.ops.GlobalOptions { config: .Some(""), index: .Some("/state/index.json") }
+        assert (try clot.ops.run_doctor(clot.ops.DoctorOptions {}, g_empty_idx)) is .Err(clot.model.ClotError.InvalidConfig { .. })
+        assert (try clot.ops.run_doctor(clot.ops.DoctorOptions {}, g_empty_cfg)) is .Err(clot.model.ClotError.InvalidConfig { .. })
+        assert (try clot.migrate.run_share(clot.migrate.ShareOptions {}, g_empty_idx)) is .Err(clot.model.ClotError.InvalidConfig { .. })
+        assert (try clot.migrate.run_rollback(clot.migrate.RollbackOptions { tx_id: "tx1" }, g_empty_idx)) is .Err(clot.model.ClotError.InvalidConfig { .. })
+        assert (try clot.migrate.run_move(clot.migrate.MoveOptions { source: "/src/a", destination: "/dst/b" }, g_empty_idx)) is .Err(clot.model.ClotError.InvalidConfig { .. })
 
         // QA-052: remove_os(source) failure in same-FS move unlinks created destination hard link.
         let lock_src = "/src/locked.gguf"

@@ -368,7 +368,7 @@ priv fn validate_non_empty_opt(opt: Option<str>, flag_name: str) fails { clot.mo
     }
 }
 
-priv fn validate_non_empty_global(global: GlobalOptions) fails { clot.model.ClotError } {
+pub fn validate_non_empty_global(global: GlobalOptions) fails { clot.model.ClotError } {
     validate_non_empty_opt(global.config, "--config")?
     validate_non_empty_opt(global.index, "--index")?
 }
@@ -1093,7 +1093,12 @@ pub fn format_scan_human(res: ScanResult) -> str {
     for i in 0..res.diagnostics.len() {
         let d_v = res.diagnostics.get_view(i)
         let .Some(d) = d_v else { continue }
-        out.push("  [warn:${d.code}] ${d.path}: ${d.message}\n")
+        let sev = match d.severity {
+            .Info => "info"
+            .Warning => "warn"
+            .Error => "error"
+        }
+        out.push("  [$sev:${d.code}] ${d.path}: ${d.message}\n")
     }
     out
 }
@@ -2351,7 +2356,8 @@ priv fn push_doctor_check(
 pub fn run_doctor(
     options: DoctorOptions,
     global: GlobalOptions,
-) -> DoctorResult needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, clot.fs.StorageInfo } {
+) -> DoctorResult needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, clot.fs.StorageInfo } fails { clot.model.ClotError } {
+    validate_non_empty_global(global)?
     let checks: Vec<clot.model.DoctorCheck> = []
     let config_path = clot.index.resolve_config_path(global.config)
     let index_path = clot.index.resolve_index_path(global.index)
@@ -2723,18 +2729,19 @@ pub fn run_config_show(
 }
 
 priv fn canonical_dir_cmp(path: str) -> str {
-    let norm = clot.model.normalize_slashes(
-        clot.model.strip_trailing_slashes(std.path.normalize(path)),
+    let clean = clot.model.strip_win_extended_prefix(path)
+    let norm = clot.model.strip_win_extended_prefix(
+        clot.model.strip_trailing_slashes(std.path.normalize(clean)),
     )
-    if norm.len() >= 2 && norm.byte(1) == ':' {
+    let is_win_drive = if norm.len() >= 2 && norm.byte(1) == ':' {
         let d = norm.byte(0)
-        if d >= 'A' && d <= 'Z' && (norm.len() == 2 || norm.byte(2) == '/') {
-            let b = std.bytes.Bytes.with_capacity(norm.len())
-            b.push_byte(d + 32)
-            let rest: view str = norm[1..norm.len()]
-            b.push_str(rest)
-            return b.into_str_lossy()
-        }
+        ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')) && (norm.len() == 2 || norm.byte(2) == '/')
+    } else {
+        false
+    }
+    let is_win_unc = norm.starts_with("//")
+    if is_win_drive || is_win_unc {
+        return clot.model.to_lower_ascii(clot.model.strip_win_segment_dots_spaces(norm))
     }
     norm
 }

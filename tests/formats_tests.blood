@@ -517,7 +517,7 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
         std.sys.Env.Empty,
         std.sys.Clock.Live,
     } {
-        // QA-053: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, and c:\dir.
+        // QA-053 / QA-064: config add-dir deduplicates C:\dir, C:\dir\, C:/dir/, c:\dir, \\?\C:\dir, and C:\DIR.
         let g = clot.ops.GlobalOptions { config: .Some("/wcfg/clot.json") }
         let r1 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "C:\\dir" }, g)?
         assert r1.added
@@ -527,15 +527,34 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
         assert !r3.added
         let r4 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "c:\\dir" }, g)?
         assert !r4.added
-        assert r4.config.custom_dirs.len() == 1
+        let r5 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "\\\\?\\C:\\dir" }, g)?
+        assert !r5.added
+        let r6 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "C:\\DIR" }, g)?
+        assert !r6.added
+        assert r6.config.custom_dirs.len() == 1
+        // POSIX case sensitivity remains preserved.
+        let rp1 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "/Posix/Dir" }, g)?
+        let rp2 = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: "/posix/dir" }, g)?
+        assert rp1.added && rp2.added
+        assert rp2.config.custom_dirs.len() == 3
 
-        // QA-054: is_safe_shard_rel_name rejects Windows drive-relative paths and NTFS ADS colons.
-        std.sys.Fs.make_dir_all("/bad_drive")?
-        std.sys.Fs.write_atomic("/bad_drive/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"C:rel.safetensors\"}}")?
-        assert (try clot.formats.inspect_package_dir("/bad_drive", .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
-        std.sys.Fs.make_dir_all("/bad_ads")?
-        std.sys.Fs.write_atomic("/bad_ads/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"m.safetensors:stream\"}}")?
-        assert (try clot.formats.inspect_package_dir("/bad_ads", .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
+        // QA-054 / QA-066: is_safe_shard_rel_name rejects drive-relative, ADS, trailing dot/space, and Win32 reserved device names.
+        let bad_shards = [
+            "C:rel.safetensors",
+            "m.safetensors:stream",
+            "model.safetensors.",
+            "model.safetensors ",
+            "CON.safetensors",
+            "nul",
+            "LPT9.index",
+            "COM1 .safetensors",
+        ]
+        for bi in 0..bad_shards.len() {
+            let bdir = "/bad_shard_${bi}"
+            std.sys.Fs.make_dir_all(bdir)?
+            std.sys.Fs.write_atomic("${bdir}/model.safetensors.index.json", "{\"weight_map\":{\"x\":\"${bad_shards[bi]}\"}}")?
+            assert (try clot.formats.inspect_package_dir(bdir, .None, 2, 512)) is .Err(clot.model.ClotError.SafetyRefused { .. })
+        }
 
         // QA-056: FaultFs match_prefix normalizes separators across POSIX/Windows forms.
         let fst = std.sync.Shared.new_mutex(clot.fs.FaultState {
@@ -552,6 +571,44 @@ test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
         }
         std.sync.Shared.release_mutex(move fst)
         assert w_err is .Err(_)
+
+        // QA-063: Windows USERPROFILE, APPDATA, and LOCALAPPDATA fallbacks when HOME/XDG_* are unset.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("USERPROFILE", "/win_user")
+            assert clot.index.resolve_home_dir() == .Some("/win_user")
+            assert clot.index.resolve_config_path(.None) == "/win_user/.config/clot/config.json"
+            assert clot.index.resolve_index_path(.None) == "/win_user/.local/state/clot/index.json"
+            let d_roots = clot.discover.resolve_roots(clot.discover.DiscoveryOptions {
+                config: clot.model.VaultConfig {},
+                extra_paths: [],
+                use_env_defaults: true,
+                parse_gguf: false,
+            })
+            assert d_roots.len() >= 1 && d_roots[0].path.contains("/win_user/.ollama/models")
+            std.sys.Env.Test.set("APPDATA", "/win_roam")
+            std.sys.Env.Test.set("LOCALAPPDATA", "/win_local")
+            assert clot.index.resolve_config_path(.None) == "/win_roam/clot/config.json"
+            assert clot.index.resolve_index_path(.None) == "/win_local/clot/index.json"
+        }
+
+        // QA-067: format_scan_human renders [info:], [warn:], and [error:] matching d.severity.
+        let sr = clot.ops.ScanResult {
+            scanned_roots: [],
+            models_found: 0,
+            total_bytes: 0,
+            hashed_count: 0,
+            skipped_changed_files: 0,
+            diagnostics: [
+                clot.model.ScanDiagnostic { severity: clot.model.DiagnosticSeverity.Info, code: "unreferenced_ollama_blob", path: "/b", message: "i" },
+                clot.model.ScanDiagnostic { severity: clot.model.DiagnosticSeverity.Warning, code: "broken_symlink", path: "/s", message: "w" },
+                clot.model.ScanDiagnostic { severity: clot.model.DiagnosticSeverity.Error, code: "io_error", path: "/e", message: "e" },
+            ],
+            index_path: "/idx.json",
+        }
+        let s_txt = clot.ops.format_scan_human(sr)
+        assert s_txt.contains("[info:unreferenced_ollama_blob]")
+        assert s_txt.contains("[warn:broken_symlink]")
+        assert s_txt.contains("[error:io_error]")
     }
 }
 

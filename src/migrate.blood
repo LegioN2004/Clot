@@ -132,8 +132,8 @@ priv fn is_ascii_alpha(c: u8) -> bool {
 }
 
 priv fn with_leading_slash(path: str) -> str {
-    let clean = clot.model.strip_win_extended_prefix(path)
-    let p = clot.model.strip_win_extended_prefix(std.path.normalize(clean))
+    let clean = clot.model.strip_win_segment_dots_spaces(path)
+    let p = clot.model.strip_win_segment_dots_spaces(std.path.normalize(clean))
     if p.starts_with("/") {
         return p
     }
@@ -223,7 +223,7 @@ priv fn collect_ollama_root_prefixes(
     if std.sys.Env.var_non_empty("OLLAMA_MODELS") is .Some(om) {
         push_ollama_root_with_resolved(mut roots, om)
     }
-    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+    if clot.index.resolve_home_dir() is .Some(home) {
         push_ollama_root_with_resolved(mut roots, std.path.join(home, ".ollama/models"))
     }
     roots
@@ -797,6 +797,7 @@ pub fn run_share(
     std.tasks.Tasks,
     std.sys.Random,
 } fails { clot.model.ClotError } {
+    clot.ops.validate_non_empty_global(global)?
     let filter_b3: Option<str> = match options.blake3 {
         .None => .None
         .Some(raw) => {
@@ -1661,6 +1662,7 @@ pub fn run_rollback(
     clot.fs.StorageInfo,
     std.sys.Random,
 } fails { clot.model.ClotError } {
+    clot.ops.validate_non_empty_global(global)?
     let index_path = clot.index.resolve_index_path(global.index)
     let rollback_dir = resolve_rollback_dir(index_path)
     let tx = load_rollback_tx(rollback_dir, options.tx_id)?
@@ -2390,6 +2392,7 @@ pub fn run_move(
     clot.fs.StorageInfo,
     std.sys.Random,
 } fails { clot.model.ClotError } {
+    clot.ops.validate_non_empty_global(global)?
     if options.source.trim().is_empty() || options.destination.trim().is_empty() {
         fail clot.model.ClotError.InvalidConfig {
             message: "source and destination paths must be non-empty",

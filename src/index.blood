@@ -21,9 +21,18 @@ priv fn file_name_of(path: str) -> str {
     }
 }
 
+/// Resolve the user's home directory: `$HOME` -> `$USERPROFILE` (Windows fallback, `QA-063`).
+pub fn resolve_home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        return .Some(home)
+    }
+    std.sys.Env.var_non_empty("USERPROFILE")
+}
+
 /// Resolve the persistent index path:
 /// `--index` override -> `$CLOT_INDEX` -> `$XDG_STATE_HOME/clot/index.json`
-/// -> `$HOME/.local/state/clot/index.json`.
+/// -> `$HOME/.local/state/clot/index.json` -> `$LOCALAPPDATA/clot/index.json`
+/// -> `$USERPROFILE/.local/state/clot/index.json`.
 pub fn resolve_index_path(override_path: Option<str>) -> str needs { std.sys.Env } {
     if override_path is .Some(p) {
         if !p.is_empty() {
@@ -39,12 +48,19 @@ pub fn resolve_index_path(override_path: Option<str>) -> str needs { std.sys.Env
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
         return std.path.normalize(std.path.join(home, ".local/state/clot/index.json"))
     }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(local_app) {
+        return std.path.normalize(std.path.join(local_app, "clot/index.json"))
+    }
+    if std.sys.Env.var_non_empty("USERPROFILE") is .Some(up) {
+        return std.path.normalize(std.path.join(up, ".local/state/clot/index.json"))
+    }
     ".local/state/clot/index.json"
 }
 
 /// Resolve the configuration file path:
 /// `--config` override -> `$CLOT_CONFIG` -> `$XDG_CONFIG_HOME/clot/config.json`
-/// -> `$HOME/.config/clot/config.json`.
+/// -> `$HOME/.config/clot/config.json` -> `$APPDATA/clot/config.json`
+/// -> `$USERPROFILE/.config/clot/config.json`.
 pub fn resolve_config_path(override_path: Option<str>) -> str needs { std.sys.Env } {
     if override_path is .Some(p) {
         if !p.is_empty() {
@@ -59,6 +75,12 @@ pub fn resolve_config_path(override_path: Option<str>) -> str needs { std.sys.En
     }
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
         return std.path.normalize(std.path.join(home, ".config/clot/config.json"))
+    }
+    if std.sys.Env.var_non_empty("APPDATA") is .Some(app_data) {
+        return std.path.normalize(std.path.join(app_data, "clot/config.json"))
+    }
+    if std.sys.Env.var_non_empty("USERPROFILE") is .Some(up) {
+        return std.path.normalize(std.path.join(up, ".config/clot/config.json"))
     }
     ".config/clot/config.json"
 }

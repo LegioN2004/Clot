@@ -483,7 +483,14 @@ priv fn push_unique_root(mut roots: Vec<ResolvedRoot>, path: str, engine: clot.m
 /// plus `custom_dirs` and `extra_paths`.
 pub fn resolve_roots(options: DiscoveryOptions) -> Vec<ResolvedRoot> needs { std.sys.Env, std.sys.Fs } {
     let roots: Vec<ResolvedRoot> = []
-    let home: Option<str> = if options.use_env_defaults { resolve_env_var("HOME") } else { .None }
+    let home: Option<str> = if options.use_env_defaults {
+        match resolve_env_var("HOME") {
+            .Some(h) => .Some(h)
+            .None => resolve_env_var("USERPROFILE")
+        }
+    } else {
+        .None
+    }
 
     // 1. Ollama
     if options.config.ollama_dir is .Some(od) {

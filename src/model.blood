@@ -764,6 +764,33 @@ pub fn strip_win_extended_prefix(s: str) -> str {
     norm
 }
 
+/// Strip trailing ASCII `.` and `' '` bytes from each `/` path segment (preserving
+/// `.`, `..`, and all-dot/space segments) so Win32/NTFS aliases like `blobs.` or
+/// `Manifests ` cannot bypass Ollama/HF guardrails (`QA-062`).
+pub fn strip_win_segment_dots_spaces(s: str) -> str {
+    let norm = strip_win_extended_prefix(s)
+    let parts = norm.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let seg = parts[i]
+        if seg == "." || seg == ".." || seg.is_empty() {
+            out.push(seg.clone())
+        } else {
+            let end = seg.len()
+            while end > 0 && (seg.byte(end - 1) == '.' || seg.byte(end - 1) == ' ') {
+                end -= 1
+            }
+            if end == 0 || end == seg.len() {
+                out.push(seg.clone())
+            } else {
+                let trimmed: view str = seg[0..end]
+                out.push(trimmed.to_owned())
+            }
+        }
+    }
+    std.text.join(out, "/")
+}
+
 /// Returns true iff `s` is a 64-character lowercase/uppercase hexadecimal string.
 pub fn is_hex_64(s: str) -> bool {
     if s.len() != 64 { return false }

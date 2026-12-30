@@ -1569,8 +1569,29 @@ priv fn is_safe_shard_rel_name(name: str) -> bool {
         || name.contains("\\")
         || name.contains(":")
         || name.contains("..")
+        || name.ends_with(".")
+        || name.ends_with(" ")
     {
         return false
+    }
+    // QA-066: Reject Win32 reserved device names (case-insensitive stem before first '.').
+    let dot_idx = (try name.find(".")).ok() ?? name.len()
+    let end = dot_idx
+    while end > 0 && name.byte(end - 1) == ' ' {
+        end -= 1
+    }
+    let stem_v: view str = name[0..end]
+    let stem = clot.model.to_lower_ascii(stem_v.to_owned())
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" {
+        return false
+    }
+    if stem.len() == 4 {
+        let last = stem.byte(3)
+        if last >= '1' && last <= '9' {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                return false
+            }
+        }
     }
     true
 }

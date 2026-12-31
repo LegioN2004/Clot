@@ -2286,3 +2286,94 @@ When a fixed `feature/desktop-gui` SHA is delivered, QA will verify independentl
 
 
 
+
+---
+
+## 33. `v0.4.0` Round 1 Re-QA of `QA-069`–`QA-081` (`feature/desktop-gui` @ `9b972f0`) — **`FAIL`** *(0 Critical/High Data-Safety Bugs; 3 Medium `QA-082`/`QA-083`/`QA-085` + 2 Low `QA-084`/`QA-086`)*
+
+- **Date:** `2026-12-31`
+- **Candidate Reviewed (frozen):** `9b972f06f681566ec7bbf4b58f9266697c968fb1` (parent candidate `9e302e99f683d31a660738b90408649608e8e222`; diff `12` files, `+818/-186`)
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `9b972f06f681566ec7bbf4b58f9266697c968fb1`; cleaned back to zero modified/untracked files afterward)
+- **Isolated Blood Store:** `BLOOD_DB="$HOME/.cache/blood-qa"` (`blood 0.0.25`, store vintage `#e480e909`; `clang` **`Ubuntu clang version 18.1.3 (1ubuntu1)`** start-to-end — unchanged throughout this run)
+- **Independent QA Test Overlay:** `qa/sec33_desktop_probes_tests.blood` on `agent/qa` (executed temporarily inside `clot-review/desktop/tests/qa_sec33_tests.blood` with zero edits to candidate production or builder test files; removed from `clot-review` afterward)
+- **CI Run Reviewed:** `52898187012` for `9b972f06` — Linux `x86_64` / Linux `arm64` / macOS `arm64`: `success` (per Coordinator dispatch summary; Windows log independently audited from saved file `win-ci-52898187012.log`, see §33.4)
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib modules used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+### 33.1 Candidate Gates (`x86_64-unknown-linux-gnu`, `clang 18.1.3`)
+
+| Gate | Command | RC | Status | Exact Output / Notes |
+|---|---|---:|---|---|
+| Fetch locked deps | `blood pkg fetch` | `0` | **`PASS`** | `12 verified dependencies` (`ui`, `ui.app`, `ui.desktop` FFI; pinned rev `427981f4d5a5`) |
+| Workspace load | `blood load .` | `0` | **`PASS`** | `ok: load` |
+| Type & effect check | `blood check` | `0` | **`PASS`** | `ok: check` |
+| Core lint | `blood lint clot` | `0` | **`PASS`** | `0` err/warn, `7` pre-existing `src/` advice items |
+| Desktop lint | `blood lint clot_desktop` | `0` | **`PASS`** | `ok: 0 lint findings` |
+| Full workspace tests | `blood test --timeout 120` | `0` | **`PASS`** | `listed=0 picked=83 executed=83 passed=83 failed=0 skipped=0 refused=0` *(note: verdict cache disabled for `desktop`: native link inputs could not be proved)* |
+| VM property tests | `blood test --engine vm -k "(VM)"` | `0` | **`PASS`** | `listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` (`cases=8` each) |
+| Phase 0 suite | `env -C phase0` (`load`, `check`, `lint`, `test`) | `0` | **`PASS`** | `ok: load`, `ok: check`, `ok: 0 lint findings`, `19/19` (`failed=0 skipped=0 refused=0`) |
+| Standalone `clot` CLI (`-O3`) | `blood build clot.main --release --opt 3 -o target/clot` | `0` | **`PASS`** | `2,726,304` B; `ldd`: `libc.so.6` only; `--version` -> `0.3.2` |
+| Headless CLI smoke (`DISPLAY="" WAYLAND_DISPLAY=""`) | Synthetic `mktemp -d` (spaces, Unicode `日本語 dir`, hardlink, duplicate, `bad.gguf`) | `0` (`verify`/`inspect bad` = `1` expected) | **`PASS`** | `scan`: `5` found / `5` hashed / `2951` B / `1` diag; `list`: `5`; `dup`: `1` dup / `1` hl / `logical_upper_bound` / `608` B; `verify`: `5` checked / `4` ok / `1` bad (`rc=1`); `doctor`: `ok` (`11/0/0`); `storage`: `2951/2343/608/608`; `inspect ok`: `rc=0`; `inspect bad`: `rc=1` |
+| `clot_desktop` build (`clang 18.1.3`) | `blood build clot_desktop.main -o target/clot-desktop` | `0` | **`BUILD PASS`** | `3,475,144` B; `ldd` linked `libwayland-client`, `libxkbcommon`, `libxcb`, `libxcb-randr`, `libharfbuzz`, `libfontconfig`, `libfreetype` (no `wgpu-native` v29 renderer) |
+| QA Section 33 overlay | `blood test -k "QA-SEC33" --show-output --timeout 120` | `0` | **`PASS`** | `4/4` (`failed=0 skipped=0 refused=0`); surfaced `QA-082`, `QA-083`, `QA-084`, `QA-086` |
+
+### 33.2 `clot-desktop` CLI Argument & Headless Exit Probes (`clang 18.1.3`, `DISPLAY="" WAYLAND_DISPLAY=""`, `timeout 10s`)
+
+| Probe | Args | RC | Wall | Lines (out/err) | Exact Summary |
+|---|---|---:|---:|---:|---|
+| `version` / `V` | `--version`, `-V` | `0` | `6–7 ms` | `1 / 0` | `0.4.0` (no window opened) |
+| `help` / `h` | `--help`, `-h` | `0` | `7 ms` | `2 / 0` | `Clot Desktop v0.4.0 (shared core v0.3.2)` / `Usage: clot-desktop [--config PATH] [--index PATH] [--help] [--version]` |
+| `unknown` / `cfg_ok_bogus` | `--bogus`, `--config c.json --bogus` | `2` | `6–7 ms` | `0 / 1` | `clot-desktop: error: unknown argument '--bogus' (run with --help for usage)` |
+| `cfg_empty` / `cfg_ws` / `idx_empty` / `idx_ws` | `--config ""`, `--config "   "`, `--index ""`, `--index "   "` | `2` | `7 ms` | `0 / 1` | `clot-desktop: error: --config|--index path must not be empty` |
+| `cfg_dangling` / `idx_dangling` / `c_dangling` / `i_dangling` | `--config`, `--index`, `-c`, `-i` | `2` | `7 ms` | `0 / 1` | `clot-desktop: error: missing value for ...` |
+| `cfg_eq` | `--config=/tmp/c.json` | `2` | `8 ms` | `0 / 1` | `unknown argument '--config=/tmp/c.json'` *(UX note: `=` form unsupported)* |
+| `cfg_empty_ver` | `--config "" --version` | `2` | `15 ms` | `0 / 1` | `--config path must not be empty` |
+| `cfg_ok_ver` | `--config c.json --version` | `0` | `8 ms` | `1 / 0` | `0.4.0` |
+| `cfg_dashdash_ver` | `--config --version` | `2` | `70 ms` | `0 / 2` | Treated `--version` as config path value, then hit missing renderer `rc=2` *(minor UX note)* |
+| `headless_launch_with_idx` | `--config c.json --index i.json` | `2` | `71 ms` | `0 / 2` | `ui linux: built without the wgpu-native v29 renderer; ...` + `clot-desktop: unable to open native window host ...` (zero spin-loop!) |
+| `headless_launch_fresh` | `--config fresh.json --index fresh-index.json` | `2` | `72 ms` | `0 / 2` | Same 2 stderr lines, zero spin-loop |
+
+### 33.3 Per-Platform GUI Coverage Matrix
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| **Linux `x86_64`** (this VM, `clang 18.1.3`, Wayland/XCB/xkb/HB/FT/FC libs present, no `/usr/local` `wgpu-native` v29) | **`BUILD PASS`** | **`BLOCKED`** *(clean `rc=2` in `71 ms`, 2 stderr lines; NOT a GUI LAUNCH PASS)* | **`BLOCKED`** | `QA-070` spin-loop fixed; interactive window still blocked by missing `/usr/local` `wgpu-native` v29 |
+| **Linux `x86_64`/`arm64`** (with `clang-19` + `/usr/local` `wgpu-native` v29) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | Requires external host/CI with `/usr/local` write access |
+| **macOS `arm64`** (Xcode CLT `16.3+`) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | CI run `52898187012` passed headless checks (not interactive desktop launch) |
+| **Windows `x86_64`** (Blood `0.0.25`, MSVC x86) | **`BLOCKED` (`QA-085`)** | `NOT TESTED` | `NOT TESTED` | `win-ci-52898187012.log`: Blood `0.0.25` rejects `ui.desktop/win/desktop_win.c` (`__asm__` disallowed on MSVC x86 targets) — `refused=6` (`clot_desktop.tests.*`). Standalone `clot.exe` CLI **passed**. |
+| **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+### 33.4 Independent Verification of Saved Windows CI Log (`win-ci-52898187012.log`)
+
+- Exact counts verified via `grep`:
+  - `blood load .`, `blood check`, `blood lint clot`, `blood lint clot_desktop` (`ok: 0 lint findings`), VM `3/3`, `QA-050` (`1/1`), `blood build clot.main --release --opt 3 -o target/clot.exe` (`0.3.2`), `DriveInfo` (`235741900800` B), and full Windows CLI/NTFS smoke battery (incl. `QA-049`/`051`/`053`/`054`/`057`/`062`/`063`/`064`/`065`/`066`) all **`PASS`**.
+  - `blood test` summary: **`listed=0 picked=83 executed=77 passed=51 failed=26 skipped=0 refused=6`**.
+  - **`26 / 26`** `fail cases=1:` lines match exact allowlisted `std.sys.IoError (tag 1)` symlink failures (`0` non-`IoError` failures).
+  - **`6 / 6`** `refused` lines are `clot_desktop.tests.*` failing with: `[lower] rejected emit: native link refused external package 'ui.desktop' (.../win/desktop_win.c): inline assembly keyword '__asm__' is not allowed on MSVC x86 targets: I/O errno 1 (Operation not permitted)`.
+  - `Assert-SymlinkOnlyFailures` exited `1` specifically because `refused=6` != `0`.
+
+### 33.5 Finding-by-Finding Status (`QA-069`–`QA-081` + New `QA-082`–`QA-086`)
+
+| ID | Priority | Status | Evidence & Notes |
+|---|---|---|---|
+| **`QA-069`** | CRITICAL | **`CLOSED`** | `SelectModel` clears `move_preview` on source change (incl. trailing-space `"$a "` -> `a`); all 5 move & 5 share toggles/inputs clear previews; `build_job_request` strictly freezes `sp.options`/`mp.options` even when live fields are mutated directly (`QA-SEC33-069` `PASS`). |
+| **`QA-070`** | HIGH | **`CLOSED`** | `run_desktop` breaks on `runner.open_error_count() > 0` and exits cleanly `rc=2` in `71–72 ms` with `2` stderr lines (zero spin-loop). |
+| **`QA-071`** | HIGH | **`CLOSED`** *(see `QA-084`)* | Verified absent->regular file, absent->dangling symlink, existing file (`force: true`) modified, trailing-slash dir resolved dst created, src inode swap (same bytes), and share regular->symlink-to-hardlink all rejected as stale (`QA-SEC33-071` `PASS`). Residual edge cases filed as `QA-084`. |
+| **`QA-072`** | HIGH | **`CLOSED`** | `SelectModel` while `.Running` and `.Canceling` returns `.None` leaving active job untouched; `main.blood:317,359` guards `join_active_tasks` with `!is_slot_active(slot)` (verified no unguarded UI-thread joins in `desktop/src/`). |
+| **`QA-073`** | MEDIUM | **`CLOSED`** *(see `QA-083`)* | `.PollWorker` keeps window open and clears `close_blocked_msg` when `s.job_status is .Failed` (incl. failed rollback). Separate `cancelled && error.is_some()` branch filed as `QA-083`. |
+| **`QA-074`** | MEDIUM | **`CLOSED`** *(see `QA-086`)* | `run_config_update_settings` holds `<config>.lock`, reloads from disk, merges all 5 fields, preserves `custom_dirs` `[d1, d2, d3]` in order, rejects empty `--config ""` and empty `ollama_dir`, and leaves corrupt JSON untouched (`QA-SEC33-072-073-075-076-078` `PASS`). Whitespace `--config "   "` in core helper filed as `QA-086`. |
+| **`QA-075`** | MEDIUM | **`CLOSED`** | `views.blood:224` binds `inspect_path` to `.SetInspectTarget` (audited all 12 `v.field(` calls — none spawn heavy jobs per keystroke); `Inspect` button triggers `.StartInspectSelected`. *(Minor UX: Enter-key submit not bound in `ui.FieldSpec {}`.)* |
+| **`QA-076`** | MEDIUM | **`CLOSED`** | `execute_job_with_slot` polls `slot.cancel_requested` pre-start and between `.RefreshAll`/`.Scan`/`.Verify` post-phases; all 3 mutating jobs ignore cancel and all 8 read-only jobs honor pre-cancel; Cancel button honestly reads `"Cancel (Next Safe Step)"` / `"Cancel (After Atomic Step)"`. *(Note: inner `run_scan`/`run_duplicates`/`run_verify` loops do not yet poll cancel mid-phase.)* |
+| **`QA-077`** | MEDIUM | **`CLOSED`** | Verified in separate `ui.Scene` instances that `sh_pw_0`, `sh_pw_1`, `mv_pw_0`, `mv_pw_1` mount with `.Some` rects in `Operations` (`134` vs `116` nodes, `.None` when cleared). *(Note: builder test only checked `wo.node_count() > 10`.)* |
+| **`QA-078`** | LOW | **`CLOSED`** *(caused `QA-082`)* | Corrupt `index.json` surfaces `Index error` + `Storage error`; corrupt rollback file surfaces `tx: .None` + `error: .Some`; unreadable `rollbacks/` sets `rollbacks_error` and mounts `rb_err_row`. *(Minor note: prior `s.rollbacks` rows remain below `rb_err_row` on refresh error.)* Caused fresh-launch regression `QA-082`. |
+| **`QA-079`** | LOW | **`CLOSED`** | `--version`/`-V` -> `0.4.0` (`rc=0`), `--help`/`-h` (`rc=0`), unknown/empty/whitespace/dangling/`--config=/...` -> `rc=2`, `QuitRequested` matches `CloseRequested`, header badge `v0.4.0 · core v0.3.2`. *(Minor note: `--config --version` treats `--version` as path value.)* |
+| **`QA-080`** | LOW | **`CLOSED`** | `ui.VList` virtualizes 450 rows (`156` nodes, no 250-row cap), scroll clamps cleanly even after index shrinks from 450->2 rows without clearing `model_scroll_y`, `selected_entry` finds row 399. Real `ui.lint_layout` returned **`0` default findings** on all 6 tabs at `1140x760` and `780x520`, **`0` strict findings** on `Operations` with long warnings, and `1` strict informational finding (`viewport_read`) on `Models` (`v.list`). Confirmed no public text clipboard API in `ui`/`ui.desktop` `0.0.25` (`host_clipboard_write` requires private `host: u64`). *(Minor: builder test discarded `let _ = ui.lint_layout(...)`; `model_scroll_y` stays stale numerically until next scroll/filter; `64pt` vs `58pt` row height spacing should be eyeballed live.)* |
+| **`QA-081`** | LOW | **`CLOSED`** *(superseded for Windows CI by `QA-085`)* | `blood pkg fetch` documented in `README.md` & `ci.yml`; zero stale refs to `app.blood`, `desktop/package.lock`, `Shared<Mutex<bool>>`, or `.Path { path: ".." }`; `feature/desktop-gui` & Linux `x86_64` `clot_desktop` wired into `ci.yml`. *(Update Windows status from `NOT TESTED` to `BUILD BLOCKED` under `QA-085`.)* |
+| **`QA-082`** | **MEDIUM** | **`OPEN` (NEW)** | **Fresh first-time launch displays red `ERROR` banner hiding onboarding notice** (`desktop/src/worker.blood:288-292`, `src/ops.blood:1946-1953`). When `index.json` does not exist yet, `RefreshAll` still calls `run_storage`, which fails `NotFound` (`"index '...' — run 'clot scan' first"`). Repro: `QA-SEC33-072-073-075-076-078` -> `QA82_fresh_refresh_error=Storage error: not found: ...`, hiding `"No index yet — add a model folder in Settings and click Scan."` in `views.blood:80`. **Fix:** Skip `run_storage` in `RefreshAll` when `o.index.is_none()` (and `idx_res` was `.Ok(.None)`). |
+| **`QA-083`** | **MEDIUM** | **`OPEN` (NEW)** | **`apply_worker_outcome` drops errors when `o.cancelled && o.error.is_some()`** (`desktop/src/worker.blood:651-653`, `desktop/src/main.blood:323`). If `RefreshAll` hits `Config error` or `Index error` and user cancels/closes before the next phase, `if o.cancelled` sets `job_status = .Cancelled`, skips setting `job_error`/`tech_detail`, and allows `.PollWorker` auto-quit to hide the error. Repro: `QA73_cancelled_plus_err_status=Cancelled job_error=DROPPED`. **Fix:** Preserve `o.error`/`o.tech_detail` (and prevent auto-quit when `o.error.is_some()` even if `o.cancelled` is true). |
+| **`QA-084`** | **LOW** | **`OPEN` (NEW)** | **Preview snapshot defense-in-depth gaps** (`desktop/src/state.blood:814-826`, `desktop/src/worker.blood:499-504`). (a) Non-`NotFound` stat errors (`ENOTDIR`, `Denied`) are silently skipped (`QA71_enotdir_snaps_len=0`) instead of failing preview. (b) `PreviewMove` to an absent file inside a symlinked parent dir misses retargeting `plink -> pa` to `plink -> pb` when both target files are absent (`QA71_retargeted_parent_symlink=MISSED_RETARGET`). **Fix:** Propagate non-`NotFound` errors during snapshot capture and optionally record parent dir identity for absent move destinations. |
+| **`QA-085`** | **MEDIUM** | **`OPEN` (NEW)** | **Windows CI red & Windows GUI `BUILD BLOCKED` under Blood `0.0.25`** (`win-ci-52898187012.log`, `.github/workflows/ci.yml:495`, `ui.desktop/win/desktop_win.c`). Blood `0.0.25` refuses all `6` `clot_desktop.tests.*` with `__asm__ is not allowed on MSVC x86 targets` (`listed=0 picked=83 executed=77 passed=51 failed=26 skipped=0 refused=6`). **Fix:** Scope Windows CI's `blood test` explicitly to `clot` core (keeping strict symlink allowlist + explicitly noting `clot_desktop` is `BLOCKED` on Windows under Blood `0.0.25`, never masking unexpected failures), and update `README.md`/`docs/HANDOFF.md`/`docs/BLOOD-RESEARCH.md` Windows status from `NOT TESTED` to `BUILD BLOCKED`. |
+| **`QA-086`** | **LOW** | **`OPEN` (NEW)** | **`validate_non_empty_opt` accepts whitespace-only `--config "   "` / `--index "   "`** (`src/ops.blood:392-400`). Direct `clot.ops` callers (e.g. `run_config_update_settings` with `config: .Some("   ")`) return `Ok` and create literal `"   "` and `".   .lock"` files in CWD (`QA74_ws_config_is_err=false`). *(CLI `clot-desktop` `parse_desktop_args` already trims and rejects whitespace.)* **Fix:** Use `v.trim_view().is_empty()` in `validate_non_empty_opt` (and `validate_non_empty_paths`). |
+
+### 33.6 Untested Coverage & Cleanup
+- **Untested:** Live interactive GUI rendering/input/resize/DPI/IME/a11y on Linux (with `/usr/local` `wgpu-native` v29), macOS `arm64`, and Windows `x86_64`; real multi-thread contention between concurrent CLI & GUI processes on live `config.json.lock` (only sequential lock reload-merge-save verified); mid-phase cancel inside long multi-GiB `run_scan`/`run_duplicates`/`run_verify`.
+- **Cleanup verified:** Removed `clot-review/desktop/tests/qa_sec33_tests.blood`, `clot-review/target/`, and the `QA-086` artifacts `"   "` / `".   .lock"`; confirmed `git -C clot-review status --short --ignored` is empty at `9b972f06f681566ec7bbf4b58f9266697c968fb1`; no stray `clot` processes running.

@@ -2,13 +2,39 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `9e302e99f683d31a660738b90408649608e8e222` (`v0.4.0` Native Desktop GUI — Blood UI)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–32)  
-**Date:** 2026-12-30  
+**Reviewed Target:** `feature/desktop-gui` @ `9b972f06f681566ec7bbf4b58f9266697c968fb1` (`v0.4.0` Native Desktop GUI — Blood UI, Round 1 Re-QA)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–33)  
+**Date:** 2026-12-31  
 
 ---
 
-## 0. `v0.4.0` "Native Desktop GUI — Blood UI" (`feature/desktop-gui` @ `9e302e9`) — **`FAIL`**
+## 0. `v0.4.0` Round 1 Re-QA (`feature/desktop-gui` @ `9b972f0`) — **`FAIL`** *(0 Critical/High; 3 Medium `QA-082`/`QA-083`/`QA-085` + 2 Low `QA-084`/`QA-086`)*
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`9b972f06f681566ec7bbf4b58f9266697c968fb1`, see `docs/QA-REPORT.md` Section 33):** **`FAIL`** — **all prior Section 32 findings `QA-069`–`QA-081` are closed** (0 CRITICAL/HIGH data-safety bugs remain; `83/83` workspace tests, `3/3` VM, `19/19` `phase0`, `4/4` independent QA adversarial overlay tests, `0` `ui.lint_layout` default findings on all 6 tabs at `1140x760` and `780x520`, standalone `clot` `2,726,304` B `libc.so.6` only, `clot-desktop` exits cleanly `rc=2` in `71 ms`). **However, 3 MEDIUM defects (`QA-082`, `QA-083`, `QA-085`) and 2 LOW defects (`QA-084`, `QA-086`) remain open.**
+- **Per-Platform Matrix:**
+  - **Linux `x86_64` (this VM, `clang 18.1.3`, Wayland/XCB/xkb/HB/FT/FC libs present, no `/usr/local` `wgpu-native` v29):** **`BUILD PASS`** (`3,475,144` B), **`LAUNCH BLOCKED`** (clean `rc=2`, `71 ms`, 2 stderr lines — NOT a GUI LAUNCH PASS), **`INTERACTIVE BLOCKED`**.
+  - **Linux `x86_64`/`arm64` (with `clang-19` + `/usr/local` `wgpu-native` v29):** `NOT TESTED`.
+  - **macOS `arm64` (Xcode CLT `16.3+`):** `NOT TESTED` (CI run `52898187012` headless checks passed).
+  - **Windows `x86_64` (Blood `0.0.25`, MSVC x86):** **`BUILD BLOCKED` (`QA-085`)** (`ui.desktop/win/desktop_win.c` rejected by Blood `0.0.25` `__asm__` check, `refused=6`), **`LAUNCH` / `INTERACTIVE`**: `NOT TESTED`. Standalone `clot.exe` CLI **passed** (`51/77`, `26/26` allowlisted symlink `IoError`).
+  - **macOS `x86_64`:** `NOT TESTED` (no `macos-x86_64` Blood `0.0.25` tarball).
+
+### Actionable Builder Fix Checklist (Round 2: `QA-082`–`QA-086`)
+
+1. **`QA-082` (MEDIUM — `desktop/src/worker.blood:288-292`, `src/ops.blood:1946-1953`):** On a fresh profile with no `index.json` yet, `RefreshAll` still calls `run_storage`, triggering `Storage error: not found: ...` and a red `ERROR` banner that hides `"No index yet — add a model folder in Settings and click Scan."`. **Fix:** Skip `run_storage` in `RefreshAll` when `o.index.is_none()` (and `try_load_index` succeeded with `.None`); add regression test.
+2. **`QA-083` (MEDIUM — `desktop/src/worker.blood:651-653`, `desktop/src/main.blood:323`):** `apply_worker_outcome` drops `o.error`/`o.tech_detail` and sets `job_status = .Cancelled` whenever `o.cancelled && o.error.is_some()`, letting `.PollWorker` auto-quit hide errors. **Fix:** Preserve `o.error`/`o.tech_detail` and block auto-quit whenever `o.error.is_some()`, even if `o.cancelled` is true; add regression test.
+3. **`QA-085` (MEDIUM — `.github/workflows/ci.yml:495`, docs):** CI run `52898187012` failed on Windows (`refused=6` on `clot_desktop.tests.*` due to Blood `0.0.25` rejecting `__asm__` in `ui.desktop/win/desktop_win.c`). **Fix:** Scope Windows CI `blood test` explicitly to `clot` core (keeping strict symlink allowlist and explicitly noting `clot_desktop` is `BLOCKED` on Windows under Blood `0.0.25`), and update Windows GUI status in `README.md`/`docs/HANDOFF.md`/`docs/BLOOD-RESEARCH.md` from `NOT TESTED` to `BUILD BLOCKED`.
+4. **`QA-084` (LOW — `desktop/src/state.blood:814-826`, `desktop/src/worker.blood:499-504`):** `capture_preview_snapshots_mode` silently drops non-`NotFound` stat errors (`ENOTDIR`/`Denied`), and `PreviewMove` to an absent file inside a symlinked parent dir misses parent retargeting. **Fix:** Fail/record non-`NotFound` stat errors and optionally snapshot parent dir identity for absent move destinations.
+5. **`QA-086` (LOW — `src/ops.blood:392-400`):** `validate_non_empty_opt` checks `v.is_empty()` instead of `v.trim_view().is_empty()`, letting direct `clot.ops` callers with `--config "   "` create literal `"   "` and `".   .lock"` in CWD. **Fix:** Check `v.trim_view().is_empty()` in `validate_non_empty_opt` / `validate_non_empty_paths`.
+6. **Minor Non-Blocking Polish:** Assert `findings.len() == 0` in `desktop_tests.blood:538` instead of `let _ = ui.lint_layout(...)`; verify `sh_pw_*`/`mv_pw_*` rects in builder's `QA-077` test; clamp `s.model_scroll_y` in `apply_worker_outcome` when `o.index` shrinks; clear stale `s.rollbacks` or mark them stale when `ListRollback` fails; note `--config --version` & `--config=PATH` edge cases.
+
+- **Independent QA Overlay:** `qa/sec33_desktop_probes_tests.blood` (`agent/qa`).
+- **Cross-Platform Manual Check:** **`WAIT`** — resolve `QA-082`, `QA-083`, `QA-085` (plus `QA-084`/`QA-086`) first, then run Round 2 QA and macOS/Linux-desktop manual checks.
+
+---
+
+### 0.0a Prior Verdict (Superseded by Section 0 Above): `v0.4.0` (`feature/desktop-gui` @ `9e302e9`) — **`FAIL`**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

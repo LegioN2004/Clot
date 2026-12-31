@@ -1,0 +1,672 @@
+namespace clot_desktop.tests
+
+// Independent QA Section 33 adversarial test overlay for Clot v0.4.0 candidate 9b972f0.
+// Saved on agent/qa as qa/sec33_desktop_probes_tests.blood; never modifies candidate source files.
+// Note: Re-running the QA-074 whitespace probe creates literal "   " and ".   .lock" in CWD until QA-086 is fixed.
+
+priv fn qa_make_gguf(arch: str, payload_len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256 + payload_len)
+    b.push_str("GGUF")
+    b.push_u32_le(3u32)
+    b.push_u64_le(0u64)
+    b.push_u64_le(1u64)
+    let key = "general.architecture"
+    b.push_u64_le(key.len())
+    b.push_str(key)
+    b.push_u32_le(8u32)
+    b.push_u64_le(arch.len())
+    b.push_str(arch)
+    while (b.len() % 32) != 0 {
+        b.push_byte(0u8)
+    }
+    for _i in 0..payload_len {
+        b.push_byte(0x5au8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa_space() -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
+        available: true,
+        total_bytes: 500_000_000_000,
+        free_bytes: 250_000_000_000,
+        available_bytes: 200_000_000_000,
+    }
+}
+
+priv fn qa_entry(name: str, path: str, eng: clot.model.EngineKind, size: u64) -> clot.model.ModelEntry {
+    clot.model.ModelEntry {
+        id: name.clone(),
+        path: path.clone(),
+        model_name: name.clone(),
+        engine: eng,
+        extra_engines: [],
+        format: .Gguf,
+        size_bytes: size,
+        modified_ns: 1_000_000,
+        changed_ns: 1_000_000,
+        identity: clot.model.FileIdentity { dev: 1, inode_low: size, inode_high: 0, nlink: 1 },
+        is_symlink: false,
+        blake3: .None,
+        sha256: .None,
+        expected_sha256: .None,
+        gguf: .None,
+        gguf_invalid: false,
+    }
+}
+
+priv fn qa_draw(s: clot_desktop.AppState, mut v: ui.View<clot_desktop.Msg>) {
+    clot_desktop.draw_app(s, mut v)
+}
+
+priv fn qa_on(mut s: clot_desktop.AppState, move msg: clot_desktop.Msg, move cmds: ui.Cmds<clot_desktop.Msg>) -> ui.Cmds<clot_desktop.Msg> {
+    let _ = clot_desktop.apply_pure_msg(mut s, move msg)
+    move cmds
+}
+
+priv fn qa_run_job(req: clot_desktop.JobRequest, cancel_requested: bool) -> clot_desktop.WorkerOutcome needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    clot.fs.StorageInfo,
+    std.sys.Random,
+} {
+    let slot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot { cancel_requested })
+    defer std.sync.Shared.release_mutex(move slot)
+    clot_desktop.execute_job_with_slot(req, slot)
+}
+
+test "QA-SEC33-069 preview lock, flag clears, and cross-file SelectModel safety" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(qa_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-qa33-69")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let models = std.path.join(root, "models")
+        let dst_dir = std.path.join(root, "dst")
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(dst_dir)?
+
+        let a = std.path.join(models, "a.gguf")
+        let b = std.path.join(models, "b.gguf")
+        let dst = std.path.join(dst_dir, "out.gguf")
+        std.sys.Fs.write(a, qa_make_gguf("llama", 256))?
+        std.sys.Fs.write(b, qa_make_gguf("qwen2", 512))?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions { config: .Some(cfg_path.clone()), index: .Some(idx_path.clone()), quiet: true }
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: models.clone() }, global)?
+        let _ = clot.ops.run_scan(clot.ops.ScanOptions { hash: true }, global)?
+
+        let s = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: a.clone(),
+            move_dst_input: dst.clone(),
+            move_force: false,
+            move_break_hardlink: false,
+            move_allow_partial_shard: false,
+        }
+
+        // 1. Preview A -> dst, then mutate live move fields directly without clearing -> ApplyMove freezes mp.options.
+        let mp_out = qa_run_job(clot_desktop.build_job_request(s, .PreviewMove, false), false)
+        assert mp_out.error.is_none() && mp_out.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s, move mp_out)
+        s.move_dst_input = std.path.join(dst_dir, "evil.gguf")
+        s.move_force = true
+        s.move_break_hardlink = true
+        s.move_allow_partial_shard = true
+        let frozen_mv = clot_desktop.build_job_request(s, .ApplyMove, false)
+        assert frozen_mv.move_opts.source == a
+        assert frozen_mv.move_opts.destination == dst
+        assert !frozen_mv.move_opts.force
+        assert !frozen_mv.move_opts.break_hardlink
+        assert !frozen_mv.move_opts.allow_partial_shard
+
+        // 2. SelectModel(b) clears move_preview and ApplyMove is refused.
+        let _ = clot_desktop.apply_pure_msg(mut s, .SelectModel(b.clone()))
+        assert s.move_preview.is_none()
+        assert clot_desktop.apply_pure_msg(mut s, .ApplyMove).is_none()
+        assert std.sys.Fs.exists(a)?
+        assert std.sys.Fs.exists(b)?
+        assert !(std.sys.Fs.exists(dst)?)
+
+        // 3. Preview with trailing space in move_src_input; SelectModel(a) clears preview too.
+        s.move_src_input = "$a "
+        s.move_dst_input = dst.clone()
+        s.move_force = false
+        let mp2 = qa_run_job(clot_desktop.build_job_request(s, .PreviewMove, false), false)
+        assert mp2.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s, move mp2)
+        let _ = clot_desktop.apply_pure_msg(mut s, .SelectModel(a.clone()))
+        assert s.move_preview.is_none()
+
+        // 4. Every move/share toggle/input clears preview.
+        let dummy_mv = clot_desktop.MovePreviewState {
+            plan: clot.model.MoveResult {
+                schema_version: 1, dry_run: true, source: a.clone(), destination: dst.clone(),
+                mode: "same_fs", shard_count: 1, total_bytes: 10, index_updated: false, moved: [], warnings: [],
+            },
+            options: clot.migrate.MoveOptions { source: a.clone(), destination: dst.clone() },
+            snapshots: [],
+            summary: "ok",
+        }
+        s.move_preview = .Some(dummy_mv.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .SetMoveSrc(b.clone()))
+        assert s.move_preview.is_none()
+        s.move_preview = .Some(dummy_mv.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .SetMoveDst(dst_dir.clone()))
+        assert s.move_preview.is_none()
+        s.move_preview = .Some(dummy_mv.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleMoveBreakHardlink)
+        assert s.move_preview.is_none()
+        s.move_preview = .Some(dummy_mv.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleMovePartialShard)
+        assert s.move_preview.is_none()
+
+        let dummy_sh = clot_desktop.SharePreviewState {
+            plan: clot.model.ShareResult {
+                schema_version: 1, dry_run: true, planned_count: 0, applied_count: 0, skipped_count: 0, failed_count: 0, total_saved_bytes: 0, saved_bytes_mode: "logical_upper_bound",
+                actions: [], tx_ids: [], warnings: [],
+            },
+            options: clot.migrate.ShareOptions { symlink: false, keep_backup: true, prune_backup: false, blake3: .Some("abc") },
+            snapshots: [],
+            summary: "ok",
+        }
+        s.share_preview = .Some(dummy_sh.clone())
+        s.share_symlink = true
+        s.share_keep_backup = false
+        s.share_allow_mutable_alias = true
+        s.share_allow_symlink_replace = true
+        s.share_blake3_filter = "zzz"
+        let frozen_sh = clot_desktop.build_job_request(s, .ApplyShare, false)
+        assert !frozen_sh.share_opts.symlink
+        assert frozen_sh.share_opts.keep_backup
+        assert !frozen_sh.share_opts.allow_mutable_alias
+        assert !frozen_sh.share_opts.allow_symlink_replace
+        assert frozen_sh.share_opts.blake3 is .Some("abc")
+        assert frozen_sh.share_opts.apply && frozen_sh.share_opts.yes && !frozen_sh.share_opts.dry_run
+
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleShareSymlink)
+        assert s.share_preview.is_none()
+        s.share_preview = .Some(dummy_sh.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleShareKeepBackup)
+        assert s.share_preview.is_none()
+        s.share_preview = .Some(dummy_sh.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleShareAllowMutable)
+        assert s.share_preview.is_none()
+        s.share_preview = .Some(dummy_sh.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .ToggleShareAllowSymlinkReplace)
+        assert s.share_preview.is_none()
+        s.share_preview = .Some(dummy_sh.clone())
+        let _ = clot_desktop.apply_pure_msg(mut s, .SetShareBlake3("new"))
+        assert s.share_preview.is_none()
+    }
+}
+
+test "QA-SEC33-071 move dst dangling symlink, existing overwrite, trailing slash, src inode swap, and stat error omission" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(qa_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-qa33-71")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let models = std.path.join(root, "models")
+        let dst_dir = std.path.join(root, "dst")
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(dst_dir)?
+
+        let src = std.path.join(models, "src.gguf")
+        let dst_dang = std.path.join(dst_dir, "dangling.gguf")
+        let dst_exist = std.path.join(dst_dir, "exist.gguf")
+        let dst_sym = std.path.join(dst_dir, "sym.gguf")
+        let tgt1 = std.path.join(dst_dir, "tgt1.gguf")
+        let tgt2 = std.path.join(dst_dir, "tgt2.gguf")
+        let payload = qa_make_gguf("llama", 256)
+        std.sys.Fs.write(src, payload)?
+        std.sys.Fs.write(dst_exist, qa_make_gguf("llama", 128))?
+        std.sys.Fs.write(tgt1, qa_make_gguf("llama", 128))?
+        std.sys.Fs.write(tgt2, qa_make_gguf("llama", 128))?
+        std.sys.Fs.symlink(tgt1, dst_sym)?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+
+        // A. Absent -> dangling symlink created before Apply MUST be rejected!
+        let s1 = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: dst_dang.clone(),
+        }
+        let p1 = qa_run_job(clot_desktop.build_job_request(s1, .PreviewMove, false), false)
+        assert p1.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s1, move p1)
+        std.sys.Fs.symlink(std.path.join(root, "nonexistent-target"), dst_dang)?
+        let a1 = qa_run_job(clot_desktop.build_job_request(s1, .ApplyMove, false), false)
+        dbg("QA71_dangling_err=${a1.error ?? "NONE"}")
+        assert a1.error.is_some() && (a1.error ?? "").contains("stale")
+
+        // B. Existing file (force: true) modified before Apply MUST be rejected!
+        let s2 = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: dst_exist.clone(),
+            move_force: true,
+        }
+        let p2 = qa_run_job(clot_desktop.build_job_request(s2, .PreviewMove, false), false)
+        assert p2.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s2, move p2)
+        std.sys.Fs.write(dst_exist, qa_make_gguf("llama", 512))?
+        let a2 = qa_run_job(clot_desktop.build_job_request(s2, .ApplyMove, false), false)
+        dbg("QA71_exist_mod_err=${a2.error ?? "NONE"}")
+        assert a2.error.is_some() && (a2.error ?? "").contains("stale")
+
+        // C. Trailing slash directory destination captures resolved dst file!
+        let dir_slash = "${dst_dir}/"
+        let resolved_dst = std.path.join(dst_dir, "src.gguf")
+        let s3 = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: dir_slash,
+            move_force: true,
+        }
+        let p3 = qa_run_job(clot_desktop.build_job_request(s3, .PreviewMove, false), false)
+        assert p3.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s3, move p3)
+        std.sys.Fs.write(resolved_dst, qa_make_gguf("llama", 300))?
+        let a3 = qa_run_job(clot_desktop.build_job_request(s3, .ApplyMove, false), false)
+        dbg("QA71_trailing_slash_err=${a3.error ?? "NONE"}")
+        assert a3.error.is_some() && (a3.error ?? "").contains("stale")
+
+        // D. Source replaced with new inode (same exact bytes!) MUST be rejected!
+        let dst_ok = std.path.join(dst_dir, "fresh.gguf")
+        let s4 = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: dst_ok.clone(),
+        }
+        let p4 = qa_run_job(clot_desktop.build_job_request(s4, .PreviewMove, false), false)
+        assert p4.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s4, move p4)
+        let src_new = std.path.join(models, "src_new.gguf")
+        std.sys.Fs.write(src_new, payload)?
+        std.sys.Fs.rename(src_new, src)?
+        let a4 = qa_run_job(clot_desktop.build_job_request(s4, .ApplyMove, false), false)
+        dbg("QA71_src_inode_swap_err=${a4.error ?? "NONE"}")
+        assert a4.error.is_some() && (a4.error ?? "").contains("stale")
+
+        // E. Probe: capture_preview_snapshots_mode on non-NotFound error (e.g. ENOTDIR when parent is a file).
+        let not_a_dir_dst = std.path.join(src, "child.gguf")
+        let enotdir_snaps = clot_desktop.capture_preview_snapshots_mode([not_a_dir_dst], false)
+        dbg("QA71_enotdir_snaps_len=${enotdir_snaps.len()}")
+
+        // F. Probe: share snapshot follow=true vs regular-file replaced by symlink to same-inode hardlink!
+        let hl_dir = std.path.join(root, "hl")
+        std.sys.Fs.make_dir_all(hl_dir)?
+        let orig = std.path.join(hl_dir, "orig.gguf")
+        let hard = std.path.join(hl_dir, "hard.gguf")
+        std.sys.Fs.write(orig, payload)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(orig), std.path.OsPath.from_str(hard))?
+        let follow_snaps = clot_desktop.capture_preview_snapshots([orig.clone()])
+        std.sys.Fs.remove(orig)?
+        std.sys.Fs.symlink(hard, orig)?
+        let sym_fresh = clot_desktop.check_preview_fresh(follow_snaps.view_of())
+        dbg("QA71_share_reg_to_symlink_same_inode=${sym_fresh ?? "MISSED_STALE"}")
+
+        // G. Probe: PreviewMove to nonexistent subdir inside symlinked parent retargeted between Preview and Apply.
+        let dir_a = std.path.join(root, "pa")
+        let dir_b = std.path.join(root, "pb")
+        let link_p = std.path.join(root, "plink")
+        std.sys.Fs.make_dir_all(dir_a)?
+        std.sys.Fs.make_dir_all(dir_b)?
+        std.sys.Fs.symlink(dir_a, link_p)?
+        let link_dst = std.path.join(link_p, "moved.gguf")
+        let s5 = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: link_dst.clone(),
+        }
+        let p5 = qa_run_job(clot_desktop.build_job_request(s5, .PreviewMove, false), false)
+        assert p5.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut s5, move p5)
+        std.sys.Fs.remove(link_p)?
+        std.sys.Fs.symlink(dir_b, link_p)?
+        let link_fresh = clot_desktop.check_preview_fresh(s5.move_preview.clone().unwrap_or(clot_desktop.MovePreviewState {
+            plan: clot.model.MoveResult { schema_version: 1, dry_run: true, source: "", destination: "", mode: "", shard_count: 0, total_bytes: 0, index_updated: false, moved: [], warnings: [] },
+            options: clot.migrate.MoveOptions { source: "", destination: "" },
+            snapshots: [],
+            summary: "",
+        }).snapshots.view_of())
+        let _ = dbg("QA71_retargeted_parent_symlink=${link_fresh ?? "MISSED_RETARGET"}")
+    }
+}
+
+test "QA-SEC33-072-073-075-076-078 worker errors, fresh RefreshAll, cancelled+error, and settings merge" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(qa_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-qa33-ops")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions { config: .Some(cfg_path.clone()), index: .Some(idx_path.clone()), quiet: true }
+
+        // QA-082 check: Fresh empty profile (no index.json yet) running RefreshAll!
+        let st_fresh = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+        }
+        let fresh_out = qa_run_job(clot_desktop.build_job_request(st_fresh, .RefreshAll, false), false)
+        dbg("QA82_fresh_refresh_error=${fresh_out.error ?? "NONE"}")
+        dbg("QA82_fresh_refresh_notice=${fresh_out.notice}")
+
+        // QA-073 check: o.cancelled == true AND o.error.is_some()!
+        let st_c = clot_desktop.AppState {
+            job_kind: .RefreshAll,
+            job_status: .Canceling,
+            close_blocked_msg: "Waiting...",
+        }
+        let ce_out = clot_desktop.WorkerOutcome {
+            kind: .RefreshAll,
+            cancelled: true,
+            error: .Some("Config error: bad json"),
+            tech_detail: "Config error: bad json",
+            notice: "Refresh cancelled after config load.",
+        }
+        clot_desktop.apply_worker_outcome(mut st_c, move ce_out)
+        let js_str = if st_c.job_status is .Cancelled { "Cancelled" } else if st_c.job_status is .Failed { "Failed" } else { "Other" }
+        dbg("QA73_cancelled_plus_err_status=$js_str job_error=${st_c.job_error ?? "DROPPED"}")
+
+        // QA-074 adversarial: order preservation, empty config, whitespace config, corrupt config, invalid field.
+        let d1 = std.path.join(root, "d1")
+        let d2 = std.path.join(root, "d2")
+        let d3 = std.path.join(root, "d3")
+        let ol = std.path.join(root, "ol")
+        let lms = std.path.join(root, "lms")
+        let hf = std.path.join(root, "hf")
+        let lc = std.path.join(root, "lc")
+        std.sys.Fs.make_dir_all(d1)?
+        std.sys.Fs.make_dir_all(d2)?
+        std.sys.Fs.make_dir_all(d3)?
+        std.sys.Fs.make_dir_all(ol)?
+        std.sys.Fs.make_dir_all(lms)?
+        std.sys.Fs.make_dir_all(hf)?
+        std.sys.Fs.make_dir_all(lc)?
+
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: d1.clone() }, global)?
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: d2.clone() }, global)?
+        // Simulate concurrent CLI add-dir after GUI loaded [d1, d2]:
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: d3.clone() }, global)?
+        let upd = clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions {
+                ollama_dir: .Some(ol.clone()),
+                lmstudio_dir: .Some(lms.clone()),
+                hf_cache_dir: .Some(hf.clone()),
+                llamacpp_dir: .Some(lc.clone()),
+                ignore_patterns: ["*.tmp", "*.part"],
+            },
+            global,
+        )?
+        assert upd.config.custom_dirs.len() == 3
+        assert upd.config.custom_dirs[0] == d1
+        assert upd.config.custom_dirs[1] == d2
+        assert upd.config.custom_dirs[2] == d3
+        assert upd.config.ollama_dir is .Some(v1) && v1 == ol
+        assert upd.config.lmstudio_dir is .Some(v2) && v2 == lms
+        assert upd.config.hf_cache_dir is .Some(v3) && v3 == hf
+        assert upd.config.llamacpp_dir is .Some(v4) && v4 == lc
+        assert upd.config.ignore_patterns.len() == 2
+
+        // Empty --config "" rejected.
+        let emp_res = try clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions {},
+            clot.ops.GlobalOptions { config: .Some(""), index: .None },
+        )
+        assert emp_res.is_err()
+
+        // Whitespace --config "   " probe!
+        let ws_res = try clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions {},
+            clot.ops.GlobalOptions { config: .Some("   "), index: .None },
+        )
+        dbg("QA74_ws_config_is_err=${ws_res.is_err()}")
+
+        // Empty ollama_dir rejected without altering existing config.
+        let bad_ol_res = try clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions { ollama_dir: .Some("") },
+            global,
+        )
+        assert bad_ol_res.is_err()
+        let reloaded = clot.index.load_config_or_default(cfg_path)?
+        assert reloaded.ollama_dir is .Some(rov) && rov == ol
+
+        // Corrupt config file rejected and bytes preserved untouched.
+        let bad_cfg = std.path.join(root, "corrupt.json")
+        std.sys.Fs.write(bad_cfg, std.bytes.of_str("{broken json"))?
+        let corrupt_res = try clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions { ollama_dir: .Some(ol.clone()) },
+            clot.ops.GlobalOptions { config: .Some(bad_cfg.clone()), index: .None },
+        )
+        assert corrupt_res.is_err()
+        assert std.sys.Fs.read_text(bad_cfg)? == "{broken json"
+
+        // QA-076: pre-cancelled mutating jobs MUST NOT cancel; read-only MUST cancel.
+        assert !(qa_run_job(clot_desktop.build_job_request(st_fresh, .ApplyMove, false), true).cancelled)
+        assert !(qa_run_job(clot_desktop.build_job_request(st_fresh, .ApplyShare, false), true).cancelled)
+        assert !(qa_run_job(clot_desktop.build_job_request(st_fresh, .Rollback, false), true).cancelled)
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .RefreshAll, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .Scan, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .Duplicates, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .Verify, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .Inspect, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .PreviewShare, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .PreviewMove, false), true).cancelled
+        assert qa_run_job(clot_desktop.build_job_request(st_fresh, .ListRollback, false), true).cancelled
+
+        // QA-078: corrupt index.json and corrupt rollback entry surface explicitly.
+        std.sys.Fs.write(idx_path, std.bytes.of_str("{corrupt index"))?
+        let ci_out = qa_run_job(clot_desktop.build_job_request(st_fresh, .RefreshAll, false), false)
+        dbg("QA78_corrupt_idx_err=${ci_out.error ?? "NONE"}")
+        assert ci_out.error.is_some()
+        assert ci_out.tech_detail.contains("Index error")
+        assert ci_out.tech_detail.contains("Storage error")
+
+        let rb_dir = clot.migrate.resolve_rollback_dir(idx_path)
+        std.sys.Fs.make_dir_all(rb_dir)?
+        std.sys.Fs.write(std.path.join(rb_dir, "tx-bad.json"), std.bytes.of_str("not-json"))?
+        let rb_corrupt = qa_run_job(clot_desktop.build_job_request(st_fresh, .ListRollback, false), false)
+        assert rb_corrupt.error.is_none()
+        assert rb_corrupt.rollbacks is .Some(rbs) && rbs.len() == 1 && rbs[0].tx.is_none() && rbs[0].error.is_some()
+    }
+}
+
+test "QA-SEC33-080-077 VList 450 rows, shrink without filter reset, and REAL ui.lint_layout audit" {
+    let entries: Vec<clot.model.ModelEntry> = []
+    for i in 0..450u64 {
+        entries.push(qa_entry("model-$i", "/tmp/very/long/path/to/local/models/subfolder/model-$i.gguf", .LlamaCpp, 1000 + i))
+    }
+    let s = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries,
+            diagnostics: [],
+        }),
+    }
+
+    // Scroll to bottom, clamp overflow/underflow, select row 399.
+    let max_y = clot_desktop.max_model_scroll_y(s)
+    assert max_y > 0
+    let _ = clot_desktop.apply_pure_msg(mut s, .SetModelScroll(max_y + 99999))
+    assert s.model_scroll_y == max_y
+    let _ = clot_desktop.apply_pure_msg(mut s, .ScrollModels(-9999999))
+    assert s.model_scroll_y == 0
+    let _ = clot_desktop.apply_pure_msg(mut s, .SetModelScroll(max_y))
+
+    // Render 450 rows at bottom scroll position at 1140x760 and run REAL ui.lint_layout check!
+    let w = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, qa_draw)
+    let f_big = ui.lint_layout(w, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    dbg("QA80_lint_models_450_1140=${f_big.len()}")
+    for i in 0..f_big.len() {
+        dbg("  finding[$i]: rule=${ui.LayoutRule.slug(f_big[i].rule)} detail=${f_big[i].detail} measured=${f_big[i].measured} limit=${f_big[i].limit}")
+    }
+
+    // Shrink index directly (simulating RefreshAll after delete) while model_scroll_y == max_y (stale big offset)!
+    s.index = .Some(clot.model.VaultIndex {
+        schema_version: 1,
+        created_at_ns: 2,
+        updated_at_ns: 2,
+        roots: [],
+        entries: [
+            qa_entry("only-1", "/tmp/only-1.gguf", .Ollama, 100),
+            qa_entry("only-2", "/tmp/only-2.gguf", .Custom, 200),
+        ],
+        diagnostics: [],
+    })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, qa_draw)
+    dbg("QA80_after_shrink_scroll_y=${s.model_scroll_y} nodes=${w.node_count()}")
+    let _ = clot_desktop.apply_pure_msg(mut s, .ScrollModels(-256))
+    assert s.model_scroll_y == 0
+
+    // Audit ALL 6 tabs at 1140x760 AND 780x520 (min size) with real ui.lint_layout!
+    s.share_preview = .Some(clot_desktop.SharePreviewState {
+        plan: clot.model.ShareResult {
+            schema_version: 1, dry_run: true, planned_count: 0, applied_count: 0, skipped_count: 0, failed_count: 0, total_saved_bytes: 1024, saved_bytes_mode: "logical_upper_bound",
+            actions: [], tx_ids: [],
+            warnings: [
+                "QA77-SHARE-WARN-1",
+                "QA77-SHARE-WARN-2-very-long-warning-line-to-check-layout-overflow-at-minimum-window-width",
+            ],
+        },
+        options: clot.migrate.ShareOptions {},
+        snapshots: [],
+        summary: "Dry-run: 0 action(s). Warnings: 2.",
+    })
+    s.move_preview = .Some(clot_desktop.MovePreviewState {
+        plan: clot.model.MoveResult {
+            schema_version: 1, dry_run: true, source: "/tmp/a.gguf", destination: "/tmp/b.gguf",
+            mode: "same_fs", shard_count: 1, total_bytes: 100, index_updated: false, moved: [],
+            warnings: [
+                "QA77-MOVE-WARN-1",
+                "QA77-MOVE-WARN-2-very-long-warning-line-to-check-layout-overflow-at-minimum-window-width",
+            ],
+        },
+        options: clot.migrate.MoveOptions { source: "/tmp/a.gguf", destination: "/tmp/b.gguf" },
+        snapshots: [],
+        summary: "Dry-run: 1 file(s). Warnings: 2.",
+    })
+    s.rollbacks_error = .Some("QA78 rollback list denied")
+
+    for ti in 0..6u64 {
+        let _ = clot_desktop.apply_pure_msg(mut s, .SelectTab(ti))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qa_draw)
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+        dbg("QA80_lint_1140_tab$ti=${findings.len()}")
+        for fi in 0..findings.len() {
+            if fi < 5 {
+                dbg("  t$ti[$fi]: rule=${ui.LayoutRule.slug(findings[fi].rule)} detail=${findings[fi].detail}")
+            }
+        }
+    }
+
+    // Check narrow 780x520 viewport on all 6 tabs.
+    let wn = ui.Scene.open<clot_desktop.Msg>(2048, 780.0, 520.0)
+    let shn = ui.FakeShell {}
+    for ti in 0..6u64 {
+        let _ = clot_desktop.apply_pure_msg(mut s, .SelectTab(ti))
+        let _ = wn.step_with(s, mut shn, ui.OutlineText {}, qa_draw)
+        let findings = ui.lint_layout(wn, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 780.0, 520.0) })
+        dbg("QA80_lint_780_tab$ti=${findings.len()}")
+        for fi in 0..findings.len() {
+            if fi < 5 {
+                dbg("  n780_t$ti[$fi]: rule=${ui.LayoutRule.slug(findings[fi].rule)} detail=${findings[fi].detail}")
+            }
+        }
+    }
+
+    // QA-077: Verify warning rows actually mount with non-zero rects in Operations tab (both share and move!).
+    let w_warn = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let sh_warn = ui.FakeShell {}
+    let _ = clot_desktop.apply_pure_msg(mut s, .SelectTab(4))
+    let _ = w_warn.step_with(s, mut sh_warn, ui.OutlineText {}, qa_draw)
+    let sh_pw0 = ui.key("root").child("ops_scroll").child("share_card").child("sh_pw_0")
+    let sh_pw1 = ui.key("root").child("ops_scroll").child("share_card").child("sh_pw_1")
+    let mv_pw0 = ui.key("root").child("ops_scroll").child("move_card").child("mv_pw_0")
+    let mv_pw1 = ui.key("root").child("ops_scroll").child("move_card").child("mv_pw_1")
+    let rb_err = ui.key("root").child("ops_scroll").child("rb_card").child("rb_err_row")
+    assert w_warn.rect_of(sh_pw0).is_some()
+    assert w_warn.rect_of(sh_pw1).is_some()
+    assert w_warn.rect_of(mv_pw0).is_some()
+    assert w_warn.rect_of(mv_pw1).is_some()
+    assert w_warn.rect_of(rb_err).is_some()
+    let strict_ops = ui.lint_layout(w_warn, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0), ..ui.LayoutLintConfig.strict() })
+    dbg("QA80_strict_lint_ops_1140=${strict_ops.len()}")
+    for fi in 0..strict_ops.len() {
+        if fi < 8 {
+            dbg("  strict[$fi]: rule=${ui.LayoutRule.slug(strict_ops[fi].rule)} detail=${strict_ops[fi].detail}")
+        }
+    }
+
+    let w_nowarn = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let sh_nowarn = ui.FakeShell {}
+    s.share_preview = .None
+    s.move_preview = .None
+    let _ = w_nowarn.step_with(s, mut sh_nowarn, ui.OutlineText {}, qa_draw)
+    assert w_nowarn.rect_of(sh_pw0).is_none()
+    assert w_nowarn.rect_of(mv_pw0).is_none()
+    dbg("QA77_ops_nodes_with_warns=${w_warn.node_count()} without=${w_nowarn.node_count()}")
+    assert w_warn.node_count() > w_nowarn.node_count()
+
+    // QA-072 & QA-075: SelectModel while busy (.Running and .Canceling), SetInspectTarget per keystroke.
+    let s_busy = clot_desktop.AppState { job_kind: .Scan, job_status: .Running }
+    assert clot_desktop.apply_pure_msg(mut s_busy, .SelectModel("/tmp/x.gguf")).is_none()
+    assert s_busy.job_kind is .Scan && s_busy.job_status is .Running
+    s_busy.job_status = .Canceling
+    assert clot_desktop.apply_pure_msg(mut s_busy, .SelectModel("/tmp/y.gguf")).is_none()
+    assert s_busy.job_status is .Canceling
+    s_busy.job_status = .Idle
+    s_busy.job_kind = .None
+    assert clot_desktop.apply_pure_msg(mut s_busy, .SetInspectTarget("a")).is_none()
+    assert clot_desktop.apply_pure_msg(mut s_busy, .SetInspectTarget("ab")).is_none()
+    assert s_busy.inspect_target == "ab"
+    assert clot_desktop.apply_pure_msg(mut s_busy, .StartInspectSelected) is .Some(.Inspect)
+
+    // QA-080: CopyText emits honest Blood UI 0.0.25 notice.
+    let _ = clot_desktop.apply_pure_msg(mut s, .CopyText("/tmp/foo.gguf"))
+    assert s.notice.contains("clipboard unavailable")
+    assert s.last_copied == "/tmp/foo.gguf"
+
+    // Verify QA-080 Models tab strict lint_layout too (450 rows, row 399 selected).
+    let entries2: Vec<clot.model.ModelEntry> = []
+    for i in 0..450u64 {
+        entries2.push(qa_entry("model-$i", "/tmp/models/model-$i.gguf", .LlamaCpp, 1000 + i))
+    }
+    let s2 = clot_desktop.AppState {
+        has_loaded: true,
+        selected_path: .Some("/tmp/models/model-399.gguf"),
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1, created_at_ns: 1, updated_at_ns: 1, roots: [], entries: entries2, diagnostics: [],
+        }),
+    }
+    assert clot_desktop.selected_entry(s2).is_some()
+    let wm2 = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shm2 = ui.FakeShell {}
+    let _ = wm2.step_with(s2, mut shm2, ui.OutlineText {}, qa_draw)
+    let strict_m = ui.lint_layout(wm2, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0), ..ui.LayoutLintConfig.strict() })
+    dbg("QA80_strict_lint_models_1140=${strict_m.len()}")
+    for fi in 0..strict_m.len() {
+        if fi < 8 {
+            dbg("  strict_m[$fi]: rule=${ui.LayoutRule.slug(strict_m[fi].rule)} detail=${strict_m[fi].detail}")
+        }
+    }
+    let _ = dbg("QA80_done_nodes=${wm2.node_count()}")
+}

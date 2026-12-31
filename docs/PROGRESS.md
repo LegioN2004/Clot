@@ -401,3 +401,31 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
   - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,528,408` B; `--version` `rc=0`, `--help` `rc=0`, headless `rc=2`, live `Xvfb :99` `1140x760` window `rc=124` (`0` stdout, `0` stderr).
 
+### Round 4 Final Linux Polish & Benchmark Check (`e3a6b3dde1cd7c53e47ef107b4b583fd2d86f654`, 2026-12-31)
+- **Trigger:** QA Round 3 (`local agent/qa @ 43bd108ee249835bb043f7b7ceab1e7c869d52b5`, Section 35): Linux `x86_64` **`PASS`** with 2 minor non-blocking visual polish notes (`DiagnosticSeverity.Warning` raw enum in `Scan Diagnostics`, and wrapped long path touching the bottom border of a `76pt` row card at `800x540`), plus `blood bench` check (`AGENTS.md` §2).
+- **Fixes Landed (`desktop/src/{state,views}.blood`, `desktop/tests/desktop_tests.blood`):**
+  1. Added `format_diag_severity` & `format_scan_diagnostic` matching `src/ops.blood` (`.Info => "info"`, `.Warning => "warn"`, `.Error => "error"`), replacing raw `${sd.severity}` in `draw_storage_tab`. Audited all remaining `${...}` interpolations in `desktop/src/views.blood` — `sd.severity` was the sole raw enum interpolation.
+  2. Increased `MODEL_ROW_HEIGHT_PT` `82.0 -> 88.0` (card box `76.0 -> 82.0`), added `MODEL_PATH_MAX_BYTES = 56`, and tightened `middle_truncate_path` tail boundary rounding to UTF-8 ceil so `out.len() <= max_bytes` holds strictly on multi-byte CJK/emoji paths while keeping full untruncated paths in Details, Duplicates, Storage Diagnostics, and Share/Move tabs.
+  3. Added Round 4 unit test (`86 -> 87` workspace tests) verifying `[warn:malformed_gguf]` / zero `DiagnosticSeverity.`, `sdd_0` layout presence, short/exact/spaced-long/CJK/emoji `middle_truncate_path` bounds & `std.bytes.validate_utf8`, and `800x540` `ui.lint_layout == 0`.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=87 executed=78 passed=87 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,528,408` B; `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`0` stdout, `2` stderr lines / `188` B), live `XDG_RUNTIME_DIR=<tmp> DISPLAY=:99 WAYLAND_DISPLAY=""` `1140x760` window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, **`rc=124`**, `0` stdout, **`0` stderr**.
+  - Note: Initial `Xvfb :99` launch without `XDG_RUNTIME_DIR` emitted 4 libwayland/Mesa stderr warnings (`XDG_RUNTIME_DIR is invalid or not set`); rerunning with a `chmod 700` temp `XDG_RUNTIME_DIR` exited `rc=124` with `0` stderr bytes.
+- **`blood bench` (`-O3`, 2026-12-31, `Intel(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz`, 4 vCPUs, 15 GiB RAM, `Linux 6.18.65 x86_64`):**
+
+| Benchmark | Round 4 Median (ns/iter) | Round 4 p95 (ns/iter) | Round 4 MB/s | Round 4 Peak RSS | `v0.3.0` Ref (ns / MB/s / RSS) | Delta Note |
+|---|---|---|---|---|---|---|
+| `bench_blake3_1mb` | `327,715` | `340,125` | `3,199.7` | `3.2 MiB` | `571,401` / `1,835.1` / `2.9 MiB` | Faster (different VM CPU) |
+| `bench_gguf_parse_header` | `9,422.3` | `9,500.9` | `1,046.0` | `2.3 MiB` | `19,584` / `503.3` / `2.3 MiB` | Faster (different VM CPU) |
+| `bench_index_json_100` | `755,111` | `765,664` | `300.0` | `2.9 MiB` | `1,101,712` / `205.6` / `2.8 MiB` | Faster (different VM CPU) |
+| `bench_index_json_1000` | `5,962,828` | `6,409,636` | `380.0` | `7.1 MiB` | `11,682,553` / `194.0` / `8.7 MiB` | Faster, lower RSS (different VM CPU) |
+| `bench_sha256_1mb` | `533,836` | `556,164` | `1,964.2` | `3.2 MiB` | `612,604` / `1,711.7` / `2.9 MiB` | Faster (different VM CPU) |
+| `bench_xxh64_1mb` | `82,117` | `84,230` | `12,769.3` | `3.2 MiB` | `83,487` / `12,559.8` / `2.9 MiB` | Parity (different VM CPU) |
+
+  > **Honest comparison note:** No regressions observed across all 6 core microbenchmarks (`-O3`). Because Round 4 ran on an `Intel Xeon Platinum 8581C` devbox VM rather than the earlier `v0.3.0` host hardware, faster wall-clock medians/throughputs reflect CPU/runtime differences and are **not** claimed as `v0.4.0` core algorithmic speedups.

@@ -273,16 +273,13 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
 ### 5.2 Linux Build & `wgpu-native` v29 Discovery (`x86_64-unknown-linux-gnu`, Ubuntu 24.04)
 - Installed build deps via `apt-get`: `clang-19` (`19.1.1`), `libwayland-dev`, `libxkbcommon-dev`, `libxcb1-dev`, `libxcb-randr0-dev`, `libharfbuzz-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libdbus-1-dev`, `mesa-vulkan-drivers` (`lvp_icd.json`), `vulkan-tools`.
 - Downloaded `wgpu-native` `v29.0.1.1` (`wgpu-linux-x86_64-release.zip`, SHA-256 `95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a`) to `$HOME/.local/wgpu-native`.
-- **Reproducible Blood `0.0.25` external-package gap found:** Passing `-I"$HOME/.local/wgpu-native/include"` via `BLOOD_CC` wrapper (`pkg/ui/README.md`'s documented recipe) is **refused** by Blood `0.0.25`'s external-package C include checker:
-  ```text
-  error: native link failed for clot_desktop.main -> target/clot-desktop
-  refused external package `ui` (.../linux/wayland_stubs.c):
-  `/home/antigravity/.local/wgpu-native/include/webgpu/webgpu.h` is outside package root `...`: errno 1
-  ```
-- **Plain `BLOOD_CC=clang-19` build succeeds:** `ok: built clot_desktop.main -> target/clot-desktop` (`ldd` links `libwayland-client`, `libxkbcommon`, `libxcb`, `libxcb-randr`, `libharfbuzz`, `libfontconfig`, `libfreetype`).
-- **Runtime launch without `wgpu-native` (or Wayland/XCB/xkbcommon headers):** After `QA-070` fix (`if runner.open_error_count() > 0 { break }`), `./target/clot-desktop` exits cleanly with `rc=2` on the first window-open failure rather than spinning in `runner.next`; `--help` and `--version` exit `0` without opening `ui.app.Runner`.
-  Message without `wgpu-native`: `ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h and webgpu/wgpu.h on the include path.`
-- **Resolution note:** On Linux workstations/CI with root access to `/usr/local`, installing `wgpu-native` `v29.0.1.1` into `/usr/local/{include,lib}` matches `pkg/ui/package.blood`'s allowlisted `-I/usr/local/include` and `-L/usr/local/lib -Wl,-rpath,/usr/local/lib`. On this remote VM (`antigravity` has `sudo apt-get` only), Linux PNG rendering / interactive window launch is accurately recorded as **`BLOCKED`** rather than bypassed.
+- **Initial wrapper trap (now RESOLVED):** Passing `-I"$HOME/.local/wgpu-native/include"` via a wrapper outside `<prefix>/bin/` (e.g. `$PWD/wgpu-cc`, per `v0.0.25`'s outdated `pkg/ui/README.md`) is refused by Blood `0.0.25`'s external-package C include checker (`outside package root`).
+- **Resolved rootless build (`PR #13452` / `paths.blood` `np_push_cc_prefix_headers`):** Placing the wrapper at **`$HOME/.local/wgpu-native/bin/wgpu-clang`** (no `.sh` suffix) lets **unmodified `blood 0.0.25`** trust `$HOME/.local/wgpu-native/include` with zero `/usr/local` writes!
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`ok`** (`3,520,216` B on Round 2 candidate `f4caf02`); `ldd` resolves `libwgpu_native.so => /home/antigravity/.local/wgpu-native/lib/libwgpu_native.so` (rpath baked in — works without `LD_LIBRARY_PATH`).
+  - **Headless (`DISPLAY="" WAYLAND_DISPLAY=""`):** exits cleanly once with `rc=2` (`2` stderr lines: `ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on` + `clot-desktop: unable to open native window host...`).
+  - **Live `Xvfb :99` + Vulkan `llvmpipe` (`Mesa 25.2.8`):** opens real visible **`1140x760`** X11 window `'Clot — Universal Local AI Model Manager'` (verified via `xdotool`), `RSS ≈ 156 MiB` (official `wgpu-native` v29 default memory block sizes), **`0` stdout, `0` stderr**, exits `rc=124` cleanly on `timeout`.
+- **Plain `BLOOD_CC=clang-19` build (without `wgpu-native`):** still succeeds (`3,434,184` B) and exits `rc=2` headless (`ui linux: built without the wgpu-native v29 renderer...`).
+- **Round 2 `ui.desktop` `.Git` pin (`QA-085`, Option 1):** Because `source: .Blood` enforces `refs/tags/v0.0.25` for `toolchain: "0.0.25"`, `desktop/package.blood` switches **only** `ui.desktop` to `source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3", path: "pkg/ui/desktop" }` (`package.lock` hash `blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`). All 11 other deps remain locked to `v0.0.25` (`427981f4d5a5`). Passes `blood pkg fetch`, `load`, `check`, `lint`, and `85/85` tests on Linux `blood 0.0.25`. Windows `windows-latest` CI run remains pending push.
 
 ### 5.3 Companion Package & Platform Matrix (`pkg/ui` @ `v0.0.25`)
 | Capability | Linux | macOS | Windows |

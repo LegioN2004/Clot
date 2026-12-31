@@ -368,3 +368,22 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - **macOS `arm64` (AppKit/Metal/CoreText):** **`NOT TESTED`**.
   - **Windows `x86_64` (Win32/DComp/D3D12/DirectWrite):** **`NOT TESTED`**.
 
+### Round 2 Remediation (`f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f`, `QA-082`–`QA-086`, 2026-12-31)
+- **Trigger:** QA Round 1 (`origin/agent/qa @ 03849db1731e51062a1431baae2f58958139992a`, verdict **`FAIL`**: `QA-069`–`QA-081` all `CLOSED`; new `QA-082`–`QA-086`).
+- **Fixes Landed:** `QA-082` (skip `run_storage` in `RefreshAll` when no index exists), `QA-083` (retain `error`/`tech_detail`/`.Failed` on cancel-with-error + `AutoQuitCheck`/`should_auto_quit`), `QA-084` (propagate non-`NotFound` stat errors + `identity_only` nearest existing parent snapshot for absent move destinations), `QA-085` Option 1 (`desktop/package.blood` `.Git` pin of `ui.desktop` only to `e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3` / PR `#13413`; `package.lock` `blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`), `QA-086` (`trim_view().is_empty()` in `src/ops.blood`), plus `model_scroll_y` clamping on index updates, stale `rollbacks` clearing on `rollbacks_error`, `ui.lint_layout == 0` assertion, and warning/error `rect_of` assertions.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood pkg fetch` -> **`rc=0`**, `12 verified dependencies`
+  - `blood load .` -> **`rc=0`**, `ok: load`
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=85 executed=84 passed=85 failed=0 skipped=0 refused=0 cached=1`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood load . && blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed**
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,726,304` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,520,216` B (`libwgpu_native.so` linked via baked rpath)
+  - `target/clot-desktop` probes: `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`2` stderr lines), **`DISPLAY=:99 WAYLAND_DISPLAY=""` (no `LD_LIBRARY_PATH`, `timeout 6s`) live `1140x760` X11/Vulkan (`llvmpipe`) window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, `rc=124`, `0` stdout, `0` stderr**.
+- **Updated Per-Platform GUI Status:**
+  - **Linux `x86_64` (`Xvfb :99` + `llvmpipe`):** **`BUILD + LIVE LAUNCH PASS`** (interactive Round 2 QA pending).
+  - **Windows `x86_64`:** **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1; `windows-latest` CI pending push — currently HTTP `403`).
+  - **macOS `arm64` / Linux `arm64` GUI:** **`NOT TESTED`**.

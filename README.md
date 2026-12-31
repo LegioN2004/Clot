@@ -111,8 +111,16 @@ blood build clot.main --release --opt 3 -o target/clot
 blood pkg fetch
 
 # Build the native desktop binary (requires platform GUI deps below)
-# Linux (with clang-19 and wgpu-native v29 installed in /usr/local/{include,lib}):
-BLOOD_CC=clang-19 blood build clot_desktop.main -o target/clot-desktop
+# Linux rootless wgpu-native v29.0.1.1 (no /usr/local write required; Blood 0.0.25 trusts $prefix/include
+# when the clang wrapper sits inside $prefix/bin/ — upstream docs PR #13452):
+#   Download wgpu-linux-x86_64-release.zip (v29.0.1.1, SHA-256:
+#   95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a) into $HOME/.local/wgpu-native
+#   Create $HOME/.local/wgpu-native/bin/wgpu-clang (no .sh suffix):
+#     #!/bin/sh
+#     prefix="$HOME/.local/wgpu-native"
+#     exec clang-19 -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+#   chmod +x "$HOME/.local/wgpu-native/bin/wgpu-clang"
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop
 
 # Inspect CLI options or run isolated against synthetic/custom config & index paths:
 ./target/clot-desktop --help
@@ -120,17 +128,17 @@ BLOOD_CC=clang-19 blood build clot_desktop.main -o target/clot-desktop
 ./target/clot-desktop --config /path/to/config.json --index /path/to/index.json
 
 # Run full workspace checks & headless GUI + core tests (no display/GPU required)
-BLOOD_CC=clang-19 blood check
-BLOOD_CC=clang-19 blood lint clot_desktop
-BLOOD_CC=clang-19 blood test --timeout 120
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood check
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood lint clot_desktop
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood test --timeout 120
 ```
 
-| Platform | Runtime / Build Deps | Status (`feature/desktop-gui`) |
+| Platform | Runtime / Build Deps | Status (`feature/desktop-gui` @ `f4caf02`) |
 |---|---|---|
-| Linux `x86_64` (this VM, no `/usr/local` write) | `clang-19+`, Vulkan driver, `wgpu-native` v29 (in `/usr/local/{include,lib}`), Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided), and Blood UI `0.0.25` has no text clipboard API (manual selectable copy field provided). | **`BUILD PASS`** (without `wgpu-native`; exits cleanly with `rc=2` on unavailable native window host), **`LAUNCH`/`INTERACTIVE`: `BLOCKED`** (Blood `0.0.25` refuses custom `-I` outside external `ui` package root; see `docs/BLOOD-RESEARCH.md` §5.2) |
-| Linux `x86_64`/`arm64` (with `/usr/local` `wgpu-native` v29) | Same as above + `libwgpu_native.so` on rpath/linker path | **`NOT TESTED`** (external QA) |
+| Linux `x86_64` (this VM, `Xvfb :99` + `llvmpipe`) | `clang-19+`, `mesa-vulkan-drivers`, rootless `wgpu-native` `v29.0.1.1` via `$prefix/bin/wgpu-clang`, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided), Blood UI `0.0.25` has no text clipboard API (manual selectable copy field provided), and `FieldSpec` has no Enter/submit callback (`inspect_path` uses the Inspect button). | **`BUILD + LIVE LAUNCH PASS`** (`3,520,216` B, `libwgpu_native.so` linked via rpath, `1140x760` X11/Vulkan window verified via `xdotool`, `0` stderr; headless `rc=2`). Interactive QA Round 2 pending. |
+| Linux `x86_64`/`arm64` (desktop / `/usr/local` `wgpu-native` v29) | Same as above + `libwgpu_native.so` on rpath/linker path | **`NOT TESTED`** (external QA) |
 | macOS `arm64` | Xcode CLT 16.3+ (AppKit/Metal/CoreText; native folder picker supported) | **`NOT TESTED`** (external QA) |
-| Windows `x86_64` | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported) | **`NOT TESTED`** (external QA) |
+| Windows `x86_64` | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported) | **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `anomalyco/blood` `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push) |
 
 ---
 

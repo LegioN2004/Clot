@@ -23,19 +23,27 @@
 
 | Gate / Platform | Command / Env | Status |
 |---|---|---|
-| Workspace type/effect check | `BLOOD_CC=clang-19 blood check` | **`PASS`** (`ok: check`) |
-| Desktop lint (`{"lexicon": true}`) | `BLOOD_CC=clang-19 blood lint clot_desktop` | **`PASS`** (`ok: 0 lint findings`) |
-| Core lint (`{"lexicon": true}`) | `BLOOD_CC=clang-19 blood lint clot` | **`PASS`** (`0` err/warn, `7` pre-existing advice) |
-| Full workspace tests | `BLOOD_CC=clang-19 blood test --timeout 120` | **`PASS`** (`83/83`: `77` core + `6` desktop) |
-| VM property tests | `BLOOD_CC=clang-19 blood test --engine vm -k "(VM)"` | **`PASS`** (`3/3`, `cases=8` each) |
+| Workspace type/effect check | `BLOOD_DB="$HOME/.cache/blood-builder" blood check` | **`PASS`** (`ok: check`) |
+| Desktop lint (`{"lexicon": true}`) | `blood lint clot_desktop` | **`PASS`** (`ok: 0 lint findings`) |
+| Core lint (`{"lexicon": true}`) | `blood lint clot` | **`PASS`** (`0` err/warn, `7` pre-existing advice) |
+| Full workspace tests | `blood test --timeout 120` | **`PASS`** (`85/85`: `84` executed, `1` cached; `0` failed/skipped/refused) |
+| VM property tests | `blood test --engine vm -k "(VM)"` | **`PASS`** (`3/3`, `cases=8` each) |
 | Standalone CLI build | `blood build clot.main --release --opt 3 -o target/clot` | **`PASS`** (`2,726,304` B, `0.3.2`, `ldd`: `libc.so.6` only) |
-| Phase 0 suite | `(cd phase0 && blood check && blood lint && blood test)` | **`PASS`** (`19/19`, `0` lint findings) |
-| **Linux `x86_64` GUI (this VM)** | `BLOOD_CC=clang-19 blood build clot_desktop.main` | **`BUILD PASS`** (`3,434,184` B, without `wgpu-native`); `--help`/`--version` `rc=0`, bad/empty flags `rc=2`, headless launch exits **cleanly once** with `rc=2` (`QA-070` fixed); **`LAUNCH`/`INTERACTIVE`: `BLOCKED`** (Blood `0.0.25` refuses `-I$HOME/.local/wgpu-native/include` outside external `ui` package root — `docs/BLOOD-RESEARCH.md` §5.2) |
-| **Linux GUI (with `/usr/local` `wgpu-native` v29)** | Install `wgpu-native` `v29.0.1.1` to `/usr/local/{include,lib}` | **`NOT TESTED`** (external QA) |
+| Phase 0 suite | `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood load . && blood check && blood lint && blood test)` | **`PASS`** (`19/19`, `0` lint findings) |
+| **Linux `x86_64` GUI (this VM, `Xvfb :99` + `llvmpipe`)** | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | **`BUILD + LIVE LAUNCH PASS`** (`3,520,216` B, `libwgpu_native.so` linked via baked rpath; `--help`/`--version` `rc=0`, `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2`, `DISPLAY=:99` live `1140x760` window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, `rc=124`, `0` stderr). Interactive Round 2 QA pending. |
+| **Linux GUI (desktop / `/usr/local` `wgpu-native` v29)** | Same recipe or `/usr/local/{include,lib}` | **`NOT TESTED`** (external QA) |
 | **macOS `arm64` GUI** | Xcode CLT 16.3+ (AppKit/Metal/CoreText) | **`NOT TESTED`** (external QA) |
-| **Windows `x86_64` GUI** | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite) | **`NOT TESTED`** (external QA) |
+| **Windows `x86_64` GUI** | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite) | **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push) |
 
-### Section 32 (`origin/agent/qa @ f5eb480`) Remediation Summary (`QA-069`–`QA-081`)
+### Code Candidate `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` — Round 2 Remediation (`QA-082`–`QA-086`, `origin/agent/qa @ 03849db1731e51062a1431baae2f58958139992a`)
+- **`QA-082` (MEDIUM):** `RefreshAll` skips `run_storage` when `try_load_index` returns no index (or failed), keeping the friendly onboarding notice on fresh launches instead of a red `Storage error: not found`.
+- **`QA-083` (MEDIUM):** `apply_worker_outcome` retains `error`, `tech_detail`, and `.Failed` status when `o.cancelled && o.error.is_some()`; `AutoQuitCheck` + `should_auto_quit` blocks `.PollWorker` auto-quit whenever `outcome.error.is_some()`.
+- **`QA-084` (LOW):** `capture_preview_snapshots_mode` propagates non-`NotFound` stat errors (`PreviewShare`/`PreviewMove` surface them explicitly) and snapshots the nearest existing parent directory (`stat_follow_os`, `identity_only`) for absent move destinations so retargeted symlinked parents invalidate previews.
+- **`QA-085` (MEDIUM — Option 1):** Switched **only** `ui.desktop` in `desktop/package.blood` to `source: .Git` pinned to `e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3` (upstream PR `#13413` dropping `<wchar.h>` from `win/desktop_win.c`; 0 direct `__asm__` tokens) and re-locked `package.lock` (`blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`); other 11 deps remain at `v0.0.25`. Live Windows CI run pending push (currently blocked by HTTP `403`).
+- **`QA-086` (LOW):** `src/ops.blood` uses `trim_view().is_empty()` in `validate_non_empty_opt` and `validate_non_empty_paths` so whitespace-only `--config`/`--index`/`--path` fail `InvalidConfig` without creating files.
+- **Polish:** Clamped `model_scroll_y` on index updates, cleared stale `rollbacks` when `rollbacks_error` arrives without a fresh list, asserted `ui.lint_layout` `findings.len() == 0` (note: default config; `check_viewport_read` is `false`), and asserted `rect_of` for `sh_pw_0`, `mv_pw_0`, and `rb_err_row`. Note: `ui.FieldSpec` in `ui` `0.0.25` has no Enter/submit callback, so `inspect_path` remains explicit-button triggered.
+
+### Earlier Round — Section 32 (`origin/agent/qa @ f5eb480`) Remediation Summary (`QA-069`–`QA-081`, all verified `CLOSED` in `03849db`)
 - **`QA-069` (CRITICAL):** `SelectModel` clears stale `move_preview` on source change; `build_job_request` freezes `sp.options`/`mp.options` for `ApplyShare`/`ApplyMove`.
 - **`QA-070` (HIGH):** `run_desktop` breaks immediately on `runner.open_error_count() > 0` and exits `rc=2` once (verified live with `DISPLAY="" WAYLAND_DISPLAY=""`).
 - **`QA-071` (HIGH):** `PreviewFingerprint` tracks `existed`/`follow`; `PreviewMove` snapshots both source (`stat_follow_os`) and destination (`stat_os`) paths, rejecting newly created files/dangling symlinks.

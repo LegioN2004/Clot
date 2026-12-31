@@ -51,4 +51,4 @@
 - Debian/Ubuntu GUI dev packages (`clang-19`, Wayland/XCB/xkbcommon/HarfBuzz/Fontconfig/FreeType/DBus/Mesa Vulkan) installed on this Linux VM via `sudo apt-get`.
 - Builder Blood store at `$HOME/.cache/blood-builder`; shared pkg cache at `$HOME/.cache/blood/v1/pkgs`.
 - Gitignored build output `target/clot-desktop` (`3,434,184` B) exists locally.
-- Zero uncommitted source/test/CI edits; docs-only Round 1 commit pushed to `origin feature/desktop-gui`.
+- Zero uncommitted source/test/CI edits; docs-only Round 1 commits are **local-only** on `feature/desktop-gui` (`git push` returned HTTP `403` for both `ModelVault.git` and `Clot.git`; report to Coordinator).

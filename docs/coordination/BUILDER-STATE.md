@@ -12,7 +12,7 @@
   - `package.lock`: `12` verified deps at `anomalyco/blood` commit `427981f4d5a53da52eaa1f70b75170bd23c2de46` (`refs/tags/v0.0.25`)
   - Local Blood store: `$HOME/.cache/blood-builder` (`BLOOD_DB` env verified working; created `k2-cache` and `k2-objects`). External package cache remains shared at `$HOME/.cache/blood/v1/pkgs`.
 - **Last Completed Task:** Round 1 investigation, Linux `apt-get` native GUI dev package setup (`clang-19` + Wayland/XCB/xkbcommon/HarfBuzz/Fontconfig/FreeType/DBus/Mesa Vulkan), `clot-desktop` build & timeout-bounded launch probes, offline standalone `clot` CLI independence verification, Windows CI run `52898187012` root-cause analysis, upstream `anomalyco/blood` `v0.0.25`–`v0.0.28` + `HEAD` inspection, and coordination state creation.
-- **Current Task / Status:** `READY_FOR_COORDINATOR_ROUND_2` (docs-only Round 1 commit staged/pushed on `feature/desktop-gui`; awaiting Coordinator direction + active QA verdict on `9b972f06f681566ec7bbf4b58f9266697c968fb1`).
+- **Current Task / Status:** `READY_FOR_COORDINATOR_ROUND_2` (docs-only Round 1 commits created locally on `feature/desktop-gui`; `git push` blocked by HTTP `403`; awaiting Coordinator direction + active QA verdict on `9b972f06f681566ec7bbf4b58f9266697c968fb1`).
 - **Next Action:** Await Coordinator direction on Round 2:
   1. Choose Windows CI remediation option for upstream `anomalyco/blood#214` (fixed post-`v0.0.28` in `e6c42ddbd582`).
   2. Decide whether to test rootless `wgpu-native` `v29.0.1.1` via `$prefix/bin/wgpu-clang` (`paths.blood` `np_push_cc_prefix_headers`, already present in `blood 0.0.25`!) for Linux headless Vulkan PNG rendering.
@@ -76,4 +76,4 @@
 - **Production/test/CI diff vs `9b972f06f681566ec7bbf4b58f9266697c968fb1`:** None (docs-only Round 1 commit).
 - **Local untracked/ignored artifacts:** `target/clot-desktop` (gitignored). Standalone temp dirs removed.
 - **Background processes:** None running.
-- **Push status:** Pushed to `origin feature/desktop-gui` (exact docs commit SHA reported to Coordinator; a commit cannot record its own SHA).
+- **Push status:** **`BLOCKED (HTTP 403)` — local-only ahead of `origin/feature/desktop-gui`.** Both `git push origin feature/desktop-gui` (`ModelVault.git`) and `git push https://github.com/LegioN2004/Clot.git feature/desktop-gui` returned `403 Permission denied to LegioN2004`, while `gh api repos/LegioN2004/Clot` reports `permissions.push=true`. Do not bypass credentials; report to Coordinator so user/Coordinator can push or update git auth/remote.

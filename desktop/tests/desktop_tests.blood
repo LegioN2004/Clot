@@ -752,6 +752,36 @@ test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error ret
         let stale_reason = clot_desktop.check_preview_fresh(snaps.view_of())
         assert stale_reason is .Some(msg) && msg.contains("parent directory")
     }
+
+    // QA-087 & QA-088 helpers: middle truncation preserves basename, GUI preview text omits CLI flags.
+    let long_p = "/home/antigravity/very/deeply/nested/local/ai/models/directory/llama-3.1-8b-instruct-q4_k_m.gguf"
+    let trunc_p = clot_desktop.middle_truncate_path(long_p, 64)
+    assert trunc_p.contains("...")
+    assert trunc_p.ends_with("llama-3.1-8b-instruct-q4_k_m.gguf")
+    assert trunc_p.len() < long_p.len()
+    let short_p = "/tmp/a.gguf"
+    assert clot_desktop.middle_truncate_path(short_p, 64) == short_p
+    let gui_rsn = clot_desktop.format_share_reason_gui("dry-run (pass --apply or --yes to execute)")
+    assert !gui_rsn.contains("--apply")
+    assert gui_rsn.contains("Apply Share")
+
+    // Verify Models tab with long path renders cleanly at 800x540 with 0 default lint_layout findings.
+    let st_long = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: [sample_entry("llama-3.1-8b", long_p, .LlamaCpp, 4_500_000_000)],
+            diagnostics: [],
+        }),
+    }
+    let wl = ui.Scene.open<clot_desktop.Msg>(2048, 800.0, 540.0)
+    let shl = ui.FakeShell {}
+    let _ = wl.step_with(st_long, mut shl, ui.OutlineText {}, draw_wrapper)
+    let lf_long = ui.lint_layout(wl, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 800.0, 540.0) })
+    assert lf_long.len() == 0
 }
 
 

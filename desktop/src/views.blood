@@ -19,6 +19,27 @@ priv fn draw_kv(mut v: ui.View<Msg>, key: str, label: str, val: str, muted: ui.S
     }
 }
 
+priv fn draw_bordered_field(
+    mut v: ui.View<Msg>,
+    key: str,
+    hint: str,
+    value: str,
+    t: ui.Theme,
+    fill: ui.Color,
+    on_change: (move str) -> Msg,
+) {
+    let field_st = v.style(ui.Style {
+        bg: .Some(fill)
+        pad: ui.Insets.xy(8.0, 2.0)
+        radius: 6.0
+        border_w: 1.0
+        border: .Some(t.border)
+    })
+    v.row("${key}_box", ui.Box { w: .Fill, style: field_st, align: .Center }) { mut v =>
+        v.field(key, hint, value, ui.FieldSpec {}, on_change)
+    }
+}
+
 priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
     let t = theme_palette(s)
     let th = active_theme(s)
@@ -74,7 +95,7 @@ priv fn draw_banners(s: AppState, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "btn_dismiss", "Dismiss", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .DismissNotice)
             }
             if s.show_tech_detail && !s.tech_detail.is_empty() {
-                v.field("tech_copy", "Technical error details", s.tech_detail, ui.FieldSpec {}, { move _ => .Noop })
+                draw_bordered_field(mut v, "tech_copy", "Technical error details", s.tech_detail, t, t.bg, { move _ => .Noop })
             }
         }
     } else if !s.notice.is_empty() {
@@ -89,7 +110,7 @@ priv fn draw_banners(s: AppState, mut v: ui.View<Msg>) {
     if !s.last_copied.is_empty() {
         v.row("copy_box", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.label("Manual copy (Ctrl+C/Cmd+C):")
-            v.field("copy_field", "Copy text field", s.last_copied, ui.FieldSpec {}, { move _ => .Noop })
+            draw_bordered_field(mut v, "copy_field", "Copy text field", s.last_copied, t, t.surface, { move _ => .Noop })
         }
     }
 }
@@ -103,10 +124,10 @@ priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
     let row_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(10.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(t.border), hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06)) })
     let sel_st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.14)), pad: ui.Insets.xy(10.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(t.accent) })
 
-    v.col("models_tab", ui.Box { gap: 10.0 }) { mut v =>
+    v.col("models_tab", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         // Controls row: search, filter, sort, hashed scan
         v.row("model_controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.field("search_input", "Search models by name, path, or format", s.search, ui.FieldSpec {}, { move q => .SetSearch(move q) })
+            draw_bordered_field(mut v, "search_input", "Search models by name, path, or format", s.search, t, t.surface, { move q => .SetSearch(move q) })
             ui.kit.button(mut v, "btn_scan_hash", "Scan + Hash", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .StartScanHashed)
         }
         v.row("model_filters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -177,18 +198,19 @@ priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
                         ui.kit.button(mut v, "btn_pg_dn", "Next", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: clamped_y >= max_y }, th, .ScrollModels(256))
                     }
                 }
-                v.list("models_vlist", ui.Box { h: .Fixed(MODEL_LIST_VIEW_HEIGHT_PT) }, at) { mut v =>
+                v.list("models_vlist", ui.Box { h: .Fill }, at) { mut v =>
                     for ri in at.first..at.end {
                         if ri >= n { break }
                         let e = idx.entries[indices[ri]]
                         let is_sel = match s.selected_path { .Some(sp) => sp == e.path, .None => false }
                         let st = if is_sel { sel_st } else { row_st }
                         let kind_lbl = entry_kind_badge(e)
-                        v.row_ix(ri, ui.Box { h: .Fixed(58.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+                        let disp_path = middle_truncate_path(e.path, 72)
+                        v.row_ix(ri, ui.Box { h: .Fixed(76.0), gap: 8.0, align: .Center, style: st }) { mut v =>
                             v.on_click(.SelectModel(e.path.clone()))
-                            v.col("mc_$ri", ui.Box { gap: 2.0 }) { mut v =>
+                            v.col("mc_$ri", ui.Box { gap: 3.0 }) { mut v =>
                                 v.label(e.model_name)
-                                v.text("mp_$ri", e.path, muted)
+                                v.text("mp_$ri", disp_path, muted)
                             }
                             v.space()
                             ui.kit.badge(mut v, "eng_$ri", clot.model.EngineKind.label(e.engine), .Neutral, th)
@@ -218,10 +240,10 @@ priv fn draw_details_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(14.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
 
-    v.col("details_tab", ui.Box { gap: 10.0 }) { mut v =>
+    v.col("details_tab", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.row("inspect_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             // Editing the path updates draft input only; Inspect button triggers the worker (QA-075).
-            v.field("inspect_path", "Model path, package directory, or blake3:<hex>", s.inspect_target, ui.FieldSpec {}, { move p => .SetInspectTarget(move p) })
+            draw_bordered_field(mut v, "inspect_path", "Model path, package directory, or blake3:<hex>", s.inspect_target, t, t.surface, { move p => .SetInspectTarget(move p) })
             ui.kit.button(mut v, "btn_inspect_run", "Inspect", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartInspectSelected)
             if !s.inspect_target.is_empty() {
                 ui.kit.button(mut v, "btn_copy_path", "Copy Path", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .CopyText(s.inspect_target.clone()))
@@ -248,14 +270,14 @@ priv fn draw_details_tab(s: AppState, mut v: ui.View<Msg>) {
                 v.label(ie)
             }
         } else if !s.inspect_text.is_empty() {
-            v.col("inspect_out_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+            v.col("inspect_out_card", ui.Box { h: .Fill, gap: 6.0, style: card_st }) { mut v =>
                 v.row("io_hdr", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     v.label("Format & Memory Estimate Details")
                     v.space()
                     ui.kit.button(mut v, "btn_copy_inspect", "Copy Report", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, th, .CopyText(s.inspect_text.clone()))
                 }
                 v.text("io_note", "Memory estimates reflect explicit assumptions (default ctx/4096, F16 KV, batch 512) and unaudited pre-alpha checksums.", muted)
-                v.scroll("inspect_scroll", ui.Box { h: .Fixed(260.0), gap: 2.0 }) { mut v =>
+                v.scroll("inspect_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                     let lines = s.inspect_text.lines()
                     for li in 0..lines.len() {
                         v.text("il_$li", lines[li], ui.StyleId.none())
@@ -277,7 +299,7 @@ priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
 
-    v.col("dups_tab", ui.Box { gap: 10.0 }) { mut v =>
+    v.col("dups_tab", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.row("dups_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.button(mut v, "btn_run_dups", "Find Verified Duplicates", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartDuplicates)
             ui.kit.button(mut v, "btn_dups_to_ops", "Open Share / Move", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .SelectTab(NavTab.index(.Operations)))
@@ -295,7 +317,7 @@ priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
                 draw_kv(mut v, "ds_skip", "Skipped changed mid-scan", "${dr.skipped_changed_files}", muted)
                 v.text("ds_note", "Note: logical_upper_bound does not measure APFS/Btrfs/ZFS CoW clone extents; actual freed space may be lower.", muted)
             }
-            v.scroll("dups_scroll", ui.Box { h: .Fixed(300.0), gap: 8.0 }) { mut v =>
+            v.scroll("dups_scroll", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
                 if dr.duplicate_groups.len() == 0 {
                     v.label("No byte-identical duplicate copies found.")
                 }
@@ -339,12 +361,12 @@ priv fn draw_storage_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
 
-    v.col("storage_tab", ui.Box { gap: 10.0 }) { mut v =>
+    v.col("storage_tab", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.row("st_actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.button(mut v, "btn_verify", "Verify All Indexed", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartVerify)
             ui.kit.button(mut v, "btn_st_refresh", "Refresh Diagnostics", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .RefreshAll)
         }
-        v.scroll("storage_scroll", ui.Box { h: .Fixed(380.0), gap: 10.0 }) { mut v =>
+        v.scroll("storage_scroll", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
             if s.storage is .Some(st) {
                 v.col("st_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
                     v.label("Storage Summary")
@@ -419,7 +441,7 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
 
-    v.scroll("ops_scroll", ui.Box { h: .Fixed(420.0), gap: 12.0 }) { mut v =>
+    v.scroll("ops_scroll", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         // --- Share section ---
         v.col("share_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
             v.label("Safe Share (Cross-Engine Deduplication)")
@@ -430,7 +452,7 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                 ui.kit.switch_compact(mut v, "sw_sh_mut", "Allow mutable alias", s.share_allow_mutable_alias, .ToggleShareAllowMutable, th)
                 ui.kit.switch_compact(mut v, "sw_sh_sr", "Allow symlink replace", s.share_allow_symlink_replace, .ToggleShareAllowSymlinkReplace, th)
             }
-            v.field("sh_b3", "Optional BLAKE3 digest filter", s.share_blake3_filter, ui.FieldSpec {}, { move q => .SetShareBlake3(move q) })
+            draw_bordered_field(mut v, "sh_b3", "Optional BLAKE3 digest filter", s.share_blake3_filter, t, t.bg, { move q => .SetShareBlake3(move q) })
             v.row("sh_btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 ui.kit.button(mut v, "btn_sh_prev", "Preview Share (Dry-Run)", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .PreviewShare)
                 let can_apply = !busy && s.share_preview.is_some()
@@ -449,7 +471,8 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                 }
                 for ai in 0..sp.plan.actions.len() {
                     let a = sp.plan.actions[ai]
-                    v.text("sh_pa_$ai", "[${a.status}:${a.method}] ${a.duplicate_path} -> ${a.canonical_path} (${a.reason})", muted)
+                    let gui_reason = format_share_reason_gui(a.reason)
+                    v.text("sh_pa_$ai", "[${a.status}:${a.method}] ${a.duplicate_path} -> ${a.canonical_path} ($gui_reason)", muted)
                 }
             }
         }
@@ -458,8 +481,8 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
         v.col("move_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
             v.label("Safe Move (Relocate Model or Split-Shard Group)")
             v.text("mv_desc", "Same-FS link+remove (non-clobbering unless Force) or EXDEV 2-phase copy + BLAKE3 re-read verify + commit.", muted)
-            v.field("mv_src", "Source path", s.move_src_input, ui.FieldSpec {}, { move p => .SetMoveSrc(move p) })
-            v.field("mv_dst", "Destination path or directory", s.move_dst_input, ui.FieldSpec {}, { move p => .SetMoveDst(move p) })
+            draw_bordered_field(mut v, "mv_src", "Source path", s.move_src_input, t, t.bg, { move p => .SetMoveSrc(move p) })
+            draw_bordered_field(mut v, "mv_dst", "Destination path or directory", s.move_dst_input, t, t.bg, { move p => .SetMoveDst(move p) })
             v.row("mv_toggles", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 ui.kit.switch_compact(mut v, "sw_mv_force", "Force overwrite", s.move_force, .ToggleMoveForce, th)
                 ui.kit.switch_compact(mut v, "sw_mv_bh", "Break hard-link", s.move_break_hardlink, .ToggleMoveBreakHardlink, th)
@@ -546,7 +569,7 @@ priv fn draw_settings_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
 
-    v.scroll("settings_scroll", ui.Box { h: .Fixed(420.0), gap: 10.0 }) { mut v =>
+    v.scroll("settings_scroll", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.col("cfg_paths_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
             draw_kv(mut v, "cp_cfg", "Config file", s.config_path, muted)
             draw_kv(mut v, "cp_idx", "Index file", s.index_path, muted)
@@ -556,7 +579,7 @@ priv fn draw_settings_tab(s: AppState, mut v: ui.View<Msg>) {
         v.col("cfg_dirs_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
             v.label("Configured Scan Directories (removing does not delete model files)")
             v.row("add_dir_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.field("add_dir_input", "Directory path to scan", s.add_dir_input, ui.FieldSpec {}, { move p => .SetAddDirInput(move p) })
+                draw_bordered_field(mut v, "add_dir_input", "Directory path to scan", s.add_dir_input, t, t.bg, { move p => .SetAddDirInput(move p) })
                 ui.kit.button(mut v, "btn_pick_folder", "Browse...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: busy }, th, .PickFolder)
                 ui.kit.button(mut v, "btn_add_dir", "Add Folder", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy || s.add_dir_input.trim_view().is_empty() }, th, .AddConfiguredDir)
             }
@@ -584,11 +607,11 @@ priv fn draw_settings_tab(s: AppState, mut v: ui.View<Msg>) {
 
         v.col("cfg_overrides_card", ui.Box { gap: 8.0, style: card_st }) { mut v =>
             v.label("Engine Root Overrides & Ignore Patterns")
-            v.field("ov_ollama", "Ollama models dir (optional)", s.settings_ollama_dir, ui.FieldSpec {}, { move p => .SetOllamaDir(move p) })
-            v.field("ov_lms", "LM Studio models dir (optional)", s.settings_lmstudio_dir, ui.FieldSpec {}, { move p => .SetLmStudioDir(move p) })
-            v.field("ov_hf", "Hugging Face cache dir (optional)", s.settings_hf_dir, ui.FieldSpec {}, { move p => .SetHfDir(move p) })
-            v.field("ov_lcpp", "llama.cpp models dir (optional)", s.settings_llamacpp_dir, ui.FieldSpec {}, { move p => .SetLlamaCppDir(move p) })
-            v.field("ov_ign", "Ignore patterns (comma-separated globs)", s.settings_ignore, ui.FieldSpec {}, { move p => .SetIgnorePatterns(move p) })
+            draw_bordered_field(mut v, "ov_ollama", "Ollama models dir (optional)", s.settings_ollama_dir, t, t.bg, { move p => .SetOllamaDir(move p) })
+            draw_bordered_field(mut v, "ov_lms", "LM Studio models dir (optional)", s.settings_lmstudio_dir, t, t.bg, { move p => .SetLmStudioDir(move p) })
+            draw_bordered_field(mut v, "ov_hf", "Hugging Face cache dir (optional)", s.settings_hf_dir, t, t.bg, { move p => .SetHfDir(move p) })
+            draw_bordered_field(mut v, "ov_lcpp", "llama.cpp models dir (optional)", s.settings_llamacpp_dir, t, t.bg, { move p => .SetLlamaCppDir(move p) })
+            draw_bordered_field(mut v, "ov_ign", "Ignore patterns (comma-separated globs)", s.settings_ignore, t, t.bg, { move p => .SetIgnorePatterns(move p) })
             ui.kit.button(mut v, "btn_save_cfg", "Save Settings Atomically", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .SaveSettings)
             for wi in 0..s.config_warnings.len() {
                 v.text("cw_$wi", "[warn] ${s.config_warnings[wi]}", muted)

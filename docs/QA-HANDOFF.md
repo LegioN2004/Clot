@@ -2,13 +2,39 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `9b972f06f681566ec7bbf4b58f9266697c968fb1` (`v0.4.0` Native Desktop GUI — Blood UI, Round 1 Re-QA)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–33)  
+**Reviewed Target:** `feature/desktop-gui` @ `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` (docs `22e92441259233aa408be9f676a51006e6c0d57a`, `v0.4.0` Round 2)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–34)  
 **Date:** 2026-12-31  
 
 ---
 
-## 0. `v0.4.0` Round 1 Re-QA (`feature/desktop-gui` @ `9b972f0`) — **`FAIL`** *(0 Critical/High; 3 Medium `QA-082`/`QA-083`/`QA-085` + 2 Low `QA-084`/`QA-086`)*
+## 0. `v0.4.0` Round 2 Re-QA & Live `Xvfb :99` / Vulkan Audit (`f4caf02` / `22e9244`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`f4caf02` / `22e9244`, see `docs/QA-REPORT.md` Section 34):**
+  - **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`, rootless `wgpu-native v29.0.1.1`):** **`PASS`** (**`BUILD PASS`**, **`LAUNCH PASS`**, **`INTERACTIVE TEST PASS`**) — `85/85` tests, `3/3` VM, `19/19` `phase0`, `2/2` `QA-SEC34` overlay, `0` `clot_desktop` lint findings, standalone `clot` `2,726,304` B (`libc.so.6` only), `clot-desktop` `3,520,216` B (baked rpath, `WM_DELETE_WINDOW` exits `rc=0` in `107 ms`, `0` stderr), 14 live screenshots visually audited across all 6 tabs, light theme, narrow `800x540`, `Browse...` fallback, and dry-run Share preview (no mutation).
+  - **Windows `x86_64`:** **`BLOCKED` (`QA-085` Option 1 awaiting push + live `windows-latest` CI)** — `ui.desktop` `.Git` pin `e6c42ddbd582` verified clean (`0` `<wchar.h>`, `0` `__asm__`, other `11` deps @ `427981f4d5a5`, `ci.yml` untouched), **but Windows CI has not run yet** due to HTTP `403`.
+  - **macOS `arm64` / desktop Linux GPU / Wayland:** **`NOT TESTED`**.
+  - **Overall `v0.4.0` Release Verdict:** **`BLOCKED`** until HTTP `403` push resolves, `windows-latest` CI passes on `f4caf02+`, and external macOS/Windows/Linux-desktop checks complete.
+
+### Finding Summary (`QA-069`–`QA-089`)
+- **Closed:** `QA-069`–`QA-084`, `QA-086` (all Critical, High, and Round 1 Linux-verifiable Medium/Low items).
+- **Blocked (Awaiting Windows CI):** `QA-085` (MEDIUM — `ui.desktop` `.Git` @ `e6c42ddbd582`).
+- **Open Non-Blocking Low Polish / Core Estimate Bugs (found live):**
+  1. **`QA-087` (LOW — `desktop/src/views.blood:187`):** Fixed `58pt` `Models` row height clips wrapped 2-line paths (`3` lines total) at `1140x760` and `800x540`. Raise row height (`74–80pt`) or single-line middle-truncate paths.
+  2. **`QA-088` (LOW — `desktop/src/views.blood:164,258,298,347,422,549`):** Hardcoded `h: .Fixed(260..420)` scroll containers waste ~150–180pt at `1140x760` and slice `Preview Move`/`Apply Move`, `Doctor status`, and `Save Settings`. Also style `search_input`/`inspect_path` with an inset border and replace CLI flag text `(pass --apply or --yes to execute)` in GUI preview actions.
+  3. **`QA-089` (LOW — pre-existing core `src/migrate.blood` `run_share`):** `Preview Share` sums `8.18 KiB` across 2 hard-linked paths sharing one `4.09 KiB` inode (`Duplicates` correctly reports `4.09 KiB`). Deduplicate `total_saved_bytes` by source `FileIdKey`.
+- **Minor Doc Nit:** `BUILDER-STATE.md`/`SESSION-HANDOFF.md` cite `origin/agent/qa @ 03849db` (local-only due to HTTP `403`).
+
+### Builder / Coordinator Next Actions
+1. Resolve git push HTTP `403` to push `feature/desktop-gui` (`f4caf02+`) and `agent/qa` and run live **`windows-latest` CI** for `QA-085`.
+2. *(Optional, before tagging `v0.4.0`)* Fix `QA-087` (row height), `QA-088` (flexible scroll heights + field borders + GUI dry-run copy), and `QA-089` (inode-deduped `share` preview savings).
+3. Request external interactive macOS `arm64`, Windows `x86_64`, and native Linux desktop tests once Windows CI is green.
+
+---
+
+### 0.0b Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 1 Re-QA (`feature/desktop-gui` @ `9b972f0`) — **`FAIL`** *(0 Critical/High; 3 Medium `QA-082`/`QA-083`/`QA-085` + 2 Low `QA-084`/`QA-086`)*
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

@@ -1,0 +1,241 @@
+namespace clot_desktop.tests
+
+// Independent QA Section 34 Round 2 adversarial test overlay for Clot v0.4.0 candidate f4caf02/22e9244.
+// Saved on agent/qa as qa/sec34_round2_probes_tests.blood; adapts Section 33 overlay for the
+// QA-084 signature change (`capture_preview_snapshots*` now returns `fails { ClotError }`).
+
+priv fn qa34_make_gguf(arch: str, payload_len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256 + payload_len)
+    b.push_str("GGUF")
+    b.push_u32_le(3u32)
+    b.push_u64_le(0u64)
+    b.push_u64_le(1u64)
+    let key = "general.architecture"
+    b.push_u64_le(key.len())
+    b.push_str(key)
+    b.push_u32_le(8u32)
+    b.push_u64_le(arch.len())
+    b.push_str(arch)
+    while (b.len() % 32) != 0 {
+        b.push_byte(0u8)
+    }
+    for _i in 0..payload_len {
+        b.push_byte(0x5au8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn qa34_space() -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
+        available: true,
+        total_bytes: 500_000_000_000,
+        free_bytes: 250_000_000_000,
+        available_bytes: 200_000_000_000,
+    }
+}
+
+priv fn qa34_entry(name: str, path: str, eng: clot.model.EngineKind, size: u64) -> clot.model.ModelEntry {
+    clot.model.ModelEntry {
+        id: name.clone(),
+        path: path.clone(),
+        model_name: name.clone(),
+        engine: eng,
+        extra_engines: [],
+        format: .Gguf,
+        size_bytes: size,
+        modified_ns: 1_000_000,
+        changed_ns: 1_000_000,
+        identity: clot.model.FileIdentity { dev: 1, inode_low: size, inode_high: 0, nlink: 1 },
+        is_symlink: false,
+        blake3: .None,
+        sha256: .None,
+        expected_sha256: .None,
+        gguf: .None,
+        gguf_invalid: false,
+    }
+}
+
+priv fn qa34_run_job(req: clot_desktop.JobRequest, cancel_requested: bool) -> clot_desktop.WorkerOutcome needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    clot.fs.StorageInfo,
+    std.sys.Random,
+} {
+    let slot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot { cancel_requested })
+    defer std.sync.Shared.release_mutex(move slot)
+    clot_desktop.execute_job_with_slot(req, slot)
+}
+
+test "QA-SEC34-082-083 fresh RefreshAll, corrupt index RefreshAll, cancelled+error, and AutoQuitCheck" {
+    // QA-083: cancelled + error retains error, tech_detail, Failed status, and blocks auto-quit.
+    let s1 = clot_desktop.AppState { job_kind: .RefreshAll, job_status: .Canceling, close_blocked_msg: "Waiting..." }
+    let o1 = clot_desktop.WorkerOutcome {
+        kind: .RefreshAll,
+        cancelled: true,
+        error: .Some("Config error: bad json"),
+        tech_detail: "Config error: bad json\ndetail line 2",
+        notice: "Refresh cancelled after config load.",
+    }
+    let o1_err = o1.error.is_some()
+    clot_desktop.apply_worker_outcome(mut s1, move o1)
+    assert s1.job_status is .Failed
+    assert s1.job_error is .Some(em) && em == "Config error: bad json"
+    assert s1.tech_detail.contains("detail line 2")
+    assert s1.close_blocked_msg.is_empty()
+    assert !clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: o1_err }, s1)
+
+    // Clean cancel clears stale tech_detail and permits auto-quit.
+    let s2 = clot_desktop.AppState { job_kind: .Scan, job_status: .Canceling, tech_detail: "stale-err", close_blocked_msg: "Waiting..." }
+    let o2 = clot_desktop.WorkerOutcome { kind: .Scan, cancelled: true, notice: "Cancelled." }
+    let o2_err = o2.error.is_some()
+    clot_desktop.apply_worker_outcome(mut s2, move o2)
+    assert s2.job_status is .Cancelled
+    assert s2.job_error.is_none()
+    assert s2.tech_detail.is_empty()
+    assert clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: o2_err }, s2)
+    // Non-Failed state still blocked if outcome_had_error is true.
+    assert !clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: true }, s2)
+    // No close wait -> never auto-quits.
+    assert !clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: false, outcome_had_error: false }, s2)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(qa34_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-qa34-82")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+
+        // QA-082 (a): Fresh empty profile -> RefreshAll has NO error, NO storage, friendly onboarding notice.
+        let sf = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+        }
+        let fout = qa34_run_job(clot_desktop.build_job_request(sf, .RefreshAll, false), false)
+        assert fout.error.is_none()
+        assert fout.index.is_none()
+        assert fout.storage.is_none()
+        assert fout.notice.contains("No index yet")
+        assert fout.doctor.is_some()
+        clot_desktop.apply_worker_outcome(mut sf, move fout)
+        assert sf.job_status is .Finished
+        assert sf.job_error.is_none()
+        assert sf.notice.contains("No index yet")
+
+        // QA-082 (b): Corrupt index.json -> surfaces Index error cleanly without spurious duplicate Storage error.
+        std.sys.Fs.write(idx_path, std.bytes.of_str("{broken-index"))?
+        let cout = qa34_run_job(clot_desktop.build_job_request(sf, .RefreshAll, false), false)
+        assert cout.error is .Some(ce) && ce.contains("Index error")
+        assert cout.tech_detail.contains("Index error")
+        assert !cout.tech_detail.contains("Storage error")
+        assert cout.storage.is_none()
+
+        // QA-078 + stale clear: ListRollback failure clears prior rollback entries.
+        let rb_dir = clot.migrate.resolve_rollback_dir(idx_path)
+        std.sys.Fs.make_dir_all(rb_dir)?
+        sf.rollbacks = [clot.migrate.RollbackListEntry { file_name: "stale.json", tx: .None, error: .None }]
+        let fs_err = clot.fs.FaultState {
+            rules: [clot.fs.FaultRule { op: .List, kind: .Denied, match_prefix: rb_dir, after_calls: 0, remaining: 1 }],
+        }
+        let fsh = std.sync.Shared.new_mutex(fs_err)
+        defer std.sync.Shared.release_mutex(move fsh)
+        let rb_out = provide { clot.fs.FaultFs(fsh.share()) } {
+            qa34_run_job(clot_desktop.build_job_request(sf, .ListRollback, false), false)
+        }
+        assert rb_out.rollbacks_error.is_some()
+        clot_desktop.apply_worker_outcome(mut sf, move rb_out)
+        assert sf.rollbacks_error.is_some()
+        assert sf.rollbacks.len() == 0
+    }
+}
+
+test "QA-SEC34-084-086 ENOTDIR fails preview, parent symlink retarget vs unrelated sibling, and whitespace global reject" {
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(qa34_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-qa34-84")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let models = std.path.join(root, "models")
+        let pa = std.path.join(root, "pa")
+        let pb = std.path.join(root, "pb")
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(pa)?
+        std.sys.Fs.make_dir_all(pb)?
+
+        let src = std.path.join(models, "src.gguf")
+        std.sys.Fs.write(src, qa34_make_gguf("llama", 256))?
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+
+        // QA-084 (a): ENOTDIR under regular file propagates explicitly from capture_preview_snapshots_mode.
+        let bad_child = std.path.join(src, "child.gguf")
+        let enotdir_res = try clot_desktop.capture_preview_snapshots_mode([bad_child], false)
+        assert enotdir_res is .Err(_)
+
+        // QA-084 (b): PreviewMove to absent file inside symlinked parent dir:
+        //   1) Adding an unrelated sibling inside `pa` MUST NOT trigger false staleness!
+        //   2) Retargeting `plink -> pa` to `plink -> pb` MUST invalidate the preview!
+        let plink = std.path.join(root, "plink")
+        std.sys.Fs.symlink(pa, plink)?
+        let dst = std.path.join(plink, "nested/moved.gguf")
+        let sm = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src.clone(),
+            move_dst_input: dst,
+        }
+        let mp = qa34_run_job(clot_desktop.build_job_request(sm, .PreviewMove, false), false)
+        assert mp.error.is_none()
+        assert mp.move_preview.is_some()
+        let snaps = mp.move_preview.clone().unwrap_or(clot_desktop.MovePreviewState {
+            plan: clot.model.MoveResult { schema_version: 1, dry_run: true, source: "", destination: "", mode: "", shard_count: 0, total_bytes: 0, index_updated: false, moved: [], warnings: [] },
+            options: clot.migrate.MoveOptions { source: "", destination: "" },
+            snapshots: [],
+            summary: "",
+        }).snapshots
+        // src + absent dst + nearest existing parent plink = 3 snapshots
+        assert snaps.len() == 3
+        // Unrelated sibling file created in pa -> still fresh!
+        std.sys.Fs.write(std.path.join(pa, "unrelated.tmp"), std.bytes.of_str("hello"))?
+        assert clot_desktop.check_preview_fresh(snaps.view_of()).is_none()
+        // Retarget plink -> pb -> stale detected!
+        std.sys.Fs.remove(plink)?
+        std.sys.Fs.symlink(pb, plink)?
+        let stale = clot_desktop.check_preview_fresh(snaps.view_of())
+        assert stale is .Some(msg) && msg.contains("parent directory")
+
+        // QA-086: Direct clot.ops callers reject whitespace-only --config, --index, --path without creating files.
+        let r_ws_cfg = try clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions {},
+            clot.ops.GlobalOptions { config: .Some("   "), index: .None },
+        )
+        assert r_ws_cfg is .Err(_)
+        let r_ws_idx = try clot.ops.run_doctor(
+            clot.ops.DoctorOptions {},
+            clot.ops.GlobalOptions { config: .None, index: .Some(" \t ") },
+        )
+        assert r_ws_idx is .Err(_)
+        let r_ws_path = try clot.ops.run_scan(
+            clot.ops.ScanOptions { paths: ["   "] },
+            clot.ops.GlobalOptions { config: .Some(cfg_path), index: .Some(idx_path) },
+        )
+        assert r_ws_path is .Err(_)
+
+        // Confirm no whitespace files leaked in temp dir or cwd (check explicitly in CWD via Fs.exists).
+        assert !(std.sys.Fs.exists("   ")?)
+        assert !(std.sys.Fs.exists(".   .lock")?)
+
+        // QA-071 regression: share snapshot follows symlinks and catches replacement.
+        let hl_dir = std.path.join(root, "hl")
+        std.sys.Fs.make_dir_all(hl_dir)?
+        let orig = std.path.join(hl_dir, "orig.gguf")
+        let hard = std.path.join(hl_dir, "hard.gguf")
+        std.sys.Fs.write(orig, qa34_make_gguf("llama", 256))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(orig), std.path.OsPath.from_str(hard))?
+        let sh_snaps = clot_desktop.capture_preview_snapshots([orig.clone()])?
+        std.sys.Fs.remove(orig)?
+        std.sys.Fs.symlink(hard, orig)?
+        assert clot_desktop.check_preview_fresh(sh_snaps.view_of()).is_some()
+    }
+}

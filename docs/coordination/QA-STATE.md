@@ -1,56 +1,44 @@
 # QA Coordination State (`docs/coordination/QA-STATE.md`)
 
-- **Role:** Independent QA Specialist (Round 1)
+- **Role:** Independent QA Specialist (Round 2)
 - **Milestone:** Clot `v0.4.0` ("Native Desktop GUI — Blood UI")
-- **QA Branch:** `agent/qa` (`/home/antigravity/LegioN2004/clot-qa`, prior HEAD `f5eb4805034cc58f5113438b7596d89f51a43398`)
+- **QA Branch:** `agent/qa` (`/home/antigravity/LegioN2004/clot-qa`, prior local HEAD `03849db1731e51062a1431baae2f58958139992a`)
 - **Peer Branch:** `feature/desktop-gui`
-- **Candidate Reviewed (frozen):** `9b972f06f681566ec7bbf4b58f9266697c968fb1` (parent `9e302e99f683d31a660738b90408649608e8e222`, diff `12` files `+818/-186`)
-- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `9b972f06f681566ec7bbf4b58f9266697c968fb1`, clean)
-- **QA Test Overlay Record:** `qa/sec33_desktop_probes_tests.blood` (saved on `agent/qa`; ran temporarily inside `clot-review/desktop/tests/qa_sec33_tests.blood` and removed after testing; zero candidate production/test files edited)
-- **Verdict:** **`FAIL`** (Round 1 — 0 Critical/High data-safety bugs remaining; 3 Medium `QA-082`/`QA-083`/`QA-085` + 2 Low `QA-084`/`QA-086`)
+- **Code Candidate Reviewed (frozen):** `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` (parent `9b972f06f681566ec7bbf4b58f9266697c968fb1`)
+- **Docs/Coordination SHA (HEAD of review worktree):** `22e92441259233aa408be9f676a51006e6c0d57a`
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `22e92441259233aa408be9f676a51006e6c0d57a`, spotless)
+- **QA Test Artifacts:** `qa/sec34_round2_probes_tests.blood` (Round 2 overlay, adapted for `QA-084` `fails { ClotError }`), `qa/x11_gui_probe.py` (X11 screenshot & fixture helper), `qa/sec33_desktop_probes_tests.blood` (Round 1 archive)
+- **Verdict:** **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`): `PASS`** | **Overall `v0.4.0`: `BLOCKED`** (`QA-085` Windows CI pending HTTP `403` push resolution)
 
 ## Toolchain & Lock Revisions
-- **Blood:** `blood 0.0.25 (store vintage #e480e909)` (`BLOOD_DB="$HOME/.cache/blood-qa"`)
-- **C compiler used (start & end):** `Ubuntu clang version 18.1.3 (1ubuntu1)` (`x86_64-pc-linux-gnu`)
-- **Locked Blood UI revision:** `427981f4d5a5` (`package.lock`, `12` verified deps)
+- **Blood:** `blood 0.0.25 (store vintage #e480e909)` (`BLOOD_DB="$HOME/.cache/blood-qa"`, `phase0`: `BLOOD_DB="$HOME/.cache/blood-qa-p0"`)
+- **C Compiler & Renderer:** `clang-19` (`Ubuntu clang version 19.1.1 (1ubuntu1~24.04.2)`), rootless `$HOME/.local/wgpu-native` (`v29.0.1.1`) via `$HOME/.local/wgpu-native/bin/wgpu-clang`, `Xvfb :99` (`1280x1024x24`), Vulkan `llvmpipe` (`Mesa 25.2.8`)
+- **Locked Deps:** `11` deps @ `427981f4d5a5` (`refs/tags/v0.0.25`) + `ui.desktop` (`.Git`) @ `e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3` (`blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`)
 
 ## Finding Status
-- **Closed (`QA-069`–`QA-081`):** `QA-069` (CRITICAL), `QA-070` (HIGH), `QA-071` (HIGH, defense-in-depth split to `QA-084`), `QA-072` (HIGH), `QA-073` (MEDIUM, `cancelled && error` split to `QA-083`), `QA-074` (MEDIUM, core whitespace split to `QA-086`), `QA-075` (MEDIUM), `QA-076` (MEDIUM — phase-boundary polling + honest labels), `QA-077` (MEDIUM), `QA-078` (LOW — fresh-launch regression split to `QA-082`), `QA-079` (LOW), `QA-080` (LOW), `QA-081` (LOW — Windows CI failure tracked in `QA-085`).
-- **Reopened:** none (all original Section 32 items verified fixed; residual/new issues tracked under `QA-082`–`QA-086`).
-- **Open (New):**
-  - `QA-082` (**MEDIUM**) — Fresh launch with no `index.json` shows red `Storage error: not found` banner hiding onboarding notice (`desktop/src/worker.blood:288-292`).
-  - `QA-083` (**MEDIUM**) — `apply_worker_outcome` drops `o.error`/`o.tech_detail` and permits auto-quit when `o.cancelled && o.error.is_some()` (`desktop/src/worker.blood:651-653`, `desktop/src/main.blood:323`).
-  - `QA-085` (**MEDIUM**) — Windows CI failure on run `52898187012` (`refused=6` on `clot_desktop.tests.*`: Blood `0.0.25` rejects `__asm__` in `ui.desktop/win/desktop_win.c`); scope Windows CI `blood test` to `clot` core & mark Windows GUI `BUILD BLOCKED`.
-  - `QA-084` (**LOW**) — `capture_preview_snapshots_mode` drops non-`NotFound` errors (`ENOTDIR`/`Denied`) and `PreviewMove` misses retargeted symlinked parent dirs for absent destinations (`desktop/src/state.blood:814-826`).
-  - `QA-086` (**LOW**) — `validate_non_empty_opt` allows whitespace-only `--config "   "` / `--index "   "` in direct `clot.ops` callers, creating literal `"   "` and `".   .lock"` in CWD (`src/ops.blood:392-400`).
+- **Closed:** `QA-069`–`QA-084`, `QA-086`
+- **Blocked (Awaiting Windows CI):** `QA-085` (MEDIUM — `ui.desktop/win/desktop_win.c` verified 0 `<wchar.h>` / 0 `__asm__`, `ci.yml` untouched, awaiting push + live `windows-latest` CI)
+- **Open (New Non-Blocking Low Polish / Core Estimate Bugs):**
+  - `QA-087` (**LOW**) — Fixed `58pt` `Models` row height clips wrapped 2-line paths (`desktop/src/views.blood:187`).
+  - `QA-088` (**LOW**) — Hardcoded `h: .Fixed(260..420)` scroll heights leave wasted space & slice bottom controls (`desktop/src/views.blood:164,258,298,347,422,549`); `search_input`/`inspect_path` lack inset border; GUI preview leaks CLI `(pass --apply or --yes to execute)`.
+  - `QA-089` (**LOW**, pre-existing core) — `run_share` dry-run double-counts `total_saved_bytes` across hard-linked pair sharing one inode (`8.18 KiB` vs `Duplicates`'s `4.09 KiB`, `src/migrate.blood`).
 
-## Commands & Evidence Summary
-- `blood pkg fetch` (`rc=0`, `12 verified dependencies`)
-- `blood load .` (`rc=0`, `ok: load`)
-- `blood check` (`rc=0`, `ok: check`)
-- `blood lint clot` (`rc=0`, `0` err/warn, `7` pre-existing advice)
-- `blood lint clot_desktop` (`rc=0`, `ok: 0 lint findings`)
-- `blood test --timeout 120` (`rc=0`, `83/83`, `failed=0 skipped=0 refused=0`)
-- `blood test --engine vm -k "(VM)"` (`rc=0`, `3/3`, `cases=8` each)
-- `env -C phase0` (`load`, `check`, `lint`, `test` — all `rc=0`, `19/19`)
-- `blood build clot.main --release --opt 3 -o target/clot` (`rc=0`, `2,726,304` B, `ldd`: `libc.so.6` only, `--version` -> `0.3.2`, headless CLI smoke passed incl. spaces/Unicode/hardlink/dup/`bad.gguf`)
-- `blood build clot_desktop.main -o target/clot-desktop` (`rc=0`, `3,475,144` B, linked Wayland/XCB/xkb/HB/FT/FC, no `wgpu-native` v29)
-- `clot-desktop` probes (`DISPLAY="" WAYLAND_DISPLAY=""`): `--version`/`-V`/`--help`/`-h` `rc=0` (`6–8 ms`), invalid/empty/ws/dangling/`--config=` flags `rc=2` (`6–15 ms`), headless launch `rc=2` (`71–72 ms`, `2` stderr lines, zero spin-loop)
-- `blood test -k "QA-SEC33" --show-output --timeout 120` (`rc=0`, `4/4`; `ui.lint_layout` `0` default findings on all 6 tabs at `1140x760` and `780x520`, `0` strict on Operations, `1` strict `viewport_read` info on Models `v.list`)
-
-## CI Run Reviewed
-- **Run ID:** `52898187012` (`9b972f06`)
-- **Linux `x86_64`, Linux `arm64`, macOS `arm64`:** `success` (per dispatch context)
-- **Windows `x86_64`:** `failure` — independently verified from `win-ci-52898187012.log`: `listed=0 picked=83 executed=77 passed=51 failed=26 skipped=0 refused=6` (`26/26` `fail` lines = allowlisted `std.sys.IoError (tag 1)`; `6/6` `refused` lines = `clot_desktop.tests.*` MSVC `__asm__` rejection in `ui.desktop/win/desktop_win.c`; `clot.exe` `0.3.2` CLI/NTFS smoke battery passed)
+## Evidence Summary
+- `blood pkg fetch` (`rc=0`, `12 verified dependencies`), `win/desktop_win.c` verified 0 `<wchar.h>` / 0 `__asm__`
+- `blood load .` / `check` / `lint clot` (`0` err/warn, `7` advice) / `lint clot_desktop` (`0` findings) — all `rc=0`
+- `blood test --timeout 120` (`rc=0`, `85/85`), VM (`rc=0`, `3/3`), `phase0` (`rc=0`, `19/19`), `QA-SEC34` overlay (`rc=0`, `2/2`)
+- `clot` release CLI (`2,726,304` B, `libc.so.6` only, `0.3.2`, headless smoke pass)
+- `clot-desktop` (`wgpu-clang`, `3,520,216` B, baked rpath to `libwgpu_native.so`): `--version`/`-V`/`--help`/`-h` `rc=0`, bad/empty/ws/literal-tab/dangling `rc=2`, no-display `rc=2` (`74 ms`, `2` stderr lines)
+- Live `Xvfb :99` + `llvmpipe`: 14 screenshots (`.../scratch/qa-r2-*.png`) visually audited via `view_file`; fresh onboarding, live `Scan + Hash` (`6/6/1`), Details shard group + BLAKE3, Duplicates (`logical_upper_bound`), Storage & Health + Verify (`6/5/1`), dry-run Preview Share (no mutation), Settings `Browse...` fallback, filter/sort, Light theme, `800x540` resize, and `WM_DELETE_WINDOW` close (`rc=0`, `107 ms`, `0` stderr) all passed.
 
 ## Platform Coverage & Blockers
-- **Linux `x86_64` (this VM, `clang 18.1.3`):** `BUILD PASS` (`3,475,144` B), `LAUNCH BLOCKED` (clean `rc=2`, missing `/usr/local` `wgpu-native` v29), `INTERACTIVE BLOCKED`
-- **Linux `x86_64`/`arm64` (with `clang-19` + `/usr/local` `wgpu-native` v29):** `NOT TESTED`
-- **macOS `arm64`:** `NOT TESTED` (interactive desktop)
-- **Windows `x86_64`:** `BUILD BLOCKED` (`QA-085`, Blood `0.0.25` MSVC `__asm__` check on `ui.desktop/win/desktop_win.c`), `LAUNCH`/`INTERACTIVE`: `NOT TESTED`
-- **macOS `x86_64`:** `NOT TESTED` (no Blood `0.0.25` tarball)
+- **Linux `x86_64` (`Xvfb :99` + `llvmpipe`):** `BUILD PASS`, `LAUNCH PASS`, `INTERACTIVE TEST PASS` (Low visual/polish `QA-087`–`QA-089` open)
+- **Linux `x86_64`/`arm64` (native desktop GPU / Wayland):** `NOT TESTED`
+- **macOS `arm64`:** `NOT TESTED`
+- **Windows `x86_64`:** `BLOCKED` (`QA-085` awaiting push + live `windows-latest` CI), `LAUNCH`/`INTERACTIVE`: `NOT TESTED`
+- **macOS `x86_64`:** `NOT TESTED`
 
 ## Hygiene & Push Status
-- **Dirty/Untracked in `clot-review`:** none (overlay, `target/`, and `QA-086` artifacts `"   "` / `".   .lock"` removed; verified clean)
+- **Dirty/Untracked in `clot-review`:** none (spotless at `22e92441259233aa408be9f676a51006e6c0d57a`)
 - **Stray Processes:** none
-- **Push Status:** Pending commit & push to `origin agent/qa`
+- **Push Status:** Pending commit & push attempt to `origin agent/qa` (note Round 1 hit HTTP `403`)

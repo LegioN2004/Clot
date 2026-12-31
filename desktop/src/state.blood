@@ -135,8 +135,9 @@ pub enum JobStatus {
 }
 
 pub const DESKTOP_VERSION: str = "0.4.0"
-pub const MODEL_ROW_HEIGHT_PT: f32 = 82.0
+pub const MODEL_ROW_HEIGHT_PT: f32 = 88.0
 pub const MODEL_LIST_VIEW_HEIGHT_PT: f32 = 480.0
+pub const MODEL_PATH_MAX_BYTES: u64 = 56
 
 /// Snapshot of a file's identity & metadata captured during mutation preview
 /// to detect and reject stale previews before executing `share` or `move`.
@@ -461,6 +462,21 @@ pub fn refresh_whole_drive_warning(mut s: AppState) {
     s.whole_drive_warning = clot.ops.is_whole_drive_root(s.add_dir_input)
 }
 
+/// Human-readable severity label for scan diagnostics (matching CLI `src/ops.blood`).
+pub fn format_diag_severity(sev: clot.model.DiagnosticSeverity) -> str {
+    match sev {
+        .Info => "info"
+        .Warning => "warn"
+        .Error => "error"
+    }
+}
+
+/// Format a scan diagnostic row for the Storage & Health tab without raw enum names.
+pub fn format_scan_diagnostic(sd: clot.model.ScanDiagnostic) -> str {
+    let sev = format_diag_severity(sd.severity)
+    "[$sev:${sd.code}] ${sd.path} — ${sd.message}"
+}
+
 /// Middle-truncate long display paths on UTF-8 char boundaries while preserving basename (QA-087).
 pub fn middle_truncate_path(path: str, max_bytes: u64) -> str {
     if path.len() <= max_bytes || max_bytes < 16 {
@@ -469,8 +485,21 @@ pub fn middle_truncate_path(path: str, max_bytes: u64) -> str {
     let head_target = max_bytes / 3
     let tail_keep = max_bytes - head_target - 3
     let head_b = path.floor_char_boundary(head_target)
-    let tail_b = path.floor_char_boundary(path.len() - tail_keep)
+    let tail_start = path.len() - tail_keep
+    let tail_b = tail_start
+    while tail_b < path.len() && !path.is_char_boundary(tail_b) {
+        tail_b += 1
+    }
     if head_b == 0 || head_b >= tail_b || tail_b >= path.len() {
+        let fb_tail = path.len() - (max_bytes - 3)
+        while fb_tail < path.len() && !path.is_char_boundary(fb_tail) {
+            fb_tail += 1
+        }
+        if fb_tail > 0 && fb_tail < path.len() {
+            let out = "..."
+            out.push(path[fb_tail..path.len()])
+            return out
+        }
         return path.clone()
     }
     let out = path[0..head_b].clone()

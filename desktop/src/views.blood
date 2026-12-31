@@ -205,8 +205,8 @@ priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
                         let is_sel = match s.selected_path { .Some(sp) => sp == e.path, .None => false }
                         let st = if is_sel { sel_st } else { row_st }
                         let kind_lbl = entry_kind_badge(e)
-                        let disp_path = middle_truncate_path(e.path, 72)
-                        v.row_ix(ri, ui.Box { h: .Fixed(76.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+                        let disp_path = middle_truncate_path(e.path, MODEL_PATH_MAX_BYTES)
+                        v.row_ix(ri, ui.Box { h: .Fixed(82.0), gap: 8.0, align: .Center, style: st }) { mut v =>
                             v.on_click(.SelectModel(e.path.clone()))
                             v.col("mc_$ri", ui.Box { gap: 3.0 }) { mut v =>
                                 v.label(e.model_name)
@@ -426,7 +426,7 @@ priv fn draw_storage_tab(s: AppState, mut v: ui.View<Msg>) {
                     v.label("Scan Diagnostics (${idx.diagnostics.len()})")
                     for di in 0..idx.diagnostics.len() {
                         let sd = idx.diagnostics[di]
-                        v.text("sdd_$di", "[${sd.severity}:${sd.code}] ${sd.path} — ${sd.message}", muted)
+                        v.text("sdd_$di", format_scan_diagnostic(sd), muted)
                     }
                 }
             }

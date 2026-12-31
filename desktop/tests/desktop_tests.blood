@@ -784,4 +784,86 @@ test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error ret
     assert lf_long.len() == 0
 }
 
+test "GUI Round 4 polish: diagnostic severity formatting and UTF-8 safe middle_truncate_path bounds" {
+    // 1. format_diag_severity matches CLI labels (no raw enum names).
+    assert clot_desktop.format_diag_severity(.Info) == "info"
+    assert clot_desktop.format_diag_severity(.Warning) == "warn"
+    assert clot_desktop.format_diag_severity(.Error) == "error"
 
+    // Storage tab with Scan Diagnostics renders cleanly and includes the diagnostic row.
+    let st_diag = clot_desktop.AppState {
+        has_loaded: true,
+        tab: .Storage,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: [],
+            diagnostics: [
+                clot.model.ScanDiagnostic {
+                    severity: .Warning,
+                    code: "malformed_gguf",
+                    path: "/tmp/models/broken.gguf",
+                    message: "bad magic",
+                },
+            ],
+        }),
+    }
+    let wd = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shd = ui.FakeShell {}
+    let _ = wd.step_with(st_diag, mut shd, ui.OutlineText {}, draw_wrapper)
+    let diag_key = ui.key("root").child("storage_tab").child("storage_scroll").child("scan_diags_card").child("sdd_0")
+    assert wd.rect_of(diag_key).is_some()
+    let diag_line = clot_desktop.format_scan_diagnostic(clot.model.ScanDiagnostic {
+        severity: .Warning,
+        code: "malformed_gguf",
+        path: "/tmp/models/broken.gguf",
+        message: "bad magic",
+    })
+    assert diag_line.contains("[warn:malformed_gguf]")
+    assert !diag_line.contains("DiagnosticSeverity.")
+
+    // 2. middle_truncate_path: short, exact boundary, long ASCII w/ spaces, and multi-byte UTF-8.
+    let exact = "/tmp/models/exact-24.gguf"
+    assert clot_desktop.middle_truncate_path(exact, exact.len()) == exact
+    assert clot_desktop.middle_truncate_path("/tmp/x.gguf", 56) == "/tmp/x.gguf"
+
+    let spaced_long = "/home/user/My Local Models/Qwen 2/shards folder/qwen2-7b-00001-of-00002.gguf"
+    let spaced_t = clot_desktop.middle_truncate_path(spaced_long, clot_desktop.MODEL_PATH_MAX_BYTES)
+    assert spaced_t.contains("...")
+    assert spaced_t.ends_with("qwen2-7b-00001-of-00002.gguf")
+    assert spaced_t.len() <= clot_desktop.MODEL_PATH_MAX_BYTES
+
+    let utf8_cjk = "/models/日本語ディレクトリ/モデル保存場所/テスト/qwen2-7b-00001-of-00002.gguf"
+    let cjk_t = clot_desktop.middle_truncate_path(utf8_cjk, clot_desktop.MODEL_PATH_MAX_BYTES)
+    assert cjk_t.contains("...")
+    assert cjk_t.ends_with("qwen2-7b-00001-of-00002.gguf")
+    assert cjk_t.len() <= clot_desktop.MODEL_PATH_MAX_BYTES
+    std.bytes.validate_utf8(std.bytes.of_str(cjk_t))?
+
+    let utf8_emoji = "/models/🚀🔥✨/deep-folder-📦🧠/sub-🤖/llama-3.1-8b-q4.gguf"
+    let em_t = clot_desktop.middle_truncate_path(utf8_emoji, 48)
+    assert em_t.contains("...")
+    assert em_t.ends_with("llama-3.1-8b-q4.gguf")
+    assert em_t.len() <= 48
+    std.bytes.validate_utf8(std.bytes.of_str(em_t))?
+
+    // Verify 800x540 Models row with long spaced shard path passes ui.lint_layout cleanly.
+    let st_narrow = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: [sample_entry("qwen2-7b-00001-of-00002", spaced_long, .LlamaCpp, 4_200_000_000)],
+            diagnostics: [],
+        }),
+    }
+    let wn = ui.Scene.open<clot_desktop.Msg>(2048, 800.0, 540.0)
+    let shn = ui.FakeShell {}
+    let _ = wn.step_with(st_narrow, mut shn, ui.OutlineText {}, draw_wrapper)
+    let lf_n = ui.lint_layout(wn, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 800.0, 540.0) })
+    assert lf_n.len() == 0
+}

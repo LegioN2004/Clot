@@ -296,6 +296,7 @@ priv fn run_desktop() -> u8 needs {
                     kind: ui.app.WindowKind.Standard {
                         initial_size: ui.app.Size.new(1140.0, 760.0),
                         min: .Some(ui.app.Size.new(780.0, 520.0)),
+                        toolbar: if std.os.target() is .MacOs { ui.app.Toolbar.Unified { sidebar_w: 0.0 } } else { ui.app.Toolbar.None },
                         close: .Ask,
                     },
                     theme: if s.dark { .Dark } else { .Light },

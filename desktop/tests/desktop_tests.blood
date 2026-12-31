@@ -59,6 +59,10 @@ priv fn draw_wrapper(s: clot_desktop.AppState, mut v: ui.View<clot_desktop.Msg>)
     clot_desktop.draw_app(s, mut v)
 }
 
+priv fn draw_mac_wrapper(s: clot_desktop.AppState, mut v: ui.View<clot_desktop.Msg>) {
+    clot_desktop.draw_app_with_chrome(s, mut v, true)
+}
+
 priv fn on_wrapper(mut s: clot_desktop.AppState, move msg: clot_desktop.Msg, move cmds: ui.Cmds<clot_desktop.Msg>) -> ui.Cmds<clot_desktop.Msg> {
     let _ = clot_desktop.apply_pure_msg(mut s, move msg)
     move cmds
@@ -130,7 +134,7 @@ test "GUI headless Scene renders all 6 tabs, search/filter/sort, and dark/light 
     // Click theme toggle via Scene activation path.
     let _ = clot_desktop.apply_pure_msg(mut state, .SelectTab(0))
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_wrapper)
-    let theme_btn = ui.key("root").child("header").child("btn_theme")
+    let theme_btn = ui.key("win_root").child("root").child("header").child("btn_theme")
     w.input_with(mut state, .Activate { id: theme_btn }, draw_wrapper, on_wrapper)
     assert !state.dark
 }
@@ -666,9 +670,9 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
     let sho = ui.FakeShell {}
     let _ = wo.step_with(st_ops, mut sho, ui.OutlineText {}, draw_wrapper)
     assert wo.node_count() > 10
-    assert wo.rect_of(ui.key("root").child("ops_scroll").child("share_card").child("sh_pw_0")).is_some()
-    assert wo.rect_of(ui.key("root").child("ops_scroll").child("move_card").child("mv_pw_0")).is_some()
-    assert wo.rect_of(ui.key("root").child("ops_scroll").child("rb_card").child("rb_err_row")).is_some()
+    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("share_card").child("sh_pw_0")).is_some()
+    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("move_card").child("mv_pw_0")).is_some()
+    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("rb_card").child("rb_err_row")).is_some()
 }
 
 test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error retention, ENOTDIR propagation, and symlinked parent invalidation" {
@@ -728,29 +732,65 @@ test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error ret
         assert st_fresh.job_error.is_none()
         assert st_fresh.notice.contains("No index yet")
 
-        // QA-084 (a): non-NotFound stat error (ENOTDIR under a regular file) propagates explicitly.
+        // QA-084 (a): non-NotFound stat errors propagate explicitly on ALL OSes via FaultFs.
         let reg_file = std.path.join(root, "regular.gguf")
         std.sys.Fs.write(reg_file, make_test_gguf("llama", 128))?
-        let enotdir_path = std.path.join(reg_file, "child.gguf")
-        let bad_snap = try clot_desktop.capture_preview_snapshots_mode([enotdir_path], false)
-        assert bad_snap is .Err(_)
+        let fault_target = std.path.join(root, "stat-denied.gguf")
+        let fstat_state = clot.fs.FaultState {
+            rules: [clot.fs.FaultRule {
+                op: .Stat,
+                kind: .Denied,
+                match_prefix: fault_target.clone(),
+                after_calls: 0,
+                remaining: 1,
+            }],
+        }
+        let fstat_sh = std.sync.Shared.new_mutex(fstat_state)
+        defer std.sync.Shared.release_mutex(move fstat_sh)
+        let bad_fault_snap = provide { clot.fs.FaultFs(fstat_sh.share()) } {
+            try clot_desktop.capture_preview_snapshots_mode([fault_target], false)
+        }
+        assert bad_fault_snap is .Err(_)
 
-        // QA-084 (b): retargeting symlinked parent dir invalidates absent-destination preview.
+        // Windows NTFS returns NotFound instead of ENOTDIR for file\child, so keep real ENOTDIR check on POSIX.
+        if !(std.os.target() is .Windows) {
+            let enotdir_path = std.path.join(reg_file, "child.gguf")
+            let bad_snap = try clot_desktop.capture_preview_snapshots_mode([enotdir_path], false)
+            assert bad_snap is .Err(_)
+        }
+
+        // QA-084 (b): parent-dir identity mismatch invalidates absent-destination preview on ALL OSes.
         let pa = std.path.join(root, "pa")
         let pb = std.path.join(root, "pb")
         std.sys.Fs.make_dir_all(pa)?
         std.sys.Fs.make_dir_all(pb)?
-        let plink = std.path.join(root, "plink")
-        std.sys.Fs.symlink(pa, plink)?
-        let absent_dst = std.path.join(plink, "moved.gguf")
-        let snaps = clot_desktop.capture_preview_snapshots_mode([absent_dst], false)?
-        assert snaps.len() == 2
-        assert clot_desktop.check_preview_fresh(snaps.view_of()).is_none()
+        let synthetic_parent_snap = clot_desktop.PreviewFingerprint {
+            path: pa.clone(),
+            existed: true,
+            follow: true,
+            identity_only: true,
+            size_bytes: 0,
+            modified_ns: 0,
+            changed_ns: 0,
+            identity: .Some(clot.model.FileIdKey { dev: 1, inode_low: 999999, inode_high: 0 }),
+        }
+        let synth_reason = clot_desktop.check_preview_fresh([synthetic_parent_snap])
+        assert synth_reason is .Some(smsg) && smsg.contains("parent directory")
 
-        std.sys.Fs.remove(plink)?
-        std.sys.Fs.symlink(pb, plink)?
-        let stale_reason = clot_desktop.check_preview_fresh(snaps.view_of())
-        assert stale_reason is .Some(msg) && msg.contains("parent directory")
+        // Real symlinked parent-dir retargeting test on POSIX (Windows without Dev Mode returns ENOSYS).
+        if !(std.os.target() is .Windows) {
+            let plink = std.path.join(root, "plink")
+            std.sys.Fs.symlink(pa, plink)?
+            let absent_dst = std.path.join(plink, "moved.gguf")
+            let snaps = clot_desktop.capture_preview_snapshots_mode([absent_dst], false)?
+            assert snaps.len() == 2
+            assert clot_desktop.check_preview_fresh(snaps.view_of()).is_none()
+
+            std.sys.Fs.remove(plink)?
+            std.sys.Fs.symlink(pb, plink)?
+            let stale_reason = clot_desktop.check_preview_fresh(snaps.view_of())
+            assert stale_reason is .Some(msg) && msg.contains("parent directory")
+        }
     }
 
     // QA-087 & QA-088 helpers: middle truncation preserves basename, GUI preview text omits CLI flags.
@@ -813,7 +853,7 @@ test "GUI Round 4 polish: diagnostic severity formatting and UTF-8 safe middle_t
     let wd = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
     let shd = ui.FakeShell {}
     let _ = wd.step_with(st_diag, mut shd, ui.OutlineText {}, draw_wrapper)
-    let diag_key = ui.key("root").child("storage_tab").child("storage_scroll").child("scan_diags_card").child("sdd_0")
+    let diag_key = ui.key("win_root").child("root").child("storage_tab").child("storage_scroll").child("scan_diags_card").child("sdd_0")
     assert wd.rect_of(diag_key).is_some()
     let diag_line = clot_desktop.format_scan_diagnostic(clot.model.ScanDiagnostic {
         severity: .Warning,
@@ -866,4 +906,156 @@ test "GUI Round 4 polish: diagnostic severity formatting and UTF-8 safe middle_t
     let _ = wn.step_with(st_narrow, mut shn, ui.OutlineText {}, draw_wrapper)
     let lf_n = ui.lint_layout(wn, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 800.0, 540.0) })
     assert lf_n.len() == 0
+}
+
+test "GUI Round 5 polish: macOS chrome clearance, full-window dialog scrim (QA-090), rollback label, normalized paths, and Storage/Settings fit" {
+    // 1. macOS unified titlebar chrome clears traffic lights (app_title.x >= 80.0) and passes layout lint at 1140x760 and 800x540.
+    let st_mac = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: [sample_entry("alpha-dup", "/Users/dev/models/alpha-dup.gguf", .Custom, 24)],
+            diagnostics: [],
+        }),
+    }
+    let wm_wide = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shm1 = ui.FakeShell {}
+    let _ = wm_wide.step_with(st_mac, mut shm1, ui.OutlineText {}, draw_mac_wrapper)
+    let lfm1 = ui.lint_layout(wm_wide, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    assert lfm1.len() == 0
+    let title_key = ui.key("win_root").child("root").child("header").child("app_title")
+    let title_rect = wm_wide.rect_of(title_key)
+    assert title_rect is .Some(tr) && tr.x >= 80.0
+    let sep_key = ui.key("win_root").child("root").child("header_sep")
+    assert wm_wide.rect_of(sep_key) is .Some(sr) && sr.y >= 51.0 && sr.h == 1.0
+
+    let wm_narrow = ui.Scene.open<clot_desktop.Msg>(2048, 800.0, 540.0)
+    let shm2 = ui.FakeShell {}
+    let _ = wm_narrow.step_with(st_mac, mut shm2, ui.OutlineText {}, draw_mac_wrapper)
+    let lfm2 = ui.lint_layout(wm_narrow, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 800.0, 540.0) })
+    assert lfm2.len() == 0
+    assert wm_narrow.rect_of(title_key) is .Some(tr2) && tr2.x >= 80.0
+
+    // 2. QA-090: Confirm Rollback dialog scrim covers 100% of the 1140x760 window (above header + tabs + content).
+    let st_dlg = clot_desktop.AppState {
+        has_loaded: true,
+        tab: .Operations,
+        rollback_confirm_tx: .Some("tx-qa90"),
+    }
+    let wdlg = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shdlg = ui.FakeShell {}
+    let _ = wdlg.step_with(st_dlg, mut shdlg, ui.OutlineText {}, draw_wrapper)
+    let dlg_rect = wdlg.rect_of(ui.key("win_root").child("rb_confirm_dialog"))
+    assert dlg_rect is .Some(dr) && dr.x == 0.0 && dr.y == 0.0 && dr.w == 1140.0 && dr.h == 760.0
+
+    // 3. Honest rollback_mode_label (post-rollback backup_inode_swap must not say canonical_copy).
+    let base_tx = clot.model.RollbackTx {
+        tx_id: "tx-1",
+        created_at_ns: 1,
+        updated_at_ns: 2,
+        status: "rolled_back",
+        method: "hardlink",
+        canonical_path: "/tmp/a.gguf",
+        duplicate_path: "/tmp/b.gguf",
+        backup_path: "/tmp/b.gguf.bak",
+        backup_removed: true,
+        was_symlink: false,
+        expected_blake3: "abc",
+        size_bytes: 24,
+    }
+    assert clot_desktop.rollback_mode_label(base_tx) == "restored"
+    let tx_sym = clot.model.RollbackTx { was_symlink: true, ..base_tx.clone() }
+    assert clot_desktop.rollback_mode_label(tx_sym) == "symlink_restore"
+    let tx_active_copy = clot.model.RollbackTx { status: "applied", backup_removed: true, ..base_tx.clone() }
+    assert clot_desktop.rollback_mode_label(tx_active_copy) == "canonical_copy (verified)"
+    let tx_active_bak = clot.model.RollbackTx { status: "applied", backup_removed: false, ..base_tx.clone() }
+    assert clot_desktop.rollback_mode_label(tx_active_bak) == "backup_inode_swap"
+
+    // 4. Windows mixed-separator path normalization and intact basename split (800x540 layout clean).
+    let mixed_win = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\clot-e2e\\models/alpha-dup.gguf"
+    let norm_win = clot_desktop.normalize_display_path(mixed_win, true)
+    assert !norm_win.contains("/")
+    assert norm_win.contains("\\models\\alpha-dup.gguf")
+    let (wdir, wbase) = clot_desktop.split_display_path_parts(mixed_win, 42, true)
+    assert !wdir.contains("/")
+    assert wdir.contains("...")
+    assert wbase == "alpha-dup.gguf"
+    let norm_posix = clot_desktop.normalize_display_path("C:\\a\\b/c.gguf", false)
+    assert !norm_posix.contains("\\")
+    assert norm_posix == "C:/a/b/c.gguf"
+    let win_fmt = clot_desktop.format_model_display_path(mixed_win, 56, true)
+    assert !win_fmt.contains("/")
+    assert win_fmt.ends_with("\\alpha-dup.gguf")
+
+    let st_win_narrow = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: [sample_entry("alpha-dup", mixed_win, .Custom, 24)],
+            diagnostics: [],
+        }),
+    }
+    let ww = ui.Scene.open<clot_desktop.Msg>(2048, 800.0, 540.0)
+    let shw = ui.FakeShell {}
+    let _ = ww.step_with(st_win_narrow, mut shw, ui.OutlineText {}, draw_wrapper)
+    let lfw = ui.lint_layout(ww, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 800.0, 540.0) })
+    assert lfw.len() == 0
+
+    // 5. Settings (Light theme) and Storage & Health (11 doctor checks) fit cleanly inside 1140x760.
+    let checks: Vec<clot.model.DoctorCheck> = []
+    for ci in 0..11u64 {
+        checks.push(clot.model.DoctorCheck {
+            name: "check_$ci",
+            status: "ok",
+            message: "synthetic diagnostic check message $ci",
+        })
+    }
+    let st_doc = clot_desktop.AppState {
+        has_loaded: true,
+        tab: .Storage,
+        storage: .Some(clot.ops.StorageResult {
+            schema_version: 1,
+            logical_bytes: 1024,
+            unique_physical_bytes: 512,
+            hard_linked_saved_bytes: 512,
+            recoverable_duplicate_bytes: 0,
+            by_engine: [],
+            by_format: [],
+            disks: [],
+        }),
+        doctor: .Some(clot.ops.DoctorResult {
+            schema_version: 1,
+            status: "ok",
+            checks,
+            summary: clot.ops.DoctorSummary { total_checks: 11, ok_count: 11, warn_count: 0, error_count: 0 },
+        }),
+    }
+    let ws = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shs = ui.FakeShell {}
+    let _ = ws.step_with(st_doc, mut shs, ui.OutlineText {}, draw_wrapper)
+    let lfs = ui.lint_layout(ws, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    assert lfs.len() == 0
+    let last_chk = ws.rect_of(ui.key("win_root").child("root").child("storage_tab").child("storage_scroll").child("doc_card").child("dc_10"))
+    assert last_chk is .Some(lc) && (lc.y + lc.h) <= 760.0
+
+    let st_set = clot_desktop.AppState {
+        has_loaded: true,
+        dark: false,
+        tab: .Settings,
+        config_path: "/tmp/clot/config.json",
+        index_path: "/tmp/clot/index.json",
+    }
+    let wcfg = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shcfg = ui.FakeShell {}
+    let _ = wcfg.step_with(st_set, mut shcfg, ui.OutlineText {}, draw_wrapper)
+    let lfcfg = ui.lint_layout(wcfg, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    assert lfcfg.len() == 0
+    let save_btn = wcfg.rect_of(ui.key("win_root").child("root").child("settings_scroll").child("cfg_overrides_card").child("btn_save_cfg"))
+    assert save_btn is .Some(sb) && (sb.y + sb.h) <= 760.0
 }

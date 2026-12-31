@@ -508,6 +508,63 @@ pub fn middle_truncate_path(path: str, max_bytes: u64) -> str {
     out
 }
 
+/// Normalize mixed path separators for display (`\` on Windows, `/` on POSIX) without mutating raw paths.
+pub fn normalize_display_path(path: str, use_backslash: bool) -> str {
+    if use_backslash {
+        path.replace("/", "\\")
+    } else {
+        path.replace("\\", "/")
+    }
+}
+
+/// Split a display path into a middle-truncated directory prefix and an intact basename
+/// so narrow model rows never mix separators or wrap mid-filename (e.g. `a` / `lpha-dup.gguf`).
+pub fn split_display_path_parts(path: str, max_dir_bytes: u64, use_backslash: bool) -> (str, str) {
+    let norm = normalize_display_path(path, use_backslash)
+    let sep_byte: u8 = if use_backslash { 92u8 } else { 47u8 }
+    let last_sep: Option<u64> = .None
+    for i in 0..norm.len() {
+        if norm.byte(i) == sep_byte {
+            last_sep = .Some(i)
+        }
+    }
+    let .Some(idx) = last_sep else {
+        return ("", norm)
+    }
+    let dir_raw = norm[0..(idx + 1)].clone()
+    let base = norm[(idx + 1)..norm.len()].clone()
+    if base.is_empty() {
+        return ("", format_model_display_path(norm, max_dir_bytes, use_backslash))
+    }
+    let dir_disp = if dir_raw.len() > max_dir_bytes && max_dir_bytes >= 16 {
+        middle_truncate_path(dir_raw, max_dir_bytes)
+    } else {
+        dir_raw
+    }
+    (dir_disp, base)
+}
+
+/// Normalize separators and middle-truncate a model path while keeping its basename intact.
+pub fn format_model_display_path(path: str, max_bytes: u64, use_backslash: bool) -> str {
+    let norm = normalize_display_path(path, use_backslash)
+    middle_truncate_path(norm, max_bytes)
+}
+
+/// Honest display label for a `RollbackTx` record.
+/// Once `status == "rolled_back"`, `backup_inode_swap` removes the backup hard link and sets
+/// `backup_removed = true`, so completed rollbacks must not be labeled `canonical_copy (verified)`.
+pub fn rollback_mode_label(tx: clot.model.RollbackTx) -> str {
+    if tx.was_symlink {
+        "symlink_restore"
+    } else if tx.status == "rolled_back" {
+        "restored"
+    } else if tx.backup_removed {
+        "canonical_copy (verified)"
+    } else {
+        "backup_inode_swap"
+    }
+}
+
 /// Replace CLI dry-run hint phrasing with GUI-appropriate copy for Operations previews (QA-088).
 pub fn format_share_reason_gui(reason: str) -> str {
     reason.replace("pass --apply or --yes to execute", "preview — click Apply Share to execute")

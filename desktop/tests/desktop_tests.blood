@@ -64,6 +64,20 @@ priv fn on_wrapper(mut s: clot_desktop.AppState, move msg: clot_desktop.Msg, mov
     move cmds
 }
 
+priv fn run_job_sync(req: clot_desktop.JobRequest, cancel_requested: bool) -> clot_desktop.WorkerOutcome needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    clot.fs.StorageInfo,
+    std.sys.Random,
+} {
+    let slot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot { cancel_requested })
+    defer std.sync.Shared.release_mutex(move slot)
+    clot_desktop.execute_job_with_slot(req, slot)
+}
+
 test "GUI headless Scene renders all 6 tabs, search/filter/sort, and dark/light theme" {
     let entries: Vec<clot.model.ModelEntry> = [
         sample_entry("llama-7b", "/tmp/models/llama-7b.gguf", .Ollama, 4_000_000_000),
@@ -232,7 +246,7 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
             index_override: .Some(idx_path.clone()),
         }
         let scan_req = clot_desktop.build_job_request(st, .Scan, true)
-        let scan_out = clot_desktop.execute_job(scan_req, false)
+        let scan_out = run_job_sync(scan_req, false)
         assert scan_out.error.is_none()
         clot_desktop.apply_worker_outcome(mut st, move scan_out)
 
@@ -243,7 +257,7 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
         assert gui_idx.entries.len() == 3
 
         // Verify duplicates match CLI core.
-        let dup_out = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Duplicates, false), false)
+        let dup_out = run_job_sync(clot_desktop.build_job_request(st, .Duplicates, false), false)
         let cli_dup = clot.ops.run_duplicates(clot.ops.DuplicatesOptions {}, global)?
         clot_desktop.apply_worker_outcome(mut st, move dup_out)
         let gui_dup = st.duplicates.clone().unwrap_or(clot.ops.DuplicatesResult { schema_version: 1, duplicate_groups: [], hard_linked_groups: [], total_duplicate_files: 0, total_recoverable_bytes: 0, recoverable_bytes_mode: "", skipped_changed_files: 0, diagnostics: [] })
@@ -256,7 +270,7 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
             index_override: .Some(idx_path.clone()),
             inspect_target: bad,
         }
-        let bad_out = clot_desktop.execute_job(clot_desktop.build_job_request(st_bad, .Inspect, false), false)
+        let bad_out = run_job_sync(clot_desktop.build_job_request(st_bad, .Inspect, false), false)
         assert bad_out.inspect_error.is_some()
         assert bad_out.inspect_is_malformed
 
@@ -265,11 +279,11 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
             index_override: .Some(idx_path.clone()),
             inspect_target: std.path.join(models, "does-not-exist.gguf"),
         }
-        let miss_out = clot_desktop.execute_job(clot_desktop.build_job_request(st_miss, .Inspect, false), false)
+        let miss_out = run_job_sync(clot_desktop.build_job_request(st_miss, .Inspect, false), false)
         assert miss_out.inspect_error.is_some()
 
         // Cooperative read-only cancellation stops before execution.
-        let cancelled = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Scan, false), true)
+        let cancelled = run_job_sync(clot_desktop.build_job_request(st, .Scan, false), true)
         assert cancelled.cancelled
 
         // Background PoolTasks worker delivery via Shared<Mutex<WorkerSlot>> + Env.Fixed.
@@ -289,7 +303,7 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
                 }
                 if rq is .Some(req) && em is .Some(env_map) {
                     let out = provide { std.sys.Env.Fixed(move env_map) } {
-                        clot_desktop.execute_job(req, false)
+                        run_job_sync(req, false)
                     }
                     ch.with_mutex { mut ws => ws.pending = .Some(out) }
                 }
@@ -336,20 +350,20 @@ test "GUI Phase C share stale-preview rejection, fresh apply, rollback WAL list/
         }
 
         // Preview share -> mutate b.gguf -> ApplyShare MUST reject as stale preview!
-        let prev1 = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewShare, false), false)
+        let prev1 = run_job_sync(clot_desktop.build_job_request(st, .PreviewShare, false), false)
         assert prev1.share_preview.is_some()
         clot_desktop.apply_worker_outcome(mut st, move prev1)
         std.sys.Fs.write(b, make_test_gguf("llama", 1024))?
-        let stale_apply = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyShare, false), false)
+        let stale_apply = run_job_sync(clot_desktop.build_job_request(st, .ApplyShare, false), false)
         assert stale_apply.error.is_some()
         assert (stale_apply.error ?? "").contains("stale")
 
         // Restore b.gguf -> rescan -> fresh preview -> apply -> list rollback -> rollback restore.
         std.sys.Fs.write(b, payload)?
         let _ = clot.ops.run_scan(clot.ops.ScanOptions { hash: true }, global)?
-        let prev2 = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewShare, false), false)
+        let prev2 = run_job_sync(clot_desktop.build_job_request(st, .PreviewShare, false), false)
         clot_desktop.apply_worker_outcome(mut st, move prev2)
-        let app_res = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyShare, false), false)
+        let app_res = run_job_sync(clot_desktop.build_job_request(st, .ApplyShare, false), false)
         assert app_res.error.is_none()
         clot_desktop.apply_worker_outcome(mut st, move app_res)
         assert st.rollbacks.len() == 1
@@ -357,24 +371,24 @@ test "GUI Phase C share stale-preview rejection, fresh apply, rollback WAL list/
         assert !tx_id.is_empty()
 
         st.rollback_confirm_tx = .Some(tx_id)
-        let rb_res = clot_desktop.execute_job(clot_desktop.build_job_request(st, .Rollback, false), false)
+        let rb_res = run_job_sync(clot_desktop.build_job_request(st, .Rollback, false), false)
         assert rb_res.error.is_none()
 
         // Protected Ollama path refused by Move preview & apply through shared guardrails.
         st.move_src_input = a
         st.move_dst_input = std.path.join(ol_dir, "sha256-evil")
-        let ol_refused = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewMove, false), false)
+        let ol_refused = run_job_sync(clot_desktop.build_job_request(st, .PreviewMove, false), false)
         assert ol_refused.error.is_some()
         assert (ol_refused.error ?? "").contains("refused unsafe")
 
         // Valid Move preview -> explicit ApplyMove relocates file and updates index.
         let mv_dst = std.path.join(dst_dir, "relocated.gguf")
         st.move_dst_input = mv_dst.clone()
-        let mv_prev = clot_desktop.execute_job(clot_desktop.build_job_request(st, .PreviewMove, false), false)
+        let mv_prev = run_job_sync(clot_desktop.build_job_request(st, .PreviewMove, false), false)
         assert mv_prev.error.is_none()
         assert mv_prev.move_preview.is_some()
         clot_desktop.apply_worker_outcome(mut st, move mv_prev)
-        let mv_apply = clot_desktop.execute_job(clot_desktop.build_job_request(st, .ApplyMove, false), false)
+        let mv_apply = run_job_sync(clot_desktop.build_job_request(st, .ApplyMove, false), false)
         assert mv_apply.error.is_none()
         assert std.sys.Fs.exists(mv_dst)?
         assert !(std.sys.Fs.exists(std.path.join(models, "a.gguf"))?)
@@ -418,7 +432,7 @@ test "GUI handles FaultFs permission denied, advisory lock compatibility, and na
             index_override: .Some(idx_path),
         }
         let scan_res = provide { clot.fs.FaultFs(shared.share()) } {
-            clot_desktop.execute_job(clot_desktop.build_job_request(st, .Scan, false), false)
+            run_job_sync(clot_desktop.build_job_request(st, .Scan, false), false)
         }
         // Scan surfaces diagnostic warning rather than crashing.
         assert scan_res.notice.contains("warning") || scan_res.error.is_some()
@@ -434,4 +448,187 @@ test "GUI handles FaultFs permission denied, advisory lock compatibility, and na
         assert w.node_count() > 5
     }
 }
+
+test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy SelectModel, settings merge, VList, lint_layout" {
+    // QA-069, QA-072, QA-075, QA-079 pure state checks.
+    let s = clot_desktop.AppState {
+        move_src_input: "/tmp/a.gguf",
+        move_dst_input: "/tmp/dst.gguf",
+    }
+    s.move_preview = .Some(clot_desktop.MovePreviewState {
+        plan: clot.model.MoveResult {
+            schema_version: 1,
+            dry_run: true,
+            source: "/tmp/a.gguf",
+            destination: "/tmp/dst.gguf",
+            mode: "same_fs",
+            shard_count: 1,
+            total_bytes: 100,
+            index_updated: false,
+            moved: [],
+            warnings: ["warn-move-preview-line"],
+        },
+        options: clot.migrate.MoveOptions { source: "/tmp/a.gguf", destination: "/tmp/dst.gguf", force: true },
+        snapshots: [],
+        summary: "ok",
+    })
+    // Even if live input drifts, ApplyMove executes mp.options verbatim (QA-069).
+    s.move_src_input = "/tmp/other-b.gguf"
+    let drifted_req = clot_desktop.build_job_request(s, .ApplyMove, false)
+    assert drifted_req.move_opts.source == "/tmp/a.gguf"
+    assert drifted_req.move_opts.force
+
+    // SelectModel clears stale move_preview when switching source (QA-069).
+    let _ = clot_desktop.apply_pure_msg(mut s, .SelectModel("/tmp/b.gguf"))
+    assert s.move_preview.is_none()
+
+    // SelectModel while busy never launches Inspect (QA-072).
+    s.job_kind = .Scan
+    s.job_status = .Running
+    assert clot_desktop.apply_pure_msg(mut s, .SelectModel("/tmp/c.gguf")).is_none()
+
+    // QuitRequested while busy read-only requests cancel instead of immediate quit (QA-079).
+    assert clot_desktop.apply_pure_msg(mut s, .QuitRequested).is_none()
+    assert !s.quit_approved
+    assert s.job_status is .Canceling
+    assert !s.close_blocked_msg.is_empty()
+
+    // Failed outcome clears close_blocked_msg and preserves Failed status (QA-073).
+    let fail_out = clot_desktop.WorkerOutcome {
+        kind: .Rollback,
+        error: .Some("boom"),
+        tech_detail: "details",
+    }
+    clot_desktop.apply_worker_outcome(mut s, move fail_out)
+    assert s.job_status is .Failed
+    assert s.close_blocked_msg.is_empty()
+
+    // SetInspectTarget updates text without triggering worker Inspect (QA-075).
+    assert clot_desktop.apply_pure_msg(mut s, .SetInspectTarget("/tmp/typed-char")).is_none()
+    assert s.inspect_target == "/tmp/typed-char"
+
+    // VList virtualizes 400 rows without 250-row cap, and ui.lint_layout executes cleanly (QA-080).
+    let many: Vec<clot.model.ModelEntry> = []
+    for i in 0..400u64 {
+        many.push(sample_entry("model-$i", "/tmp/models/model-$i.gguf", .LlamaCpp, 1000 + i))
+    }
+    let st_big = clot_desktop.AppState {
+        has_loaded: true,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            roots: [],
+            entries: many,
+            diagnostics: [],
+        }),
+    }
+    let wb = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shb = ui.FakeShell {}
+    let _ = wb.step_with(st_big, mut shb, ui.OutlineText {}, draw_wrapper)
+    let nodes_big = wb.node_count()
+    assert nodes_big > 10 && nodes_big < 260
+    let _ = clot_desktop.apply_pure_msg(mut st_big, .ScrollModels(640))
+    assert st_big.model_scroll_y == 640
+    let _ = clot_desktop.apply_pure_msg(mut st_big, .SetSearch("model-399"))
+    assert st_big.model_scroll_y == 0
+    assert clot_desktop.filtered_model_indices(st_big).len() == 1
+    let _ = clot_desktop.apply_pure_msg(mut st_big, .SetSearch(""))
+    let _ = wb.step_with(st_big, mut shb, ui.OutlineText {}, draw_wrapper)
+    let _ = ui.lint_layout(wb, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+
+    // TempDir checks for QA-071 (dest fingerprint), QA-074 (locked settings merge), QA-076/078.
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-qa71")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let src = std.path.join(root, "src.gguf")
+        let dst = std.path.join(root, "dst.gguf")
+        let dir_a = std.path.join(root, "dir_a")
+        let dir_b = std.path.join(root, "dir_b")
+        std.sys.Fs.make_dir_all(dir_a)?
+        std.sys.Fs.make_dir_all(dir_b)?
+        std.sys.Fs.write(src, make_test_gguf("llama", 256))?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions { config: .Some(cfg_path.clone()), index: .Some(idx_path.clone()), quiet: true }
+
+        // QA-074: concurrent add-dir preserved by run_config_update_settings.
+        let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: dir_a.clone() }, global)?
+        let upd = clot.ops.run_config_update_settings(
+            clot.ops.ConfigUpdateSettingsOptions { ollama_dir: .Some(dir_b.clone()), ignore_patterns: ["*.part"] },
+            global,
+        )?
+        assert upd.config.custom_dirs.len() == 1
+        assert upd.config.ollama_dir is .Some(od) && od == dir_b
+
+        // QA-071: destination created between PreviewMove and ApplyMove invalidates preview.
+        let st_mv = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+            move_src_input: src,
+            move_dst_input: dst.clone(),
+            move_force: true,
+        }
+        let mp_out = run_job_sync(clot_desktop.build_job_request(st_mv, .PreviewMove, false), false)
+        assert mp_out.move_preview.is_some()
+        clot_desktop.apply_worker_outcome(mut st_mv, move mp_out)
+        std.sys.Fs.write(dst, make_test_gguf("llama", 512))?
+        let stale_mv = run_job_sync(clot_desktop.build_job_request(st_mv, .ApplyMove, false), false)
+        assert stale_mv.error.is_some()
+        assert (stale_mv.error ?? "").contains("created since preview")
+
+        // QA-078: ListRollback failure sets rollbacks_error instead of silent empty list.
+        let rb_dir = clot.migrate.resolve_rollback_dir(idx_path)
+        std.sys.Fs.make_dir_all(rb_dir)?
+        let fs_err = clot.fs.FaultState {
+            rules: [clot.fs.FaultRule { op: .List, kind: .Denied, match_prefix: rb_dir, after_calls: 0, remaining: 1 }],
+        }
+        let fsh = std.sync.Shared.new_mutex(fs_err)
+        defer std.sync.Shared.release_mutex(move fsh)
+        let rb_out = provide { clot.fs.FaultFs(fsh.share()) } {
+            run_job_sync(clot_desktop.build_job_request(st_mv, .ListRollback, false), false)
+        }
+        assert rb_out.rollbacks_error.is_some()
+        clot_desktop.apply_worker_outcome(mut st_mv, move rb_out)
+        assert st_mv.rollbacks_error.is_some()
+
+        // QA-076: execute_job_with_slot respects cancel_requested.
+        let cslot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot { cancel_requested: true })
+        defer std.sync.Shared.release_mutex(move cslot)
+        let c_out = clot_desktop.execute_job_with_slot(clot_desktop.build_job_request(st_mv, .RefreshAll, false), cslot)
+        assert c_out.cancelled
+    }
+
+    // QA-077 & QA-078: render Operations tab with preview warnings and rollbacks_error.
+    let st_ops = clot_desktop.AppState {
+        has_loaded: true,
+        tab: .Operations,
+        rollbacks_error: .Some("permission denied"),
+        move_preview: s.move_preview.clone(),
+    }
+    st_ops.move_preview = .Some(clot_desktop.MovePreviewState {
+        plan: clot.model.MoveResult {
+            schema_version: 1,
+            dry_run: true,
+            source: "/tmp/a.gguf",
+            destination: "/tmp/b.gguf",
+            mode: "same_fs",
+            shard_count: 1,
+            total_bytes: 100,
+            index_updated: false,
+            moved: [],
+            warnings: ["warn-move-preview-line"],
+        },
+        options: clot.migrate.MoveOptions { source: "/tmp/a.gguf", destination: "/tmp/b.gguf" },
+        snapshots: [],
+        summary: "ok",
+    })
+    let wo = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let sho = ui.FakeShell {}
+    let _ = wo.step_with(st_ops, mut sho, ui.OutlineText {}, draw_wrapper)
+    assert wo.node_count() > 10
+}
+
 

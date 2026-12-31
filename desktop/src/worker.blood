@@ -22,6 +22,7 @@ pub struct WorkerOutcome {
     pub verify: Option<clot.ops.VerifyResult> = .None
     pub doctor: Option<clot.ops.DoctorResult> = .None
     pub rollbacks: Option<Vec<clot.migrate.RollbackListEntry>> = .None
+    pub rollbacks_error: Option<str> = .None
 
     pub inspect_target: Option<str> = .None
     pub inspect_text: Option<str> = .None
@@ -68,16 +69,12 @@ pub fn build_job_request(s: AppState, kind: JobKind, hash_on_scan: bool) -> JobR
         .Some(sp) => sp.snapshots.clone()
         .None => []
     }
-    let move_snaps: Vec<PreviewFingerprint> = match s.move_preview {
-        .Some(mp) => mp.snapshots.clone()
-        .None => []
-    }
-    JobRequest {
-        kind,
-        hash_on_scan,
-        global: global_options(s),
-        inspect_target: s.inspect_target.clone(),
-        share_opts: clot.migrate.ShareOptions {
+    // For ApplyShare, always execute the exact options captured at preview time (QA-069).
+    let share_opts = if kind is .ApplyShare && s.share_preview is .Some(sp) {
+        let po = sp.options.clone()
+        clot.migrate.ShareOptions { dry_run: false, apply: true, yes: true, ..po }
+    } else {
+        clot.migrate.ShareOptions {
             dry_run: kind is .PreviewShare,
             apply: kind is .ApplyShare,
             yes: kind is .ApplyShare,
@@ -88,9 +85,18 @@ pub fn build_job_request(s: AppState, kind: JobKind, hash_on_scan: bool) -> JobR
             allow_symlink_replace: s.share_allow_symlink_replace,
             blake3: share_b3,
             concurrency: 0,
-        },
-        share_snapshots: share_snaps,
-        move_opts: clot.migrate.MoveOptions {
+        }
+    }
+    let move_snaps: Vec<PreviewFingerprint> = match s.move_preview {
+        .Some(mp) => mp.snapshots.clone()
+        .None => []
+    }
+    // For ApplyMove, always execute the exact options captured at preview time (QA-069).
+    let move_opts = if kind is .ApplyMove && s.move_preview is .Some(mp) {
+        let po = mp.options.clone()
+        clot.migrate.MoveOptions { dry_run: false, apply: true, yes: true, ..po }
+    } else {
+        clot.migrate.MoveOptions {
             source: s.move_src_input.trim(),
             destination: s.move_dst_input.trim(),
             dry_run: kind is .PreviewMove,
@@ -100,7 +106,16 @@ pub fn build_job_request(s: AppState, kind: JobKind, hash_on_scan: bool) -> JobR
             break_hardlink: s.move_break_hardlink,
             allow_partial_shard: s.move_allow_partial_shard,
             reserve_bytes: 0,
-        },
+        }
+    }
+    JobRequest {
+        kind,
+        hash_on_scan,
+        global: global_options(s),
+        inspect_target: s.inspect_target.clone(),
+        share_opts,
+        share_snapshots: share_snaps,
+        move_opts,
         move_snapshots: move_snaps,
         rollback_tx_id: s.rollback_confirm_tx.clone() ?? "",
     }
@@ -115,6 +130,26 @@ priv fn fail_outcome(kind: JobKind, move msg: str, move detail: str) -> WorkerOu
     o.error = .Some(msg)
     o.tech_detail = detail
     o
+}
+
+priv fn cancelled_outcome(kind: JobKind, move detail: str) -> WorkerOutcome {
+    let o = base_outcome(kind)
+    o.cancelled = true
+    o.notice = detail
+    o
+}
+
+priv fn record_sub_error(mut o: WorkerOutcome, label: str, err: clot.model.ClotError) {
+    let msg = clot.model.ClotError.message(err)
+    let line = "$label: $msg"
+    if o.tech_detail.is_empty() {
+        o.tech_detail = line.clone()
+    } else {
+        o.tech_detail.push("\n$line")
+    }
+    if o.error.is_none() {
+        o.error = .Some(line)
+    }
 }
 
 /// Format any inspect target (GGUF single/shard, Safetensors, ONNX, MLX/package) via `clot.ops`.
@@ -164,25 +199,35 @@ priv fn collect_share_paths(plan: clot.model.ShareResult) -> Vec<str> {
     out
 }
 
-priv fn collect_move_paths(plan: clot.model.MoveResult) -> Vec<str> {
-    let out: Vec<str> = []
+priv fn collect_move_paths(plan: clot.model.MoveResult) -> (Vec<str>, Vec<str>) {
+    let srcs: Vec<str> = []
+    let dsts: Vec<str> = []
     for i in 0..plan.moved.len() {
         let m = plan.moved[i]
-        if !m.source_path.is_empty() && !out.contains(m.source_path) {
-            out.push(m.source_path.clone())
+        if !m.source_path.is_empty() && !srcs.contains(m.source_path) {
+            srcs.push(m.source_path.clone())
+        }
+        if !m.dest_path.is_empty() && !dsts.contains(m.dest_path) {
+            dsts.push(m.dest_path.clone())
         }
     }
-    out
+    (srcs, dsts)
 }
 
 /// Check if cooperative cancel was requested (never aborts mutating jobs).
-priv fn check_cancelled(req_kind: JobKind, cancel_opt: bool) -> bool {
-    cancel_opt && !JobKind.is_mutating(req_kind)
+priv fn check_cancelled_slot(req_kind: JobKind, slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) -> bool {
+    if JobKind.is_mutating(req_kind) {
+        return false
+    }
+    slot.with_mutex { ws => ws.cancel_requested }
 }
 
-/// Execute a `JobRequest` directly against the shared `clot` core.
-/// Runs safely both inside a `PoolTasks` worker and synchronously in tests.
-pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome needs {
+/// Execute a `JobRequest` against the shared `clot` core, polling `slot.cancel_requested`
+/// between worker phases for read-only jobs (never interrupts mutating transactions).
+pub fn execute_job_with_slot(
+    req: JobRequest,
+    slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>,
+) -> WorkerOutcome needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Stdio,
@@ -191,11 +236,8 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
     clot.fs.StorageInfo,
     std.sys.Random,
 } {
-    if check_cancelled(req.kind, cancel_requested) {
-        let c = base_outcome(req.kind)
-        c.cancelled = true
-        c.notice = "${JobKind.label(req.kind)} cancelled before starting."
-        return c
+    if check_cancelled_slot(req.kind, slot) {
+        return cancelled_outcome(req.kind, "${JobKind.label(req.kind)} cancelled before starting.")
     }
 
     match req.kind {
@@ -213,38 +255,62 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     o.config = .Some(cr.config)
                     o.config_warnings = .Some(cr.warnings)
                 }
-                .Err(e) => {
-                    let msg = clot.model.ClotError.message(e)
-                    o.error = .Some("Config error: $msg")
-                    o.tech_detail = msg
-                }
+                .Err(e) => record_sub_error(mut o, "Config error", e),
+            }
+            if check_cancelled_slot(req.kind, slot) {
+                o.cancelled = true
+                o.notice = "Refresh cancelled after config load."
+                return o
             }
 
             let idx_res = try clot.index.try_load_index(idx_path)
             match idx_res {
-                .Ok(idx_opt) => {
-                    o.index = idx_opt
-                }
-                .Err(e) => {
-                    let msg = clot.model.ClotError.message(e)
-                    o.error = .Some("Index error: $msg")
-                    o.tech_detail = msg
-                }
+                .Ok(idx_opt) => { o.index = idx_opt }
+                .Err(e) => record_sub_error(mut o, "Index error", e),
+            }
+            if check_cancelled_slot(req.kind, slot) {
+                o.cancelled = true
+                o.notice = "Refresh cancelled after index load."
+                return o
             }
 
             let doc_res = try clot.ops.run_doctor(clot.ops.DoctorOptions {}, req.global)
-            if doc_res is .Ok(dr) {
-                o.doctor = .Some(dr)
+            match doc_res {
+                .Ok(dr) => { o.doctor = .Some(dr) }
+                .Err(e) => record_sub_error(mut o, "Doctor error", e),
             }
+            if check_cancelled_slot(req.kind, slot) {
+                o.cancelled = true
+                o.notice = "Refresh cancelled after doctor check."
+                return o
+            }
+
             let st_res = try clot.ops.run_storage(clot.ops.StorageOptions {}, req.global)
-            if st_res is .Ok(sr) {
-                o.storage = .Some(sr)
+            match st_res {
+                .Ok(sr) => { o.storage = .Some(sr) }
+                .Err(e) => record_sub_error(mut o, "Storage error", e),
             }
+            if check_cancelled_slot(req.kind, slot) {
+                o.cancelled = true
+                o.notice = "Refresh cancelled after storage summary."
+                return o
+            }
+
             let rb_res = try clot.migrate.list_rollback_txs(req.global)
-            if rb_res is .Ok(rbs) {
-                o.rollbacks = .Some(rbs)
+            match rb_res {
+                .Ok(rbs) => {
+                    o.rollbacks = .Some(rbs)
+                    o.rollbacks_error = .None
+                }
+                .Err(e) => {
+                    let msg = clot.model.ClotError.message(e)
+                    o.rollbacks_error = .Some(msg)
+                    record_sub_error(mut o, "Rollback log error", e)
+                }
             }
-            o.notice = if o.index.is_some() {
+            o.notice = if o.error.is_some() {
+                "Refresh completed with errors — expand Details for diagnostic info."
+            } else if o.index.is_some() {
                 "Loaded indexed library and diagnostics."
             } else {
                 "No index yet — add a model folder in Settings and click Scan."
@@ -263,19 +329,34 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     let o = base_outcome(.Scan)
                     let idx_path = clot.index.resolve_index_path(req.global.index)
                     let idx_res = try clot.index.try_load_index(idx_path)
-                    if idx_res is .Ok(idx_opt) {
-                        o.index = idx_opt
+                    match idx_res {
+                        .Ok(idx_opt) => { o.index = idx_opt }
+                        .Err(e) => record_sub_error(mut o, "Index reload error", e),
+                    }
+                    if check_cancelled_slot(req.kind, slot) {
+                        o.cancelled = true
+                        o.notice = "Scan finished; follow-up diagnostics cancelled."
+                        return o
                     }
                     let st_res = try clot.ops.run_storage(clot.ops.StorageOptions {}, req.global)
-                    if st_res is .Ok(st) {
-                        o.storage = .Some(st)
+                    match st_res {
+                        .Ok(st) => { o.storage = .Some(st) }
+                        .Err(e) => record_sub_error(mut o, "Storage refresh error", e),
+                    }
+                    if check_cancelled_slot(req.kind, slot) {
+                        o.cancelled = true
+                        o.notice = "Scan finished; doctor check cancelled."
+                        return o
                     }
                     let doc_res = try clot.ops.run_doctor(clot.ops.DoctorOptions {}, req.global)
-                    if doc_res is .Ok(dr) {
-                        o.doctor = .Some(dr)
+                    match doc_res {
+                        .Ok(dr) => { o.doctor = .Some(dr) }
+                        .Err(e) => record_sub_error(mut o, "Doctor refresh error", e),
                     }
                     let diag_n = sr.diagnostics.len()
-                    o.notice = if diag_n > 0 {
+                    o.notice = if o.error.is_some() {
+                        "Scan finished (${sr.models_found} model(s)), but follow-up refresh failed."
+                    } else if diag_n > 0 {
                         "Scan finished with $diag_n warning(s): ${sr.models_found} model(s), ${sr.hashed_count} hashed."
                     } else {
                         "Scan complete: ${sr.models_found} model(s) found (${clot.model.format_bytes_human(sr.total_bytes)})."
@@ -310,9 +391,15 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     let o = base_outcome(.Verify)
                     o.notice = "Verify checked ${vr.checked} model(s): ${vr.ok} OK, ${vr.missing} missing, ${vr.modified} modified, ${vr.hash_mismatch} hash mismatch, ${vr.gguf_invalid} invalid header."
                     o.verify = .Some(vr)
+                    if check_cancelled_slot(req.kind, slot) {
+                        o.cancelled = true
+                        o.notice = "Verify finished; follow-up doctor check cancelled."
+                        return o
+                    }
                     let doc_res = try clot.ops.run_doctor(clot.ops.DoctorOptions {}, req.global)
-                    if doc_res is .Ok(dr) {
-                        o.doctor = .Some(dr)
+                    match doc_res {
+                        .Ok(dr) => { o.doctor = .Some(dr) }
+                        .Err(e) => record_sub_error(mut o, "Doctor refresh error", e),
                     }
                     o
                 }
@@ -352,7 +439,7 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                         options: opts,
                         snapshots: snaps,
                     })
-                    o.notice = "Share dry-run preview ready. Review paths and click Apply Share to execute."
+                    o.notice = "Share dry-run preview ready. Review paths and warnings, then click Apply Share."
                     o
                 }
                 .Err(e) => {
@@ -376,9 +463,22 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     o.clear_share_preview = true
                     let idx_path = clot.index.resolve_index_path(req.global.index)
                     let idx_res = try clot.index.try_load_index(idx_path)
-                    if idx_res is .Ok(idx_opt) { o.index = idx_opt }
+                    match idx_res {
+                        .Ok(idx_opt) => { o.index = idx_opt }
+                        .Err(e) => record_sub_error(mut o, "Index reload error", e),
+                    }
                     let rb_res = try clot.migrate.list_rollback_txs(req.global)
-                    if rb_res is .Ok(rbs) { o.rollbacks = .Some(rbs) }
+                    match rb_res {
+                        .Ok(rbs) => {
+                            o.rollbacks = .Some(rbs)
+                            o.rollbacks_error = .None
+                        }
+                        .Err(e) => {
+                            let msg = clot.model.ClotError.message(e)
+                            o.rollbacks_error = .Some(msg)
+                            record_sub_error(mut o, "Rollback log error", e)
+                        }
+                    }
                     o.notice = "Share applied: ${sr.tx_ids.len()} tx(s), saved ${clot.model.format_bytes_human(sr.total_saved_bytes)} (${sr.saved_bytes_mode})."
                     o
                 }
@@ -396,8 +496,12 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
             let res = try clot.migrate.run_move(opts, req.global)
             match res {
                 .Ok(plan) => {
-                    let paths = collect_move_paths(plan)
-                    let snaps = capture_preview_snapshots(paths.view_of())
+                    let (src_paths, dst_paths) = collect_move_paths(plan)
+                    let snaps = capture_preview_snapshots_mode(src_paths.view_of(), true)
+                    let dst_snaps = capture_preview_snapshots_mode(dst_paths.view_of(), false)
+                    for ds in move dst_snaps {
+                        snaps.push(move ds)
+                    }
                     let o = base_outcome(.PreviewMove)
                     o.move_preview = .Some(MovePreviewState {
                         summary: format_move_preview_summary(plan),
@@ -405,7 +509,7 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                         options: opts,
                         snapshots: snaps,
                     })
-                    o.notice = "Move dry-run preview ready. Review source/destination and click Apply Move."
+                    o.notice = "Move dry-run preview ready. Review source/destination and warnings, then click Apply Move."
                     o
                 }
                 .Err(e) => {
@@ -429,7 +533,10 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     o.clear_move_preview = true
                     let idx_path = clot.index.resolve_index_path(req.global.index)
                     let idx_res = try clot.index.try_load_index(idx_path)
-                    if idx_res is .Ok(idx_opt) { o.index = idx_opt }
+                    match idx_res {
+                        .Ok(idx_opt) => { o.index = idx_opt }
+                        .Err(e) => record_sub_error(mut o, "Index reload error", e),
+                    }
                     o.notice = "Move complete: ${mr.shard_count} file(s), mode=${mr.mode}, total=${clot.model.format_bytes_human(mr.total_bytes)}."
                     o
                 }
@@ -452,9 +559,22 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     o.clear_rollback_confirm = true
                     let idx_path = clot.index.resolve_index_path(req.global.index)
                     let idx_res = try clot.index.try_load_index(idx_path)
-                    if idx_res is .Ok(idx_opt) { o.index = idx_opt }
+                    match idx_res {
+                        .Ok(idx_opt) => { o.index = idx_opt }
+                        .Err(e) => record_sub_error(mut o, "Index reload error", e),
+                    }
                     let rb_res = try clot.migrate.list_rollback_txs(req.global)
-                    if rb_res is .Ok(rbs) { o.rollbacks = .Some(rbs) }
+                    match rb_res {
+                        .Ok(rbs) => {
+                            o.rollbacks = .Some(rbs)
+                            o.rollbacks_error = .None
+                        }
+                        .Err(e) => {
+                            let msg = clot.model.ClotError.message(e)
+                            o.rollbacks_error = .Some(msg)
+                            record_sub_error(mut o, "Rollback log error", e)
+                        }
+                    }
                     o.notice = "Rollback ${rr.tx_id}: status=${rr.status}, mode=${rr.mode}. ${rr.detail}"
                     o
                 }
@@ -473,11 +593,14 @@ pub fn execute_job(req: JobRequest, cancel_requested: bool) -> WorkerOutcome nee
                     let o = base_outcome(.ListRollback)
                     o.notice = "Loaded ${rbs.len()} rollback record(s)."
                     o.rollbacks = .Some(rbs)
+                    o.rollbacks_error = .None
                     o
                 }
                 .Err(e) => {
                     let m = clot.model.ClotError.message(e)
-                    fail_outcome(.ListRollback, "Failed to list rollback log: $m", move m)
+                    let o = fail_outcome(.ListRollback, "Failed to list rollback log: $m", m.clone())
+                    o.rollbacks_error = .Some(m)
+                    o
                 }
             }
         }
@@ -499,7 +622,15 @@ pub fn apply_worker_outcome(mut s: AppState, move o: WorkerOutcome) {
     if o.storage is .Some(st) { s.storage = .Some(st) }
     if o.verify is .Some(vr) { s.verify = .Some(vr) }
     if o.doctor is .Some(dr) { s.doctor = .Some(dr) }
-    if o.rollbacks is .Some(rbs) { s.rollbacks = rbs }
+    if o.rollbacks is .Some(rbs) {
+        s.rollbacks = rbs
+        s.rollbacks_error = .None
+    }
+    if o.rollbacks_error is .Some(re) {
+        s.rollbacks_error = .Some(re)
+    } else if o.kind is .ListRollback && o.error.is_none() {
+        s.rollbacks_error = .None
+    }
 
     if o.inspect_target is .Some(t) { s.inspect_target = t }
     if o.inspect_text is .Some(txt) { s.inspect_text = txt }

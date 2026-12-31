@@ -334,9 +334,9 @@ If approved, replace subprocess execution inside `StorageInfo.Host` with a singl
 4. **Platform-honest desktop integration (`ui.desktop`):**
    - `ui.desktop` provides native folder pickers on macOS and Windows, and returns `Error.Unsupported` on Linux (`desktop_stub.c`). `clot-desktop` degrades gracefully on Linux with an explicit path input + status note rather than faking a native dialog or bundling external dialog binaries.
 5. **Safe shutdown & mutation protocol:**
-   - Uses `ui.app.Runner` (`ClosePolicy.Ask` + `QuitPolicy.Ask` + `Shell.on_close`) so closing the window during a running mutation never abandons unsafe partial work; read-only operations use cooperative cancellation flags (`Shared<Mutex<bool>>`).
+   - Uses `ui.app.Runner` (`ClosePolicy.Ask` + `QuitPolicy.Ask` + `Shell.on_close` + `Shell.on_quit`) so closing or quitting during a running mutation never abandons unsafe partial work; read-only operations poll cooperative cancellation flags (`Shared<Mutex<WorkerSlot>>`) between worker phases, and the event loop breaks immediately returning `2` when `runner.open_error_count() > 0`.
 6. **Headless testing + native verification:**
-   - UI state transitions, action dispatch, worker integration, keyboard/focus, and layout lint run natively in `blood test` via `ui.Scene` + `ui.FakeShell` + `ui.OutlineText`, complemented by Linux `clang-19` + `wgpu-native` `v29.0.1.1` + Lavapipe headless render / `xvfb-run` launch verification. Real interactive macOS and Windows desktop testing must be recorded separately without inferring cross-OS pass status.
+   - UI state transitions, action dispatch, worker integration, virtualization (`ui.VList`), keyboard/focus, and `ui.lint_layout` run natively in `blood test` via `ui.Scene` + `ui.FakeShell` + `ui.OutlineText`, complemented by Linux `clang-19` build/exit verification. Note: `ui` `0.0.25` exposes file/PNG clipboard helpers only (no text clipboard API), so copy actions show a manual selectable field. Real interactive Linux (with `/usr/local` `wgpu-native` v29), macOS, and Windows desktop testing must be recorded separately without inferring cross-OS pass status.
 
 ### Consequences
 - **Positive:** 100% Blood application and GUI code; shared safety/guardrail/WAL core; `clot` CLI stays strictly zero-FFI and headless-buildable; exact reproducible dependency lock (`package.lock`).

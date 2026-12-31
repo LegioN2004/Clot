@@ -2,10 +2,10 @@ name: CI (Free Public-Repo Matrix)
 
 on:
   push:
-    branches: [agent/dev, main]
+    branches: [agent/dev, main, feature/desktop-gui]
     tags: ["v*"]
   pull_request:
-    branches: [agent/dev, main]
+    branches: [agent/dev, main, feature/desktop-gui]
   workflow_dispatch:
 
 permissions:
@@ -104,14 +104,22 @@ jobs:
       - name: Load, check, and lint
         run: |
           set -eu
+          if [ -f package.lock ]; then
+            blood pkg fetch
+          fi
           blood load .
           blood check
-          blood lint
+          if [ -f desktop/package.blood ]; then
+            blood lint clot
+            blood lint clot_desktop
+          else
+            blood lint
+          fi
 
       - name: Run full test suite and VM property tests
         run: |
           set -eu
-          blood test
+          blood test --timeout 120
           blood test --engine vm -k "(VM)"
 
       - name: Run Phase 0 suite
@@ -134,6 +142,18 @@ jobs:
             ./target/clot --config "$work/cfg/clot.json" --index "$work/state/index.json" --json doctor >/dev/null
           HOME="$work" XDG_CONFIG_HOME="$work/cfg" XDG_STATE_HOME="$work/state" \
             ./target/clot --config "$work/cfg/clot.json" --index "$work/state/index.json" --json storage --path "$work" >/dev/null
+
+          if [ -f desktop/package.blood ] && [ "${{ matrix.host }}" = "linux-x86_64" ]; then
+            blood build clot_desktop.main -o target/clot-desktop
+            test "$(./target/clot-desktop --version)" = "0.4.0"
+            ./target/clot-desktop --help >/dev/null
+            set +e
+            DISPLAY="" WAYLAND_DISPLAY="" timeout 10s ./target/clot-desktop --config "$work/cfg/clot.json" --index "$work/state/index.json"
+            rc=$?
+            set -e
+            echo "clot-desktop headless exit code (expected 2 without native window host): $rc"
+            test "$rc" -eq 2
+          fi
 
   windows:
     name: Windows x86_64 (windows-latest)
@@ -209,12 +229,23 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          if (Test-Path "package.lock") {
+            blood pkg fetch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           blood load .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          blood lint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "desktop/package.blood") {
+            blood lint clot
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            blood lint clot_desktop
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            blood lint
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run VM property tests and non-symlink Windows regression tests
         shell: pwsh

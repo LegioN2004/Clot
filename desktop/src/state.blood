@@ -134,11 +134,17 @@ pub enum JobStatus {
     Cancelled
 }
 
+pub const DESKTOP_VERSION: str = "0.4.0"
+pub const MODEL_ROW_HEIGHT_PT: f32 = 64.0
+pub const MODEL_LIST_VIEW_HEIGHT_PT: f32 = 360.0
+
 /// Snapshot of a file's identity & metadata captured during mutation preview
 /// to detect and reject stale previews before executing `share` or `move`.
 @derive(Eq, Show)
 pub struct PreviewFingerprint {
     pub path: str
+    pub existed: bool = true
+    pub follow: bool = true
     pub size_bytes: u64
     pub modified_ns: i64
     pub changed_ns: i64
@@ -170,11 +176,12 @@ pub struct AppState {
     pub config_override: Option<str> = .None
     pub index_override: Option<str> = .None
 
-    // Filters & sorting (Models tab)
+    // Filters, sorting & virtual scroll offset (Models tab)
     pub search: str = ""
     pub engine_filter: EngineFilter = .All
     pub sort_by: ModelSort = .SizeDesc
     pub selected_path: Option<str> = .None
+    pub model_scroll_y: i64 = 0
 
     // Loaded shared-core snapshots
     pub has_loaded: bool = false
@@ -186,6 +193,7 @@ pub struct AppState {
     pub verify: Option<clot.ops.VerifyResult> = .None
     pub doctor: Option<clot.ops.DoctorResult> = .None
     pub rollbacks: Vec<clot.migrate.RollbackListEntry> = []
+    pub rollbacks_error: Option<str> = .None
 
     // Model Details tab
     pub inspect_target: str = ""
@@ -241,6 +249,8 @@ pub enum Msg {
     SetSearch(str)
     SetEngineFilter(EngineFilter)
     SetSort(ModelSort)
+    ScrollModels(i64)
+    SetModelScroll(i64)
     SelectModel(str)
 
     // Read-only actions
@@ -249,6 +259,7 @@ pub enum Msg {
     StartScanHashed
     StartDuplicates
     StartVerify
+    SetInspectTarget(str)
     StartInspectSelected
     InspectPath(str)
     CancelJob
@@ -449,6 +460,21 @@ pub fn refresh_whole_drive_warning(mut s: AppState) {
     s.whole_drive_warning = clot.ops.is_whole_drive_root(s.add_dir_input)
 }
 
+/// Maximum virtual scroll offset (pt) for the currently filtered Models list.
+pub fn max_model_scroll_y(s: AppState) -> i64 {
+    let n = filtered_model_indices(s).len()
+    let total_pt = n.to_f32() * MODEL_ROW_HEIGHT_PT
+    if total_pt <= MODEL_LIST_VIEW_HEIGHT_PT {
+        0
+    } else {
+        (total_pt - MODEL_LIST_VIEW_HEIGHT_PT).to_i64()
+    }
+}
+
+priv fn clamp_scroll_y(y: i64, max_y: i64) -> i64 {
+    if y < 0 { 0 } else if y > max_y { max_y } else { y }
+}
+
 /// Apply pure state-only messages (safe to call from headless tests and UI loop).
 /// Returns `.Some(job)` when an action requests launching a background worker job.
 pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
@@ -463,22 +489,45 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         }
         .SetSearch(q) => {
             s.search = q
+            s.model_scroll_y = 0
             .None
         }
         .SetEngineFilter(f) => {
             s.engine_filter = f
+            s.model_scroll_y = 0
             .None
         }
         .SetSort(sk) => {
             s.sort_by = sk
+            s.model_scroll_y = 0
+            .None
+        }
+        .ScrollModels(dy) => {
+            let max_y = max_model_scroll_y(s)
+            s.model_scroll_y = clamp_scroll_y(s.model_scroll_y + dy, max_y)
+            .None
+        }
+        .SetModelScroll(y) => {
+            let max_y = max_model_scroll_y(s)
+            s.model_scroll_y = clamp_scroll_y(y, max_y)
             .None
         }
         .SelectModel(p) => {
             s.selected_path = .Some(p.clone())
+            // Clear stale move preview whenever selection changes source (QA-069).
+            if s.move_src_input != p {
+                s.move_preview = .None
+            }
             s.move_src_input = p.clone()
             s.inspect_target = p
             s.tab = .Details
-            .Some(.Inspect)
+            // Never launch Inspect or block the UI thread while another job is busy (QA-072).
+            if is_busy(s) {
+                s.notice = "Selected model — another job is running; click Inspect once it finishes."
+                .None
+            } else {
+                .Some(.Inspect)
+            }
         }
         .RefreshAll => {
             if is_busy(s) {
@@ -498,6 +547,10 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         }
         .StartVerify => {
             if is_busy(s) { .None } else { .Some(.Verify) }
+        }
+        .SetInspectTarget(p) => {
+            s.inspect_target = p
+            .None
         }
         .StartInspectSelected => {
             if is_busy(s) { .None } else if s.inspect_target.trim_view().is_empty() {
@@ -522,7 +575,7 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
                 if JobKind.is_mutating(s.job_kind) {
                     s.job_progress = "Cancellation pending — finishing current atomic step safely..."
                 } else {
-                    s.job_progress = "Cancelling..."
+                    s.job_progress = "Cancellation requested — stopping at next safe boundary..."
                 }
             }
             .None
@@ -650,7 +703,7 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         }
         .CopyText(txt) => {
             s.last_copied = txt.clone()
-            s.notice = "Selected text ready to copy (shown below — Ctrl+C/Cmd+C in field)."
+            s.notice = "Text clipboard unavailable in Blood UI 0.0.25 — select and copy below (Ctrl+C/Cmd+C)."
             .None
         }
         .ToggleTechDetail => {
@@ -679,23 +732,51 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         .QuitRequested => {
             if is_busy(s) && JobKind.is_mutating(s.job_kind) {
                 s.close_blocked_msg = "Cannot quit yet: ${JobKind.label(s.job_kind)} is finishing an atomic step."
+                .None
+            } else if is_busy(s) {
+                s.job_status = .Canceling
+                s.job_progress = "Cancelling read-only work before quitting..."
+                s.close_blocked_msg = "Waiting for active read-only task to stop at a safe boundary..."
+                .None
             } else {
                 s.quit_approved = true
+                .None
             }
-            .None
         }
         _ => .None
     }
 }
 
-/// Verify that every recorded `PreviewFingerprint` still matches live disk state.
+priv fn stat_preview_path(path: str, follow: bool) -> Result<std.sys.Stat, std.sys.IoError> needs { std.sys.Fs } {
+    if follow {
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    } else {
+        try std.sys.Fs.stat_os(std.path.OsPath.from_str(path))
+    }
+}
+
+/// Verify that every recorded `PreviewFingerprint` still matches live disk state
+/// (including absent destinations that were created between Preview and Apply).
 /// Returns `.None` if fresh, or `.Some(reason)` describing the stale change.
 pub fn check_preview_fresh(
     snapshots: [PreviewFingerprint],
 ) -> Option<str> needs { std.sys.Fs } {
     for i in 0..snapshots.len() {
         let snap = snapshots[i]
-        let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(snap.path))
+        let st_res = stat_preview_path(snap.path, snap.follow)
+        if !snap.existed {
+            match st_res {
+                .Ok(_) => {
+                    return .Some("Preview stale: '${snap.path}' was created since preview. Run Preview again.")
+                }
+                .Err(std.sys.IoError { kind, .. }) => {
+                    if !(kind is .NotFound) {
+                        return .Some("Preview stale: '${snap.path}' status changed since preview. Run Preview again.")
+                    }
+                }
+            }
+            continue
+        }
         let .Ok(st) = st_res else {
             return .Some("Preview stale: '${snap.path}' is no longer accessible.")
         }
@@ -711,21 +792,44 @@ pub fn check_preview_fresh(
     .None
 }
 
-/// Capture `PreviewFingerprint` metadata for a list of existing paths.
-pub fn capture_preview_snapshots(paths: [str]) -> Vec<PreviewFingerprint> needs { std.sys.Fs } {
+/// Capture `PreviewFingerprint` metadata for paths using either `stat_follow_os` (`follow: true`)
+/// or `stat_os` (`follow: false`, catches dangling symlinks and absent move destinations).
+pub fn capture_preview_snapshots_mode(paths: [str], follow: bool) -> Vec<PreviewFingerprint> needs { std.sys.Fs } {
     let out: Vec<PreviewFingerprint> = []
     for i in 0..paths.len() {
         let p = paths[i]
-        let st_res = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
-        if st_res is .Ok(st) {
-            out.push(PreviewFingerprint {
-                path: p.clone(),
-                size_bytes: st.len,
-                modified_ns: st.modified.ns,
-                changed_ns: st.changed.ns,
-                identity: clot.model.FileIdKey.from_stat(st),
-            })
+        let st_res = stat_preview_path(p, follow)
+        match st_res {
+            .Ok(st) => {
+                out.push(PreviewFingerprint {
+                    path: p.clone(),
+                    existed: true,
+                    follow,
+                    size_bytes: st.len,
+                    modified_ns: st.modified.ns,
+                    changed_ns: st.changed.ns,
+                    identity: clot.model.FileIdKey.from_stat(st),
+                })
+            }
+            .Err(std.sys.IoError { kind, .. }) => {
+                if kind is .NotFound {
+                    out.push(PreviewFingerprint {
+                        path: p.clone(),
+                        existed: false,
+                        follow,
+                        size_bytes: 0,
+                        modified_ns: 0,
+                        changed_ns: 0,
+                        identity: .None,
+                    })
+                }
+            }
         }
     }
     out
+}
+
+/// Capture `PreviewFingerprint` metadata following symlinks (existing `share` semantics).
+pub fn capture_preview_snapshots(paths: [str]) -> Vec<PreviewFingerprint> needs { std.sys.Fs } {
+    capture_preview_snapshots_mode(paths, true)
 }

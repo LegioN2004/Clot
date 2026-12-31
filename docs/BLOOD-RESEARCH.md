@@ -280,8 +280,8 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
   `/home/antigravity/.local/wgpu-native/include/webgpu/webgpu.h` is outside package root `...`: errno 1
   ```
 - **Plain `BLOOD_CC=clang-19` build succeeds:** `ok: built clot_desktop.main -> target/clot-desktop` (`ldd` links `libwayland-client`, `libxkbcommon`, `libxcb`, `libxcb-randr`, `libharfbuzz`, `libfontconfig`, `libfreetype`).
-- **Runtime launch without `wgpu-native`:** `./target/clot-desktop` and `--headless-render` both exit `rc=2` with:
-  `ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h and webgpu/wgpu.h on the include path.`
+- **Runtime launch without `wgpu-native` (or Wayland/XCB/xkbcommon headers):** After `QA-070` fix (`if runner.open_error_count() > 0 { break }`), `./target/clot-desktop` exits cleanly with `rc=2` on the first window-open failure rather than spinning in `runner.next`; `--help` and `--version` exit `0` without opening `ui.app.Runner`.
+  Message without `wgpu-native`: `ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h and webgpu/wgpu.h on the include path.`
 - **Resolution note:** On Linux workstations/CI with root access to `/usr/local`, installing `wgpu-native` `v29.0.1.1` into `/usr/local/{include,lib}` matches `pkg/ui/package.blood`'s allowlisted `-I/usr/local/include` and `-L/usr/local/lib -Wl,-rpath,/usr/local/lib`. On this remote VM (`antigravity` has `sudo apt-get` only), Linux PNG rendering / interactive window launch is accurately recorded as **`BLOCKED`** rather than bypassed.
 
 ### 5.3 Companion Package & Platform Matrix (`pkg/ui` @ `v0.0.25`)
@@ -290,9 +290,9 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
 | Rendering & shell | Wayland/XCB + `wgpu-native` v29 (Vulkan) + HarfBuzz/FreeType/Fontconfig (`clang-19+`) | AppKit + Metal + CoreText (Xcode CLT 16.3+) | Experimental: Win32/DComp + D3D12 + DirectWrite |
 | Native folder picker (`ui.desktop.open_files`) | **`Error.Unsupported`** (`desktop_stub.c`) — fallback path input | Supported (`desktop_mac.m`) | Supported (`desktop_win.c`) |
 | Screen reader / IME / horizontal scroll | No screen reader, no Wayland IME, no horizontal scroll (`pkg/ui/README.md`) | Supported | UIA / IMM32 |
-| Clipboard | Field-level copy/cut/paste handled by single-line fields (`ui.desktop` file clipboard `Unsupported` on Linux) | Supported | Supported (no notifications/credentials) |
-| Headless UI testing | **`ui.Scene.open` + `ui.FakeShell` + `ui.OutlineText` works 100% natively without GPU/display** | Supported | Supported |
-| Safe close & worker wakes | `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.every`, `Shell.fd`) | Supported | Supported |
+| Clipboard | No text clipboard API in `ui` `0.0.25` (`ui.desktop` exposes file/PNG clipboard only, `Unsupported` on Linux); manual selectable copy field provided | `ui.desktop` file/PNG only (no text clipboard API) | `ui.desktop` file/PNG only (no text clipboard API, no notifications/credentials) |
+| Headless UI testing | **`ui.Scene.open` + `ui.FakeShell` + `ui.OutlineText` + `ui.lint_layout` works 100% natively without GPU/display** | Supported | Supported |
+| Safe close & worker wakes | `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.on_quit`, `Shell.every`, `Shell.fd`) | Supported | Supported |
 | Long lists | Virtualized `v.list` (`ui.VList`, 1/64-pt units via `ui.engine.units(pt)`) + `v.scroll` | Supported | Supported |
 | Packaging / runtime deps | Ship or declare `libwgpu_native.so` + system Wayland/XCB/xkb/HarfBuzz/FT/FC + Vulkan ICD | System frameworks only | System Win32/D3D12/DWrite DLLs only |
 

@@ -199,6 +199,23 @@ pub struct ConfigRemoveDirResult {
 }
 
 @derive(Eq, Show)
+pub struct ConfigUpdateSettingsOptions {
+    pub ollama_dir: Option<str> = .None
+    pub lmstudio_dir: Option<str> = .None
+    pub hf_cache_dir: Option<str> = .None
+    pub llamacpp_dir: Option<str> = .None
+    pub ignore_patterns: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConfigUpdateSettingsResult {
+    pub schema_version: u32 = 1
+    pub path: str
+    pub warnings: Vec<str>
+    pub config: clot.model.VaultConfig
+}
+
+@derive(Eq, Show)
 pub struct StorageOptions {
     pub paths: Vec<str> = []
     pub live: bool = false
@@ -2849,6 +2866,33 @@ pub fn run_config_remove_dir(
         path: config_path,
         removed_dir: norm_dir,
         removed,
+        config: cfg,
+    }
+}
+
+/// Update engine root overrides and ignore patterns under the config advisory lock,
+/// reloading `custom_dirs` from disk so concurrent CLI add/remove edits are preserved.
+pub fn run_config_update_settings(
+    options: ConfigUpdateSettingsOptions,
+    global: GlobalOptions,
+) -> ConfigUpdateSettingsResult needs { std.sys.Fs, std.sys.Env } fails { clot.model.ClotError } {
+    validate_non_empty_global(global)?
+    let config_path = clot.index.resolve_config_path(global.config)
+    let lock_opt = clot.index.acquire_index_lock(config_path)?
+    defer clot.index.release_index_lock(move lock_opt)
+    let cfg = clot.index.load_config_or_default(config_path)?
+    cfg.schema_version = clot.index.SCHEMA_VERSION
+    cfg.ollama_dir = options.ollama_dir.clone()
+    cfg.lmstudio_dir = options.lmstudio_dir.clone()
+    cfg.hf_cache_dir = options.hf_cache_dir.clone()
+    cfg.llamacpp_dir = options.llamacpp_dir.clone()
+    cfg.ignore_patterns = options.ignore_patterns.clone()
+    let warnings = validate_config_fields(cfg)?
+    clot.index.save_config(config_path, cfg, false)?
+    ConfigUpdateSettingsResult {
+        schema_version: clot.index.SCHEMA_VERSION,
+        path: config_path,
+        warnings,
         config: cfg,
     }
 }

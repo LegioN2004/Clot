@@ -3,8 +3,6 @@ namespace clot_desktop
 // Native Blood UI view definitions covering Phase B (read-only workflows)
 // and Phase C (dry-run-first share, move, rollback, safe cancel, close guard).
 
-priv const MAX_VISIBLE_MODEL_ROWS: u64 = 250
-
 priv fn active_theme(s: AppState) -> ui.tokens.Theme {
     if s.dark { .Dark } else { .Light }
 }
@@ -36,12 +34,12 @@ priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
 
     v.row("header", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
         v.text("app_title", "Clot", title_style)
-        ui.kit.badge(mut v, "ver_badge", "v${clot.model.CLOT_VERSION}", .Neutral, th)
+        ui.kit.badge(mut v, "ver_badge", "v$DESKTOP_VERSION · core v${clot.model.CLOT_VERSION}", .Neutral, th)
         v.text("status_txt", s.job_progress, muted)
         v.space()
         if busy {
             ui.kit.spinner(mut v, "job_spin", 14.0, t.accent)
-            let cancel_lbl = if JobKind.is_mutating(s.job_kind) { "Cancel (Safe Step)" } else { "Cancel" }
+            let cancel_lbl = if JobKind.is_mutating(s.job_kind) { "Cancel (After Atomic Step)" } else { "Cancel (Next Safe Step)" }
             ui.kit.button(mut v, "btn_cancel", cancel_lbl, ui.kit.ButtonStyle { kind: .Danger, size: .Sm, disabled: s.job_status is .Canceling }, th, .CancelJob)
         } else {
             ui.kit.button(mut v, "btn_refresh", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .RefreshAll)
@@ -90,7 +88,7 @@ priv fn draw_banners(s: AppState, mut v: ui.View<Msg>) {
     }
     if !s.last_copied.is_empty() {
         v.row("copy_box", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.label("Copy field:")
+            v.label("Manual copy (Ctrl+C/Cmd+C):")
             v.field("copy_field", "Copy text field", s.last_copied, ui.FieldSpec {}, { move _ => .Noop })
         }
     }
@@ -160,15 +158,33 @@ priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
                     v.label("No models match the current search/filter (${idx.entries.len()} total indexed).")
                 }
             } else {
-                let shown = if indices.len() > MAX_VISIBLE_MODEL_ROWS { MAX_VISIBLE_MODEL_ROWS } else { indices.len() }
-                v.text("models_count", "Showing $shown of ${indices.len()} matching (${idx.entries.len()} total entries)", muted)
-                v.scroll("models_scroll", ui.Box { h: .Fixed(360.0), gap: 6.0 }) { mut v =>
-                    for ri in 0..shown {
+                let n = indices.len()
+                let heights = Vec.filled<i64>(n, ui.engine.units(MODEL_ROW_HEIGHT_PT))
+                let heads = Vec.filled<bool>(n, false)
+                let vl = ui.VList.from(n, 0, heights, heads, MODEL_LIST_VIEW_HEIGHT_PT, 128.0)
+                let max_y = max_model_scroll_y(s)
+                let clamped_y = if s.model_scroll_y > max_y { max_y } else if s.model_scroll_y < 0 { 0 } else { s.model_scroll_y }
+                let _ = vl.scroll_by(clamped_y.to_f32())
+                let at = vl.shown()
+
+                v.row("models_count_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let shown_hi = if at.end > n { n } else { at.end }
+                    let shown_lo = if n == 0 { 0 } else { at.first + 1 }
+                    v.text("models_count", "Virtualized rows $shown_lo-$shown_hi of $n matching (${idx.entries.len()} total entries)", muted)
+                    v.space()
+                    if max_y > 0 {
+                        ui.kit.button(mut v, "btn_pg_up", "Prev", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: clamped_y == 0 }, th, .ScrollModels(-256))
+                        ui.kit.button(mut v, "btn_pg_dn", "Next", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: clamped_y >= max_y }, th, .ScrollModels(256))
+                    }
+                }
+                v.list("models_vlist", ui.Box { h: .Fixed(MODEL_LIST_VIEW_HEIGHT_PT) }, at) { mut v =>
+                    for ri in at.first..at.end {
+                        if ri >= n { break }
                         let e = idx.entries[indices[ri]]
                         let is_sel = match s.selected_path { .Some(sp) => sp == e.path, .None => false }
                         let st = if is_sel { sel_st } else { row_st }
                         let kind_lbl = entry_kind_badge(e)
-                        v.row_ix(ri, ui.Box { gap: 8.0, align: .Center, style: st }) { mut v =>
+                        v.row_ix(ri, ui.Box { h: .Fixed(58.0), gap: 8.0, align: .Center, style: st }) { mut v =>
                             v.on_click(.SelectModel(e.path.clone()))
                             v.col("mc_$ri", ui.Box { gap: 2.0 }) { mut v =>
                                 v.label(e.model_name)
@@ -183,8 +199,11 @@ priv fn draw_models_tab(s: AppState, mut v: ui.View<Msg>) {
                             v.label(clot.model.format_bytes_human(e.size_bytes))
                         }
                     }
-                    if indices.len() > MAX_VISIBLE_MODEL_ROWS {
-                        v.text("models_trunc", "List capped at $MAX_VISIBLE_MODEL_ROWS rows — refine Search or Engine filter.", muted)
+                }
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Wheel { dy, .. } => ui.Reply.Send(.ScrollModels(dy.to_i64()))
+                        _ => ui.Reply.Pass
                     }
                 }
             }
@@ -201,7 +220,8 @@ priv fn draw_details_tab(s: AppState, mut v: ui.View<Msg>) {
 
     v.col("details_tab", ui.Box { gap: 10.0 }) { mut v =>
         v.row("inspect_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.field("inspect_path", "Model path, package directory, or blake3:<hex>", s.inspect_target, ui.FieldSpec {}, { move p => .InspectPath(move p) })
+            // Editing the path updates draft input only; Inspect button triggers the worker (QA-075).
+            v.field("inspect_path", "Model path, package directory, or blake3:<hex>", s.inspect_target, ui.FieldSpec {}, { move p => .SetInspectTarget(move p) })
             ui.kit.button(mut v, "btn_inspect_run", "Inspect", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: busy }, th, .StartInspectSelected)
             if !s.inspect_target.is_empty() {
                 ui.kit.button(mut v, "btn_copy_path", "Copy Path", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, th, .CopyText(s.inspect_target.clone()))
@@ -421,6 +441,12 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
             }
             if s.share_preview is .Some(sp) {
                 v.text("sh_prev_sum", sp.summary, ui.StyleId.none())
+                for wi in 0..sp.plan.warnings.len() {
+                    v.row("sh_pw_$wi", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "sh_pwb_$wi", "WARN", .Warn, th)
+                        v.text("sh_pwt_$wi", sp.plan.warnings[wi], muted)
+                    }
+                }
                 for ai in 0..sp.plan.actions.len() {
                     let a = sp.plan.actions[ai]
                     v.text("sh_pa_$ai", "[${a.status}:${a.method}] ${a.duplicate_path} -> ${a.canonical_path} (${a.reason})", muted)
@@ -449,6 +475,12 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
             }
             if s.move_preview is .Some(mp) {
                 v.text("mv_prev_sum", mp.summary, ui.StyleId.none())
+                for wi in 0..mp.plan.warnings.len() {
+                    v.row("mv_pw_$wi", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "mv_pwb_$wi", "WARN", .Warn, th)
+                        v.text("mv_pwt_$wi", mp.plan.warnings[wi], muted)
+                    }
+                }
                 for mi in 0..mp.plan.moved.len() {
                     let m = mp.plan.moved[mi]
                     v.text("mv_pm_$mi", "[${m.method}] ${m.source_path} -> ${m.dest_path} (${clot.model.format_bytes_human(m.size_bytes)})", muted)
@@ -463,7 +495,12 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                 v.space()
                 ui.kit.button(mut v, "btn_rb_ref", "Reload Log", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: busy }, th, .RefreshRollbacks)
             }
-            if s.rollbacks.len() == 0 {
+            if s.rollbacks_error is .Some(re) {
+                v.row("rb_err_row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    ui.kit.badge(mut v, "rb_err_b", "ERROR", .Danger, th)
+                    v.text("rb_err_t", "Failed to read rollback log: $re", muted)
+                }
+            } else if s.rollbacks.len() == 0 {
                 v.text("rb_empty", "No recorded rollback transactions adjacent to the active index.", muted)
             }
             for ri in 0..s.rollbacks.len() {

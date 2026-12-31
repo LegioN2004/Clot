@@ -133,12 +133,12 @@ BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood lint clot_desktop
 BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood test --timeout 120
 ```
 
-| Platform | Runtime / Build Deps | Status (`feature/desktop-gui` @ `f4caf02`) |
+| Platform | Runtime / Build Deps | Status (`feature/desktop-gui` @ `340d902`) |
 |---|---|---|
-| Linux `x86_64` (this VM, `Xvfb :99` + `llvmpipe`) | `clang-19+`, `mesa-vulkan-drivers`, rootless `wgpu-native` `v29.0.1.1` via `$prefix/bin/wgpu-clang`, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided), Blood UI `0.0.25` has no text clipboard API (manual selectable copy field provided), and `FieldSpec` has no Enter/submit callback (`inspect_path` uses the Inspect button). | **`BUILD + LIVE LAUNCH PASS`** (`3,520,216` B, `libwgpu_native.so` linked via rpath, `1140x760` X11/Vulkan window verified via `xdotool`, `0` stderr; headless `rc=2`). Interactive QA Round 2 pending. |
+| Linux `x86_64` (this VM, `Xvfb :99` + `llvmpipe`) | `clang-19+`, `mesa-vulkan-drivers`, rootless `wgpu-native` `v29.0.1.1` via `$prefix/bin/wgpu-clang`, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided), Blood UI `0.0.25` has no text clipboard API (manual selectable copy field provided), and `FieldSpec` has no Enter/submit callback (`inspect_path` uses the Inspect button). | **`PASS` (Round 2 `84d6cc2`: BUILD/LAUNCH/INTERACTIVE, 14 PNGs)**; Round 3 `340d902` fixes `QA-087`–`QA-089` (`3,528,408` B, `1140x760` X11/Vulkan window `rc=124`, `0` stderr, headless `rc=2`). |
 | Linux `x86_64`/`arm64` (desktop / `/usr/local` `wgpu-native` v29) | Same as above + `libwgpu_native.so` on rpath/linker path | **`NOT TESTED`** (external QA) |
 | macOS `arm64` | Xcode CLT 16.3+ (AppKit/Metal/CoreText; native folder picker supported) | **`NOT TESTED`** (external QA) |
-| Windows `x86_64` | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported) | **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `anomalyco/blood` `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push) |
+| Windows `x86_64` | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported) | **`FIX IMPLEMENTED — AWAITING WINDOWS CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `anomalyco/blood` `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push — HTTP `403`) |
 
 ---
 

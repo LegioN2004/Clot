@@ -387,3 +387,17 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - **Linux `x86_64` (`Xvfb :99` + `llvmpipe`):** **`BUILD + LIVE LAUNCH PASS`** (interactive Round 2 QA pending).
   - **Windows `x86_64`:** **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1; `windows-latest` CI pending push — currently HTTP `403`).
   - **macOS `arm64` / Linux `arm64` GUI:** **`NOT TESTED`**.
+
+### Round 3 Final Polish (`340d9024b92b31096301f663f0fbb633dc5f7efe`, `QA-087`–`QA-089`, 2026-12-31)
+- **Trigger:** QA Round 2 (`local agent/qa @ 84d6cc2055f48fecf5386296d68ebe165cadad8b`): Linux `x86_64` **`PASS`** (BUILD/LAUNCH/INTERACTIVE, 14 PNGs); `QA-069`–`QA-084` & `QA-086` `CLOSED`; `QA-085` awaiting Windows CI; 3 new LOW visual/accounting findings (`QA-087`–`QA-089`).
+- **Fixes Landed:** `QA-087` (`MODEL_ROW_HEIGHT_PT=82.0`, row `76.0pt`, `middle_truncate_path`), `QA-088` (`h: .Fill` flexible scroll/list heights, `draw_bordered_field` contrast wrappers, `format_share_reason_gui`), `QA-089` (`charge_saved_bytes` + `Set<FileIdKey>` dedup in `src/migrate.blood` `run_share` dry-run & apply).
+- **Verification Gate Results (`BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=86 executed=77 passed=86 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,528,408` B; `--version` `rc=0`, `--help` `rc=0`, headless `rc=2`, live `Xvfb :99` `1140x760` window `rc=124` (`0` stdout, `0` stderr).
+

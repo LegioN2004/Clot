@@ -26,16 +26,21 @@
 | Workspace type/effect check | `BLOOD_DB="$HOME/.cache/blood-builder" blood check` | **`PASS`** (`ok: check`) |
 | Desktop lint (`{"lexicon": true}`) | `blood lint clot_desktop` | **`PASS`** (`ok: 0 lint findings`) |
 | Core lint (`{"lexicon": true}`) | `blood lint clot` | **`PASS`** (`0` err/warn, `7` pre-existing advice) |
-| Full workspace tests | `blood test --timeout 120` | **`PASS`** (`85/85`: `84` executed, `1` cached; `0` failed/skipped/refused) |
+| Full workspace tests | `blood test --timeout 120` | **`PASS`** (`86/86`: `77` executed, `9` cached; `0` failed/skipped/refused) |
 | VM property tests | `blood test --engine vm -k "(VM)"` | **`PASS`** (`3/3`, `cases=8` each) |
-| Standalone CLI build | `blood build clot.main --release --opt 3 -o target/clot` | **`PASS`** (`2,726,304` B, `0.3.2`, `ldd`: `libc.so.6` only) |
-| Phase 0 suite | `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood load . && blood check && blood lint && blood test)` | **`PASS`** (`19/19`, `0` lint findings) |
-| **Linux `x86_64` GUI (this VM, `Xvfb :99` + `llvmpipe`)** | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | **`BUILD + LIVE LAUNCH PASS`** (`3,520,216` B, `libwgpu_native.so` linked via baked rpath; `--help`/`--version` `rc=0`, `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2`, `DISPLAY=:99` live `1140x760` window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, `rc=124`, `0` stderr). Interactive Round 2 QA pending. |
+| Standalone CLI build | `blood build clot.main --release --opt 3 -o target/clot` | **`PASS`** (`2,730,400` B, `0.3.2`, `ldd`: `libc.so.6` only) |
+| Phase 0 suite | `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` | **`PASS`** (`19/19`, `0` lint findings) |
+| **Linux `x86_64` GUI (this VM, `Xvfb :99` + `llvmpipe`)** | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | **`PASS` (Round 2 `84d6cc2` on `f4caf02`: BUILD/LAUNCH/INTERACTIVE, 14 PNGs)**; Round 3 `340d902` fixes `QA-087`–`QA-089` (`3,528,408` B, `1140x760` X11/Vulkan window `rc=124`, `0` stderr, headless `rc=2`). Quick final re-check pending. |
 | **Linux GUI (desktop / `/usr/local` `wgpu-native` v29)** | Same recipe or `/usr/local/{include,lib}` | **`NOT TESTED`** (external QA) |
 | **macOS `arm64` GUI** | Xcode CLT 16.3+ (AppKit/Metal/CoreText) | **`NOT TESTED`** (external QA) |
-| **Windows `x86_64` GUI** | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite) | **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push) |
+| **Windows `x86_64` GUI** | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite) | **`FIX IMPLEMENTED — AWAITING WINDOWS CI`** (`QA-085` Option 1 pins `ui.desktop` via `.Git` to `e6c42ddbd582` / PR `#13413`; live `windows-latest` CI pending push — HTTP `403`) |
 
-### Code Candidate `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` — Round 2 Remediation (`QA-082`–`QA-086`, `origin/agent/qa @ 03849db1731e51062a1431baae2f58958139992a`)
+### Code Candidate `340d9024b92b31096301f663f0fbb633dc5f7efe` — Round 3 Final Polish (`QA-087`–`QA-089`, `local agent/qa @ 84d6cc2055f48fecf5386296d68ebe165cadad8b`)
+- **`QA-087` (LOW — Visual):** Raised `Models` `VList` row height (`MODEL_ROW_HEIGHT_PT=82.0`, row box `76.0pt`, `MODEL_LIST_VIEW_HEIGHT_PT=480.0`) and added UTF-8-boundary `middle_truncate_path` (`72` bytes, preserving basename) so long paths no longer clip descenders at `1140x760` or `800x540`.
+- **`QA-088` (LOW — Visual/UX):** Replaced hardcoded `Fixed(260..420)` scroll/list heights across tabs with `h: .Fill` inside `h: .Fill` columns; wrapped all `v.field` inputs in rounded bordered `draw_bordered_field` containers (`t.surface` on outer rows, `t.bg` on cards); added `format_share_reason_gui` rewriting CLI dry-run flag text to `"preview — click Apply Share to execute"` without changing CLI output.
+- **`QA-089` (LOW — Core accuracy):** Added `charge_saved_bytes` + `Set<FileIdKey>` tracking in `src/migrate.blood` `run_share` so hard-linked duplicate paths sharing one source inode are counted once per inode in both dry-run and apply `total_saved_bytes` / `ShareAction.saved_bytes`. Regression test added in `tests/migrate_tests.blood`.
+
+### Earlier Round — Code Candidate `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` — Round 2 Remediation (`QA-082`–`QA-086`, verified `CLOSED` except `QA-085` awaiting Windows CI in `local agent/qa @ 84d6cc2`)
 - **`QA-082` (MEDIUM):** `RefreshAll` skips `run_storage` when `try_load_index` returns no index (or failed), keeping the friendly onboarding notice on fresh launches instead of a red `Storage error: not found`.
 - **`QA-083` (MEDIUM):** `apply_worker_outcome` retains `error`, `tech_detail`, and `.Failed` status when `o.cancelled && o.error.is_some()`; `AutoQuitCheck` + `should_auto_quit` blocks `.PollWorker` auto-quit whenever `outcome.error.is_some()`.
 - **`QA-084` (LOW):** `capture_preview_snapshots_mode` propagates non-`NotFound` stat errors (`PreviewShare`/`PreviewMove` surface them explicitly) and snapshots the nearest existing parent directory (`stat_follow_os`, `identity_only`) for absent move destinations so retargeted symlinked parents invalidate previews.

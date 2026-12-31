@@ -263,9 +263,13 @@ pub fn execute_job_with_slot(
                 return o
             }
 
+            let index_exists = false
             let idx_res = try clot.index.try_load_index(idx_path)
             match idx_res {
-                .Ok(idx_opt) => { o.index = idx_opt }
+                .Ok(idx_opt) => {
+                    index_exists = idx_opt.is_some()
+                    o.index = idx_opt
+                }
                 .Err(e) => record_sub_error(mut o, "Index error", e),
             }
             if check_cancelled_slot(req.kind, slot) {
@@ -285,15 +289,19 @@ pub fn execute_job_with_slot(
                 return o
             }
 
-            let st_res = try clot.ops.run_storage(clot.ops.StorageOptions {}, req.global)
-            match st_res {
-                .Ok(sr) => { o.storage = .Some(sr) }
-                .Err(e) => record_sub_error(mut o, "Storage error", e),
-            }
-            if check_cancelled_slot(req.kind, slot) {
-                o.cancelled = true
-                o.notice = "Refresh cancelled after storage summary."
-                return o
+            // Skip run_storage on fresh launches without an index (or when index load already failed)
+            // so onboarding isn't replaced by a spurious 'Storage error: not found' banner (QA-082).
+            if index_exists {
+                let st_res = try clot.ops.run_storage(clot.ops.StorageOptions {}, req.global)
+                match st_res {
+                    .Ok(sr) => { o.storage = .Some(sr) }
+                    .Err(e) => record_sub_error(mut o, "Storage error", e),
+                }
+                if check_cancelled_slot(req.kind, slot) {
+                    o.cancelled = true
+                    o.notice = "Refresh cancelled after storage summary."
+                    return o
+                }
             }
 
             let rb_res = try clot.migrate.list_rollback_txs(req.global)
@@ -431,7 +439,13 @@ pub fn execute_job_with_slot(
             match res {
                 .Ok(plan) => {
                     let paths = collect_share_paths(plan)
-                    let snaps = capture_preview_snapshots(paths.view_of())
+                    let snaps = match try capture_preview_snapshots(paths.view_of()) {
+                        .Ok(sn) => sn
+                        .Err(e) => {
+                            let m = clot.model.ClotError.message(e)
+                            return fail_outcome(.PreviewShare, "Share preview snapshot failed: $m", move m)
+                        }
+                    }
                     let o = base_outcome(.PreviewShare)
                     o.share_preview = .Some(SharePreviewState {
                         summary: format_share_preview_summary(plan),
@@ -497,8 +511,20 @@ pub fn execute_job_with_slot(
             match res {
                 .Ok(plan) => {
                     let (src_paths, dst_paths) = collect_move_paths(plan)
-                    let snaps = capture_preview_snapshots_mode(src_paths.view_of(), true)
-                    let dst_snaps = capture_preview_snapshots_mode(dst_paths.view_of(), false)
+                    let snaps = match try capture_preview_snapshots_mode(src_paths.view_of(), true) {
+                        .Ok(sn) => sn
+                        .Err(e) => {
+                            let m = clot.model.ClotError.message(e)
+                            return fail_outcome(.PreviewMove, "Move preview snapshot failed: $m", move m)
+                        }
+                    }
+                    let dst_snaps = match try capture_preview_snapshots_mode(dst_paths.view_of(), false) {
+                        .Ok(sn) => sn
+                        .Err(e) => {
+                            let m = clot.model.ClotError.message(e)
+                            return fail_outcome(.PreviewMove, "Move preview snapshot failed: $m", move m)
+                        }
+                    }
                     for ds in move dst_snaps {
                         snaps.push(move ds)
                     }
@@ -617,17 +643,31 @@ pub fn apply_worker_outcome(mut s: AppState, move o: WorkerOutcome) {
         sync_settings_from_config(mut s)
     }
     if o.config_warnings is .Some(ws) { s.config_warnings = ws }
-    if o.index is .Some(idx) { s.index = .Some(idx) }
+    if o.index is .Some(idx) {
+        s.index = .Some(idx)
+        let max_y = max_model_scroll_y(s)
+        if s.model_scroll_y > max_y {
+            s.model_scroll_y = max_y
+        } else if s.model_scroll_y < 0 {
+            s.model_scroll_y = 0
+        }
+    }
     if o.duplicates is .Some(dup) { s.duplicates = .Some(dup) }
     if o.storage is .Some(st) { s.storage = .Some(st) }
     if o.verify is .Some(vr) { s.verify = .Some(vr) }
     if o.doctor is .Some(dr) { s.doctor = .Some(dr) }
+    let got_rollbacks = false
     if o.rollbacks is .Some(rbs) {
-        s.rollbacks = rbs
+        got_rollbacks = true
+        s.rollbacks = rbs.clone()
         s.rollbacks_error = .None
     }
     if o.rollbacks_error is .Some(re) {
-        s.rollbacks_error = .Some(re)
+        s.rollbacks_error = .Some(re.clone())
+        // Clear prior entries so stale rollback rows do not sit ambiguously under rb_err_row.
+        if !got_rollbacks {
+            s.rollbacks = []
+        }
     } else if o.kind is .ListRollback && o.error.is_none() {
         s.rollbacks_error = .None
     }
@@ -648,17 +688,26 @@ pub fn apply_worker_outcome(mut s: AppState, move o: WorkerOutcome) {
     if o.move_preview is .Some(mp) { s.move_preview = .Some(mp) }
     if o.clear_rollback_confirm { s.rollback_confirm_tx = .None }
 
-    if o.cancelled {
+    if o.cancelled && o.error is .Some(em) {
+        // Retain error/tech_detail and Failed status even when cancellation also fired (QA-083).
+        s.job_status = .Failed
+        s.job_error = .Some(em.clone())
+        s.tech_detail = o.tech_detail.clone()
+        s.job_progress = "Cancelled with errors"
+    } else if o.cancelled {
         s.job_status = .Cancelled
+        s.job_error = .None
+        s.tech_detail = ""
         s.job_progress = "Cancelled safely."
     } else if o.error is .Some(em) {
         s.job_status = .Failed
-        s.job_error = .Some(em)
-        s.tech_detail = o.tech_detail
+        s.job_error = .Some(em.clone())
+        s.tech_detail = o.tech_detail.clone()
         s.job_progress = "Failed"
     } else {
         s.job_status = .Finished
         s.job_error = .None
+        s.tech_detail = ""
         s.job_progress = "Ready"
     }
     if !o.notice.is_empty() {
@@ -666,4 +715,16 @@ pub fn apply_worker_outcome(mut s: AppState, move o: WorkerOutcome) {
     }
     s.job_kind = .None
     s.close_blocked_msg = ""
+}
+
+/// Captured close-wait and outcome-error flags for [[should_auto_quit]] (avoids transposable bools).
+@derive(Copy)
+pub struct AutoQuitCheck {
+    pub had_close_wait: bool
+    pub outcome_had_error: bool
+}
+
+/// Predicate controlling whether `.PollWorker` may complete a deferred close/quit (QA-073, QA-083).
+pub fn should_auto_quit(chk: AutoQuitCheck, s: AppState) -> bool {
+    chk.had_close_wait && !is_busy(s) && !chk.outcome_had_error && !(s.job_status is .Failed)
 }

@@ -535,7 +535,24 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
     assert clot_desktop.filtered_model_indices(st_big).len() == 1
     let _ = clot_desktop.apply_pure_msg(mut st_big, .SetSearch(""))
     let _ = wb.step_with(st_big, mut shb, ui.OutlineText {}, draw_wrapper)
-    let _ = ui.lint_layout(wb, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    let lint_findings = ui.lint_layout(wb, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    assert lint_findings.len() == 0
+
+    // Scroll clamp nit: shrinking index clamps model_scroll_y back into range.
+    st_big.model_scroll_y = 5000
+    let shrink_out = clot_desktop.WorkerOutcome {
+        kind: .RefreshAll,
+        index: .Some(clot.model.VaultIndex {
+            schema_version: 1,
+            created_at_ns: 1,
+            updated_at_ns: 2,
+            roots: [],
+            entries: [sample_entry("only-one", "/tmp/only-one.gguf", .LlamaCpp, 1024)],
+            diagnostics: [],
+        }),
+    }
+    clot_desktop.apply_worker_outcome(mut st_big, move shrink_out)
+    assert st_big.model_scroll_y == 0
 
     // TempDir checks for QA-071 (dest fingerprint), QA-074 (locked settings merge), QA-076/078.
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
@@ -579,7 +596,9 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
         assert stale_mv.error.is_some()
         assert (stale_mv.error ?? "").contains("created since preview")
 
-        // QA-078: ListRollback failure sets rollbacks_error instead of silent empty list.
+        // QA-078: ListRollback failure sets rollbacks_error instead of silent empty list,
+        // and clears stale prior rollback entries.
+        st_mv.rollbacks = [clot.migrate.RollbackListEntry { file_name: "old.json", tx: .None, error: .None }]
         let rb_dir = clot.migrate.resolve_rollback_dir(idx_path)
         std.sys.Fs.make_dir_all(rb_dir)?
         let fs_err = clot.fs.FaultState {
@@ -593,6 +612,7 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
         assert rb_out.rollbacks_error.is_some()
         clot_desktop.apply_worker_outcome(mut st_mv, move rb_out)
         assert st_mv.rollbacks_error.is_some()
+        assert st_mv.rollbacks.len() == 0
 
         // QA-076: execute_job_with_slot respects cancel_requested.
         let cslot = std.sync.Shared.new_mutex(clot_desktop.WorkerSlot { cancel_requested: true })
@@ -601,13 +621,30 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
         assert c_out.cancelled
     }
 
-    // QA-077 & QA-078: render Operations tab with preview warnings and rollbacks_error.
+    // QA-077 & QA-078: render Operations tab with share/move preview warnings and rollbacks_error.
     let st_ops = clot_desktop.AppState {
         has_loaded: true,
         tab: .Operations,
         rollbacks_error: .Some("permission denied"),
-        move_preview: s.move_preview.clone(),
     }
+    st_ops.share_preview = .Some(clot_desktop.SharePreviewState {
+        plan: clot.model.ShareResult {
+            schema_version: 1,
+            dry_run: true,
+            planned_count: 0,
+            applied_count: 0,
+            skipped_count: 0,
+            failed_count: 0,
+            total_saved_bytes: 0,
+            saved_bytes_mode: "logical_upper_bound",
+            actions: [],
+            tx_ids: [],
+            warnings: ["warn-share-preview-line"],
+        },
+        options: clot.migrate.ShareOptions {},
+        snapshots: [],
+        summary: "ok",
+    })
     st_ops.move_preview = .Some(clot_desktop.MovePreviewState {
         plan: clot.model.MoveResult {
             schema_version: 1,
@@ -629,6 +666,92 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
     let sho = ui.FakeShell {}
     let _ = wo.step_with(st_ops, mut sho, ui.OutlineText {}, draw_wrapper)
     assert wo.node_count() > 10
+    assert wo.rect_of(ui.key("root").child("ops_scroll").child("share_card").child("sh_pw_0")).is_some()
+    assert wo.rect_of(ui.key("root").child("ops_scroll").child("move_card").child("mv_pw_0")).is_some()
+    assert wo.rect_of(ui.key("root").child("ops_scroll").child("rb_card").child("rb_err_row")).is_some()
+}
+
+test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error retention, ENOTDIR propagation, and symlinked parent invalidation" {
+    // QA-083: cancelled + error retains error, tech_detail, Failed status, and blocks auto-quit.
+    let s_ce = clot_desktop.AppState { close_blocked_msg: "waiting" }
+    let ce_out = clot_desktop.WorkerOutcome {
+        kind: .RefreshAll,
+        cancelled: true,
+        error: .Some("Config error: disk I/O"),
+        tech_detail: "Config error: disk I/O\nerrno 5",
+        notice: "Refresh cancelled after config load.",
+    }
+    let ce_had_err = ce_out.error.is_some()
+    assert ce_had_err
+    clot_desktop.apply_worker_outcome(mut s_ce, move ce_out)
+    assert s_ce.job_status is .Failed
+    assert s_ce.job_error is .Some(em) && em == "Config error: disk I/O"
+    assert s_ce.tech_detail.contains("errno 5")
+    assert s_ce.notice == "Refresh cancelled after config load."
+    assert !clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: ce_had_err }, s_ce)
+
+    // Clean cancel without error may complete deferred auto-quit.
+    let s_cc = clot_desktop.AppState { close_blocked_msg: "waiting" }
+    let cc_out = clot_desktop.WorkerOutcome {
+        kind: .RefreshAll,
+        cancelled: true,
+        notice: "Refresh cancelled safely.",
+    }
+    let cc_had_err = cc_out.error.is_some()
+    clot_desktop.apply_worker_outcome(mut s_cc, move cc_out)
+    assert s_cc.job_status is .Cancelled
+    assert s_cc.job_error.is_none()
+    assert s_cc.tech_detail.is_empty()
+    assert clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: cc_had_err }, s_cc)
+
+    // Even if job_status were non-Failed, outcome_had_error blocks auto-quit.
+    assert !clot_desktop.should_auto_quit(clot_desktop.AutoQuitCheck { had_close_wait: true, outcome_had_error: true }, s_cc)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-qa82-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+
+        // QA-082: fresh RefreshAll on empty TempDir skips run_storage and preserves onboarding notice.
+        let st_fresh = clot_desktop.AppState {
+            config_override: .Some(cfg_path.clone()),
+            index_override: .Some(idx_path.clone()),
+        }
+        let fresh_out = run_job_sync(clot_desktop.build_job_request(st_fresh, .RefreshAll, false), false)
+        assert fresh_out.error.is_none()
+        assert fresh_out.index.is_none()
+        assert fresh_out.storage.is_none()
+        assert fresh_out.notice.contains("No index yet")
+        clot_desktop.apply_worker_outcome(mut st_fresh, move fresh_out)
+        assert st_fresh.job_error.is_none()
+        assert st_fresh.notice.contains("No index yet")
+
+        // QA-084 (a): non-NotFound stat error (ENOTDIR under a regular file) propagates explicitly.
+        let reg_file = std.path.join(root, "regular.gguf")
+        std.sys.Fs.write(reg_file, make_test_gguf("llama", 128))?
+        let enotdir_path = std.path.join(reg_file, "child.gguf")
+        let bad_snap = try clot_desktop.capture_preview_snapshots_mode([enotdir_path], false)
+        assert bad_snap is .Err(_)
+
+        // QA-084 (b): retargeting symlinked parent dir invalidates absent-destination preview.
+        let pa = std.path.join(root, "pa")
+        let pb = std.path.join(root, "pb")
+        std.sys.Fs.make_dir_all(pa)?
+        std.sys.Fs.make_dir_all(pb)?
+        let plink = std.path.join(root, "plink")
+        std.sys.Fs.symlink(pa, plink)?
+        let absent_dst = std.path.join(plink, "moved.gguf")
+        let snaps = clot_desktop.capture_preview_snapshots_mode([absent_dst], false)?
+        assert snaps.len() == 2
+        assert clot_desktop.check_preview_fresh(snaps.view_of()).is_none()
+
+        std.sys.Fs.remove(plink)?
+        std.sys.Fs.symlink(pb, plink)?
+        let stale_reason = clot_desktop.check_preview_fresh(snaps.view_of())
+        assert stale_reason is .Some(msg) && msg.contains("parent directory")
+    }
 }
 
 

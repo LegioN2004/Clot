@@ -2095,3 +2095,38 @@ test "QA-034 CLI incremental scan prefix-collision safety and MemFs/FaultFs lexi
         assert idx_m_after.roots.len() == 2
     }
 }
+
+test "QA-086 CLI rejects whitespace-only --config, --index, and --path without creating files" {
+    let sp = clot.model.DiskSpace {
+        available: true,
+        total_bytes: 100_000_000_000,
+        free_bytes: 50_000_000_000,
+        available_bytes: 40_000_000_000,
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Clock.Fixed } {
+            let tmp = std.r#test.TempDir.with_prefix("clot_qa086_")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let valid_idx = std.path.join(root, "index.json")
+
+            let (c_cfg, _, e_cfg) = run_cli_captured(["--config", "   ", "doctor"], sp)?
+            assert c_cfg == 1
+            assert e_cfg.contains("--config must not be empty")
+
+            let (c_idx, _, e_idx) = run_cli_captured(["--index", " \t ", "doctor"], sp)?
+            assert c_idx == 1
+            assert e_idx.contains("--index must not be empty")
+
+            let (c_path, _, e_path) = run_cli_captured(["--index", valid_idx.clone(), "scan", "--path", "   "], sp)?
+            assert c_path == 1
+            assert e_path.contains("--path must not be empty")
+
+            // Also ensure no index or whitespace lock/state files were created in root.
+            assert !std.sys.Fs.exists(valid_idx)?
+            let listing = std.sys.Fs.list(root)?
+            assert listing.len() == 0
+        }
+    }
+}
+

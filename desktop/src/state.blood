@@ -145,6 +145,7 @@ pub struct PreviewFingerprint {
     pub path: str
     pub existed: bool = true
     pub follow: bool = true
+    pub identity_only: bool = false
     pub size_bytes: u64
     pub modified_ns: i64
     pub changed_ns: i64
@@ -781,6 +782,12 @@ pub fn check_preview_fresh(
             return .Some("Preview stale: '${snap.path}' is no longer accessible.")
         }
         let cur_id = clot.model.FileIdKey.from_stat(st)
+        if snap.identity_only {
+            if cur_id != snap.identity {
+                return .Some("Preview stale: parent directory '${snap.path}' changed since preview. Run Preview again.")
+            }
+            continue
+        }
         if st.len != snap.size_bytes
             || st.modified.ns != snap.modified_ns
             || st.changed.ns != snap.changed_ns
@@ -792,9 +799,66 @@ pub fn check_preview_fresh(
     .None
 }
 
+priv fn has_snapshot_path(snaps: [PreviewFingerprint], path: str, identity_only: bool) -> bool {
+    for i in 0..snaps.len() {
+        if snaps[i].path == path && snaps[i].identity_only == identity_only {
+            return true
+        }
+    }
+    false
+}
+
+/// Snapshot the nearest existing parent directory (following symlinks, identity only) so
+/// retargeting a symlinked parent dir invalidates absent-destination move previews (QA-084).
+priv fn capture_nearest_parent_snapshot(
+    mut out: Vec<PreviewFingerprint>,
+    path: str,
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
+    let cur = path.clone()
+    let depth: u64 = 0
+    while depth < 64 {
+        depth += 1
+        let par = match try std.path.parent(cur) {
+            .Ok(p) => p
+            .Err(NotFound {}) => { return }
+        }
+        if par.is_empty() || par == cur {
+            return
+        }
+        match stat_preview_path(par, true) {
+            .Ok(pst) => {
+                if !has_snapshot_path(out.view_of(), par, true) {
+                    out.push(PreviewFingerprint {
+                        path: par,
+                        existed: true,
+                        follow: true,
+                        identity_only: true,
+                        size_bytes: 0,
+                        modified_ns: 0,
+                        changed_ns: 0,
+                        identity: clot.model.FileIdKey.from_stat(pst),
+                    })
+                }
+                return
+            }
+            .Err(ioe) => {
+                if ioe.kind is .NotFound {
+                    cur = par
+                } else {
+                    fail clot.model.ClotError.from_io(ioe, par)
+                }
+            }
+        }
+    }
+}
+
 /// Capture `PreviewFingerprint` metadata for paths using either `stat_follow_os` (`follow: true`)
 /// or `stat_os` (`follow: false`, catches dangling symlinks and absent move destinations).
-pub fn capture_preview_snapshots_mode(paths: [str], follow: bool) -> Vec<PreviewFingerprint> needs { std.sys.Fs } {
+/// Non-`NotFound` stat errors propagate explicitly instead of silently omitting paths (QA-084).
+pub fn capture_preview_snapshots_mode(
+    paths: [str],
+    follow: bool,
+) -> Vec<PreviewFingerprint> needs { std.sys.Fs } fails { clot.model.ClotError } {
     let out: Vec<PreviewFingerprint> = []
     for i in 0..paths.len() {
         let p = paths[i]
@@ -805,23 +869,30 @@ pub fn capture_preview_snapshots_mode(paths: [str], follow: bool) -> Vec<Preview
                     path: p.clone(),
                     existed: true,
                     follow,
+                    identity_only: false,
                     size_bytes: st.len,
                     modified_ns: st.modified.ns,
                     changed_ns: st.changed.ns,
                     identity: clot.model.FileIdKey.from_stat(st),
                 })
             }
-            .Err(std.sys.IoError { kind, .. }) => {
-                if kind is .NotFound {
+            .Err(ioe) => {
+                if ioe.kind is .NotFound {
                     out.push(PreviewFingerprint {
                         path: p.clone(),
                         existed: false,
                         follow,
+                        identity_only: false,
                         size_bytes: 0,
                         modified_ns: 0,
                         changed_ns: 0,
                         identity: .None,
                     })
+                    if !follow {
+                        capture_nearest_parent_snapshot(mut out, p)?
+                    }
+                } else {
+                    fail clot.model.ClotError.from_io(ioe, p)
                 }
             }
         }
@@ -830,6 +901,8 @@ pub fn capture_preview_snapshots_mode(paths: [str], follow: bool) -> Vec<Preview
 }
 
 /// Capture `PreviewFingerprint` metadata following symlinks (existing `share` semantics).
-pub fn capture_preview_snapshots(paths: [str]) -> Vec<PreviewFingerprint> needs { std.sys.Fs } {
-    capture_preview_snapshots_mode(paths, true)
+pub fn capture_preview_snapshots(
+    paths: [str],
+) -> Vec<PreviewFingerprint> needs { std.sys.Fs } fails { clot.model.ClotError } {
+    capture_preview_snapshots_mode(paths, true)?
 }

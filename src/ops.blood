@@ -391,7 +391,7 @@ priv fn build_discovery_options(
 
 priv fn validate_non_empty_opt(opt: Option<str>, flag_name: str) fails { clot.model.ClotError } {
     if opt is .Some(v) {
-        if v.is_empty() {
+        if v.trim_view().is_empty() {
             fail clot.model.ClotError.InvalidConfig {
                 message: "$flag_name must not be empty",
             }
@@ -406,7 +406,7 @@ pub fn validate_non_empty_global(global: GlobalOptions) fails { clot.model.ClotE
 
 priv fn validate_non_empty_paths(paths: [str]) fails { clot.model.ClotError } {
     for i in 0..paths.len() {
-        if paths[i].is_empty() {
+        if paths[i].trim_view().is_empty() {
             fail clot.model.ClotError.InvalidConfig {
                 message: "--path must not be empty",
             }

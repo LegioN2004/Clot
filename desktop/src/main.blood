@@ -318,9 +318,10 @@ priv fn run_desktop() -> u8 needs {
                             join_active_tasks(mut active_tasks)
                         }
                         let had_close_wait = !s.close_blocked_msg.is_empty()
+                        let outcome_had_error = outcome.error.is_some()
                         apply_worker_outcome(mut s, move outcome)
-                        // Keep window open if job/rollback failed so error and recovery steps stay visible (QA-073).
-                        if had_close_wait && !is_busy(s) && !(s.job_status is .Failed) {
+                        // Keep window open if job/rollback returned an error (even when also cancelled) so recovery info stays visible (QA-073, QA-083).
+                        if should_auto_quit(AutoQuitCheck { had_close_wait, outcome_had_error }, s) {
                             s.quit_approved = true
                             cmds.quit()
                         }

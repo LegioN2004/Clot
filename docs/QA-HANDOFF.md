@@ -2,13 +2,34 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f` (docs `22e92441259233aa408be9f676a51006e6c0d57a`, `v0.4.0` Round 2)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–34)  
+**Reviewed Target:** `feature/desktop-gui` @ `340d9024b92b31096301f663f0fbb633dc5f7efe` (docs `f220469ad21d5b46e0cbb55b95de362dc7b79d2f`, `v0.4.0` Round 3)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–35)  
 **Date:** 2026-12-31  
 
 ---
 
-## 0. `v0.4.0` Round 2 Re-QA & Live `Xvfb :99` / Vulkan Audit (`f4caf02` / `22e9244`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+## 0. `v0.4.0` Round 3 Final Verification (`340d902` / `f220469`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`340d902` / `f220469`, see `docs/QA-REPORT.md` Section 35):**
+  - **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`, rootless `wgpu-native v29.0.1.1`):** **`PASS`** (**`BUILD PASS`**, **`LAUNCH PASS`**, **`INTERACTIVE TEST PASS`**) — `86/86` tests (`9` cached), `3/3` VM, `19/19` `phase0` (`3` cached), `0` `clot_desktop` lint findings, standalone `clot` `2,730,400` B (`libc.so.6` only, `0.3.2`), CLI `share --json` `4192` B (`[4192, 0]`), `clot-desktop` `3,528,408` B (`WM_DELETE_WINDOW` exits `rc=0` in `107 ms`, `0` stderr), all 8 `qa-r3-*.png` screenshots visually verified!
+  - **Closed Findings:** **`QA-069`–`QA-084` and `QA-086`–`QA-089`** (100% of Linux-verifiable Critical, High, Medium, and Low findings!).
+  - **Windows `x86_64`:** **`BLOCKED` (`QA-085` awaiting HTTP `403` push resolution + live `windows-latest` CI)**.
+  - **macOS `arm64` / native desktop Linux GPU / Wayland:** **`NOT TESTED`**.
+  - **Overall `v0.4.0` Release Verdict:** **`BLOCKED`** solely on external gates (HTTP `403` push resolution -> live `windows-latest` CI for `QA-085`, plus external macOS/Windows/desktop-Linux interactive tests). Zero remaining code blockers on Linux!
+
+### Minor Non-Blocking Cosmetic Notes (`v0.4.x` Backlog)
+- `Scan Diagnostics (1)` displays raw enum name `DiagnosticSeverity.Warning` (`[DiagnosticSeverity.Warning:malformed_gguf]`) instead of `"warn"`.
+- At minimum `800x540` width, `qwen2-7b-00001-of-00002` wraps to 3 path lines (`4` total) touching the bottom row border (clean at `1140x760` dark & light).
+
+### Next Actions (Release Gate)
+1. **User / Coordinator:** Resolve git push HTTP `403` to push `feature/desktop-gui` (`f220469`) and `agent/qa` and run live **`windows-latest` CI** for `QA-085`.
+2. **External QA:** Run interactive macOS `arm64`, Windows `x86_64`, and native Linux desktop checks once Windows CI passes.
+
+---
+
+### 0.0c Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 2 Re-QA & Live `Xvfb :99` / Vulkan Audit (`f4caf02` / `22e9244`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

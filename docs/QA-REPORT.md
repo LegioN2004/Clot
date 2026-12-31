@@ -2454,3 +2454,69 @@ All launches used `env -u LD_LIBRARY_PATH DISPLAY=:99 WAYLAND_DISPLAY="" XDG_RUN
 ### 34.5 Untested Coverage & Cleanup
 - **Untested:** Native Windows `x86_64` build & CI (`QA-085` pending push), native macOS `arm64` desktop launch/interactive/folder picker, Linux real GPU/Wayland/window-manager chrome, live typing into `v.field` inputs, `Apply Share`/`Apply Move`/`Rollback` clicks in live X11 UI (covered headlessly in `TempDir` tests), IME/screen-reader/a11y, CJK font rendering (VM lacks CJK font).
 - **Cleanup verified:** Removed `clot-review/desktop/tests/qa_sec34_tests.blood` and `clot-review/target/`; `git -C clot-review status --short --ignored` is empty at `22e92441259233aa408be9f676a51006e6c0d57a`; zero stray `clot`/`clot-desktop` processes running.
+
+---
+
+## 35. `v0.4.0` Round 3 Final Verification (`340d902` / `f220469`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+
+- **Date:** `2026-12-31`
+- **Code Candidate Reviewed (frozen):** `340d9024b92b31096301f663f0fbb633dc5f7efe` (parent `22e92441259233aa408be9f676a51006e6c0d57a`; `5` files `+170/-34`)
+- **Docs / Coordination SHA (review HEAD):** `f220469ad21d5b46e0cbb55b95de362dc7b79d2f` (`5` files `+73/-65`; `package.lock`, `desktop/package.blood`, `workspace.blood`, `.github/workflows/ci.yml` verified **0 diff lines**)
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `f220469ad21d5b46e0cbb55b95de362dc7b79d2f`, cleaned spotless; `target/` removed, `git status --short --ignored` empty)
+- **Toolchain & Environment:** `blood 0.0.25 (store vintage #e480e909)`, `BLOOD_DB="$HOME/.cache/blood-qa"` (`phase0`: `BLOOD_DB="$HOME/.cache/blood-qa-p0"`), `clang-19` (`19.1.1`) + rootless `$HOME/.local/wgpu-native` (`v29.0.1.1`) via `$HOME/.local/wgpu-native/bin/wgpu-clang`, `Xvfb :99` (`1280x1024x24`), Vulkan `llvmpipe` (`Mesa 25.2.8`).
+- **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib modules used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+### 35.1 Automated Gates (`x86_64-unknown-linux-gnu`)
+
+| Gate | Command | RC | Status | Exact Summary |
+|---|---|---:|---|---|
+| Untouched manifest/lock/CI | `git diff --stat 22e9244..f220469 -- package.lock desktop/package.blood workspace.blood .github/workflows/ci.yml` | `0` | **`PASS`** | Empty (`0` changes) |
+| Workspace load / check | `blood load .` / `blood check` | `0` | **`PASS`** | `ok: load`, `ok: check` |
+| Core & Desktop lint | `blood lint clot` / `blood lint clot_desktop` | `0` | **`PASS`** | `clot`: `0` err/warn (`7` pre-existing advice); `clot_desktop`: **`ok: 0 lint findings`** |
+| Full workspace tests | `blood test --timeout 120` | `0` | **`PASS`** | `listed=0 picked=86 executed=77 passed=86 failed=0 skipped=0 refused=0 cached=9` |
+| VM property tests | `blood test --engine vm -k "(VM)"` | `0` | **`PASS`** | `listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` (`cases=8` each) |
+| Phase 0 suite (`blood-qa-p0`) | `env -C phase0` (`check`, `lint`, `test`) | `0` | **`PASS`** | `ok: check`, `ok: 0 lint findings`, `listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3` |
+| Standalone `clot` CLI (`-O3`) | `blood build clot.main --release --opt 3 -o target/clot` | `0` | **`PASS`** | `2,730,400` B; `ldd`: `libc.so.6` only; `--version` -> `0.3.2` |
+| CLI `share --json` (`QA-089`) | Synthetic `mktemp -d` (`alpha hardlink` + `alpha model` -> `alpha duplicate`, `4192` B) | `0` | **`PASS`** | `planned=2`, `total_saved_bytes=4192`, `actions=[('alpha hardlink.gguf', 4192), ('alpha model.gguf', 0)]` |
+| `clot_desktop` (`wgpu-clang`) | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `0` | **`BUILD PASS`** | `3,528,408` B; `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, no-display `rc=2` (`2` stderr lines) |
+
+### 35.2 Live `Xvfb :99` + Vulkan (`llvmpipe`) Visual Audit (8 PNGs Visually Inspected via `view_file`)
+
+All 8 screenshots under `.../scratch/qa-r3-*.png` were captured with `env -u LD_LIBRARY_PATH DISPLAY=:99 WAYLAND_DISPLAY="" XDG_RUNTIME_DIR=<tmp>` against isolated `mktemp -d` fixtures (`my models/日本語 dir`, dup, hardlink, split-shard `qwen2-7b`, `corrupt header.gguf`), with zero disk mutation verified (`R3_NO_MUTATION_CHECK: OK`) and clean `WM_DELETE_WINDOW` exit (`rc=0`, **`107 ms`**, `0` stdout, `0` stderr on all sessions):
+
+| Screenshot | Outcome | Visual Findings |
+|---|---|---|
+| `qa-r3-fresh.png` (`1140x760`, `889` colors) | **`PASS`** | Bordered `Search models by name, path, or format` box on `t.surface`; friendly `INFO  No index yet — add a model folder in Settings and click Scan.` (`QA-082` + `QA-088`). |
+| `qa-r3-models.png` (`1140x760`, `1,186` colors) | **`PASS`** | `76pt` rows (`MODEL_ROW_HEIGHT_PT = 82.0`, `h: .Fill`) give generous room; **zero descender clipping** on `qwen2-7b-00001-of-00002` and `qwen2-7b-00002-of-00002` (`QA-087`). |
+| `qa-r3-storage.png` (`1140x760`, `878` colors) | **`PASS`** | `Storage Summary` + all `11` `Doctor status: ok (ok=11, warn=0, error=0)` rows + `Scan Diagnostics (1)` header fit cleanly without clipping (`QA-088`). *(Tiny cosmetic note: `[DiagnosticSeverity.Warning:malformed_gguf]` shows enum debug prefix.)* |
+| `qa-r3-ops-preview.png` (`1140x760`, `1,137` colors) | **`PASS`** | `Safe Share` + `Safe Move` + `Rollback Transactions (0)` all fit on screen with bordered inputs; zero sliced buttons (`QA-088`). |
+| `qa-r3-ops-preview-live.png` (`1140x760`, `1,105` colors) | **`PASS`** | **`Dry-run: 2 action(s), potential savings 4.09 KiB (logical_upper_bound). Warnings: 0.`** (**live proof of `QA-089`**, matching `Duplicates` and CLI `share --json` `4192` B!) and **`(dry-run (preview — click Apply Share to execute))`** (**live proof of `QA-088`**, zero `--apply`/`--yes` leaks!). `Safe Move` buttons fit cleanly below! |
+| `qa-r3-settings.png` (`1140x760`, `997` colors) | **`PASS`** | All override fields bordered and **`Save Settings Atomically`** completely visible on screen (`QA-088`). |
+| `qa-r3-light.png` (`1140x760`, `1,336` colors) | **`PASS`** | Crisp Light theme contrast, bordered search input, zero row clipping at `1140x760` (`QA-087` + `QA-088`). |
+| `qa-r3-narrow.png` (`800x540`, `1,330` colors) | **`PASS`** *(minor cosmetic wrap)* | Responsive reflow with bordered inputs; note 1 very long path (`qwen2-7b-00001-of-00002`) wraps to 3 path lines (`4` total) touching bottom row border at `800px` (minor non-blocking cosmetic note for future `v0.4.x` polish). |
+
+### 35.3 Finding-by-Finding Status (`QA-069`–`QA-089`)
+
+| ID | Priority | Status | Evidence |
+|---|---|---|---|
+| **`QA-069`–`QA-084`, `QA-086`** | CRIT–LOW | **`CLOSED`** | Verified in Rounds 1–2 (§33–§34) and non-regressed (`86/86`, `3/3` VM, `19/19` `phase0`, live GUI). |
+| **`QA-085`** | MEDIUM | **`BLOCKED (AWAITING WINDOWS CI)`** | `ui.desktop` `.Git` pin `e6c42ddbd582` unchanged & intact (`ci.yml` untouched). Live `windows-latest` CI has **not** run yet because `git push` is blocked by HTTP `403`. |
+| **`QA-087`** | LOW | **`CLOSED`** | `MODEL_ROW_HEIGHT_PT = 82.0`, row `h: .Fixed(76.0)`, UTF-8-safe `middle_truncate_path` using `floor_char_boundary` for both head & tail (`desktop/src/state.blood:465-480`). Zero clipping at `1140x760` dark & light (`qa-r3-models.png`, `qa-r3-light.png`). *(Minor cosmetic wrap touch on `qwen2-7b` at `800x540`, non-blocking.)* |
+| **`QA-088`** | LOW | **`CLOSED`** | `h: .Fill` across all 6 tab scroll/list containers (`models_vlist`, `inspect_scroll`, `dups_scroll`, `storage_scroll`, `ops_scroll`, `settings_scroll`), `draw_bordered_field` styling on all input fields, and `format_share_reason_gui` replacing `--apply or --yes` with `preview — click Apply Share to execute`. Verified live in all 8 `qa-r3-*.png` screenshots. |
+| **`QA-089`** | LOW | **`CLOSED`** | `charge_saved_bytes` (`src/migrate.blood:790-799`) deduplicates `total_saved_bytes` by source `FileIdKey` strictly inside `if is_dry_run` (after skips) and after `applied_count += 1` (after errors/failures), so skipped/failed actions do not consume inode credit. Verified in `migrate_tests` (`dry` + `apply`), CLI `share --json` (`4192` B across `[4192, 0]`), and live `qa-r3-ops-preview-live.png` (`4.09 KiB`). |
+
+- **Docs nit resolved:** `BUILDER-STATE.md` and `SESSION-HANDOFF.md` now accurately cite `local agent/qa @ 84d6cc2055f48fecf5386296d68ebe165cadad8b` and keep `QA-085` honestly labeled `FIX IMPLEMENTED — AWAITING WINDOWS CI`.
+- **Minor non-blocking cosmetic backlog (`v0.4.x`):** Format `DiagnosticSeverity` as `"warn"`/`"error"` instead of `"DiagnosticSeverity.Warning"` in `Scan Diagnostics`; tighten `middle_truncate_path` byte budget or widen row padding slightly if `800x540` long-path wrapping matters visually.
+
+### 35.4 Per-Platform GUI Coverage Matrix & Untested Coverage
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| **Linux `x86_64`** (this VM, `Xvfb :99` + Vulkan `llvmpipe`, rootless `wgpu-native v29.0.1.1`) | **`BUILD PASS`** (`3,528,408` B) | **`LAUNCH PASS`** (`rc=0`, `107 ms`, `0` stderr) | **`INTERACTIVE TEST PASS`** | All Linux-verifiable findings `QA-069`–`QA-084` & `QA-086`–`QA-089` **`CLOSED`**. |
+| **Linux `x86_64`/`arm64`** (native desktop GPU / Wayland / `/usr/local`) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | External desktop run pending |
+| **macOS `arm64`** (Xcode CLT `16.3+`) | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | External macOS desktop run pending |
+| **Windows `x86_64`** (`ui.desktop` `.Git` @ `e6c42ddbd582`) | **`BLOCKED`** *(awaiting push + CI)* | `NOT TESTED` | `NOT TESTED` | `QA-085` Option 1 pending HTTP `403` push resolution + live `windows-latest` CI |
+| **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+- **Untested:** Live `windows-latest` CI/build, macOS `arm64` native GUI/folder picker, native Linux GPU/Wayland/WM chrome, live X11 typing into `v.field` inputs, live X11 `Apply Share`/`Apply Move`/`Rollback` clicks (covered headlessly), IME/screen-reader/a11y, CJK font rendering (VM lacks CJK font).
+- **Cleanup verified:** `clot-review` spotless at `f220469ad21d5b46e0cbb55b95de362dc7b79d2f` (`target/` removed, zero untracked/modified files), zero stray `clot`/`clot-desktop` processes.

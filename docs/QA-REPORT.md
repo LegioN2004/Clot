@@ -2588,3 +2588,89 @@ Executed against isolated `mktemp -d` fixtures (`/tmp/clot-qa-r4-xaaqie7k`, clea
 
 - **Untested:** Live `windows-latest` CI/build, macOS `arm64` native GUI/folder picker, native Linux GPU/Wayland/WM chrome, live X11 `Apply Move` click (covered headlessly in `TempDir` / `SimFs` tests), IME/screen-reader/a11y, CJK glyph rendering (VM lacks CJK font; UTF-8 path preservation verified in `index.json` and `middle_truncate_path` tests).
 - **Cleanup verified:** `clot-review` spotless at `0690aa115c26185f5b1a9d1c9cc43944f8da3353` (`target/` deleted, `git status --short --ignored` empty), temp fixture `/tmp/clot-qa-r4-xaaqie7k` deleted, zero stray `clot`/`clot-desktop` processes.
+
+---
+
+## 37. `v0.4.0` Round 5 Final Verification (`27250cc` / `641ce42`, 2026-12-31)
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Code Candidate Reviewed (frozen):** `27250cc978938a368bfb54efb5714284f045fbb5` (parent `8c51b41ed5655f02746fadb836a1bc0101c8ff82`; `4` files `+378/-82`)
+- **Docs/Coordination SHA (review HEAD):** `641ce429368da0b38bc27f719bd43c0471564096` (`5` files `+94/-109`)
+- **Protected Files Check (`8c51b41..641ce42`):** `package.lock`, `desktop/package.blood`, `workspace.blood`, `.github/workflows/ci.yml` — **`0` diff lines**
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (spotless after cleanup)
+- **Independent QA Test Script:** `qa/x11_interactive_r5.py` (adapted from `qa/x11_interactive_r4.py`: `qa-r5-*` outputs, pre-typing Settings Dark + Light captures, widened Settings & modal vertical bounds, explicit `QA-090` header/top/bottom scrim luminance verification)
+- **Verdict:** **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`): `PASS`** (**`BUILD PASS`**, **`LAUNCH PASS`**, **`INTERACTIVE TEST PASS`**) | **Overall `v0.4.0`: `BLOCKED`** *(solely awaiting push + `windows-latest` CI re-run for `QA-084` (`desktop_tests.blood:736,744`) + live macOS screenshot confirming traffic-light chrome + external platform matrix)*
+
+### 37.1 Independent Audit of GitHub Actions Run `52978958793` (`8c51b41ed5655f02746fadb836a1bc0101c8ff82`)
+
+Independently inspected via `gh run view 52978958793 -R LegioN2004/Clot`:
+- **Linux `x86_64` (`164033111550`):** `success` — root `87/87`, VM `3/3`, `phase0` `19/19`, built `clot` `0.3.2` + `clot-desktop` `0.4.0` (headless no-display exit `rc=2`, not a GUI launch).
+- **Linux `arm64` (`164033111657`):** `success` — root `87/87`, VM `3/3`, `phase0` `19/19`, built `clot` `0.3.2` *(did not build `clot-desktop`)*.
+- **macOS `arm64` (`164033111662`):** `success` — root `87/87`, VM `3/3`, `phase0` `19/19`, built `clot` `0.3.2` *(did not build `clot-desktop`)*.
+- **Windows `x86_64` (`164033111263`):** `failure` — VM `3/3` passed, bench `1/1` passed, root **`listed=0 picked=87 executed=87 passed=60 failed=27 skipped=0 refused=0`** (`phase0` skipped after root step threw). Exact set comparison confirmed **`26/26`** `$rootAllow` entries failed with `std.sys.IoError (tag 1)` (`0` stale allowlist entries) + **`1`** non-allowlisted failure: `clot_desktop.tests.GUI QA-082..QA-084 regressions...` at `desktop/tests/desktop_tests.blood:736` (`assert bad_snap is .Err(_)` on `regular.gguf/child.gguf`; line `744` also uses `Fs.symlink`).
+
+### 37.2 Fresh Gate Verification (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`)
+
+| Gate | Command (`BLOOD_DB="$HOME/.cache/blood-qa"`) | Result | Exit |
+|---|---|---|---|
+| Type & effect check | `blood check` | `ok: check` | **`0`** |
+| Lint (`clot`) | `blood lint clot` | `0` err/warn (`7` pre-existing advice) | **`0`** |
+| Lint (`clot_desktop`) | `blood lint clot_desktop` | **`ok: 0 lint findings`** | **`0`** |
+| Full test suite | `blood test --timeout 120` | **`88/88`** (`79` executed, `9` cached, `failed=0 skipped=0 refused=0`) | **`0`** |
+| VM property tests | `blood test --engine vm -k "(VM)"` | **`3/3`** (`cases=8` each) | **`0`** |
+| Phase 0 (`blood-qa-p0`) | `blood check && blood lint && blood test` | `0` lint, **`19/19`** (`16` executed, `3` cached) | **`0`** |
+| Release CLI binary | `blood build clot.main --release --opt 3 -o target/clot` | `2,730,400` B, `ldd`: `libc.so.6` only, `--version` = `0.3.2` | **`0`** |
+| Native Desktop GUI | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `3,548,888` B, `--version` = `0.4.0`, `--help` `rc=0`, no-display `rc=2` (`0` stdout, `2` stderr lines) | **`0`** |
+
+### 37.3 Code Audit of Round 5 Fixes (`8c51b41..27250cc`)
+
+1. **macOS Traffic Lights (`desktop/src/main.blood`, `desktop/src/views.blood`):** `WindowKind.Standard` enables `ui.app.Toolbar.Unified { sidebar_w: 0.0 }` strictly when `std.os.target() is .MacOs`; `draw_app_with_chrome(..., mac_chrome)` renders a flush `52pt` borderless header at `y=0` with `pad.left = 84.0`, `1pt` `header_sep`, and `body` padding `{ left: 14, top: 10, right: 14, bottom: 14 }`. `Scene` tests pass at `1140x760` and `800x540` with `app_title.x >= 80.0` and `header_sep.y >= 51.0`. Linux/Windows keep `mac_chrome == false` with zero regression. *(Live macOS screenshot still pending.)*
+2. **Full-Window Dialog Scrim (`QA-090`, `desktop/src/views.blood`):** `v.stack("win_root", ui.Box.fill())` wraps both `root` and `ui.kit.dialog("rb_confirm_dialog", ...)`, expanding the modal backdrop to `0,0 1140x760`.
+3. **Honest Post-Rollback Label (`desktop/src/state.blood`, `desktop/src/views.blood`):** `rollback_mode_label(tx)` returns `"restored"` when `tx.status == "rolled_back"` instead of mislabeling completed `backup_inode_swap` transactions as `"canonical_copy (verified)"`.
+4. **Cross-Platform `QA-084` Test (`desktop/tests/desktop_tests.blood`):** Non-`NotFound` stat error propagation is exercised on **all OSes** via `clot.fs.FaultFs` (`op: .Stat, kind: .Denied`), and parent-dir identity mismatch invalidation is exercised on **all OSes** via synthetic `PreviewFingerprint { identity_only: true, identity: FileIdKey { dev: 1, inode_low: 999999, inode_high: 0 } }`. Real POSIX `regular.gguf/child.gguf` `ENOTDIR` and `std.sys.Fs.symlink` parent-dir retargeting remain strictly active under `if !(std.os.target() is .Windows)`. Zero allowlist broadening; zero skipped POSIX coverage.
+5. **Windows Screenshot Polish (`desktop/src/state.blood`, `desktop/src/views.blood`):** `normalize_display_path` and `split_display_path_parts` normalize mixed separators and render directory + intact basename on separate lines (preventing mid-filename wraps at `800x540`); `primary_btn_kind(disabled)` switches disabled `Primary` buttons to `.Secondary`; tightened `Settings` and `Storage & Health` spacing fits all `11` doctor checks (`runtime_capabilities` included) and `Save Settings Atomically` cleanly inside `1140x760`.
+
+### 37.4 Full Live `Xvfb :99` + Vulkan (`llvmpipe`) Interactive Suite (`qa/x11_interactive_r5.py`)
+
+Executed against isolated `mktemp -d` fixtures (`/tmp/clot-qa-r5-fy9hde6h`, cleaned automatically). Initial run calibrated `settings_add_dir_field` / `add_btn_candidates` bounds to `y=265..340` after tightened Round 5 `Settings` padding caused `y_min=220` to catch the gap between `cfg_paths_card` and `cfg_dirs_card`; re-run **exited `rc=0`** (`PASS` across every step, zero app defects masked).
+
+| Step | Screenshot(s) Visually Inspected (`view_file`) | Outcome | Verified Evidence |
+|---|---|---|---|
+| **1. Fresh Launch** | `qa-r5-fresh.png` (`1140x760`, `889` colors) | **`PASS`** | Zero red `ERROR` banner; `INFO  No index yet — add a model folder in Settings and click Scan.` |
+| **2. Settings Dark + Light + Live Typing** | `qa-r5-settings.png` (`878`), `qa-r5-settings-light.png` (`1,008`), `qa-r5-settings-typed.png` (`922`), `qa-r5-settings-after.png` (`878`) | **`PASS`** | **`Save Settings Atomically` unclipped** with generous bottom margin in **both** Dark and Light themes! Disabled `Add Folder` renders as `.Secondary` (clean grey in Dark; legible though soft contrast in Light). Live `xdotool type` entered `/tmp/clot-qa-r5-fy9hde6h/typed models dir` (with spaces); `Add Folder` wrote `config.json` on disk. |
+| **3. `Ctrl+R` + `Scan`** | — | **`PASS`** | `index.json` populated (`entries=7`, `diagnostics=1` `malformed_gguf`, incl. `日本語 dir`). |
+| **4. Models Dark + Search Filter/Clear** | `qa-r5-models.png` (`1,185`), `qa-r5-search.png` (`1,116`), `qa-r5-search-cleared.png` (`1,223`) | **`PASS`** | Separate `dir_part` + intact `base_name` rows; `"qwen2"` search diff `0.1052`, `ctrl+a`+`BackSpace` restore diff **`0.0000`**. |
+| **5. Light Theme + Narrow `800x540`** | `qa-r5-light.png` (`1,335`), `qa-r5-narrow.png` (`800x540`, `1,178`) | **`PASS`** | `dark_lum=25.7` -> `light_lum=243.5`. At `800x540`, `qwen2-7b-00001-of-00002.gguf` and `alpha duplicate.gguf` sit on **one intact line with zero mid-filename wrap** and clean margins. |
+| **6. `Storage & Health`** | `qa-r5-storage.png` (`1140x760`, `878`) | **`PASS`** | **Zero scrolling required:** all **`11` doctor checks** including **`runtime_capabilities`** AND the full `[warn:malformed_gguf]` `Scan Diagnostics (1)` card fit unclipped inside `1140x760`. |
+| **7. `Share / Move` + `QA-090` Full-Window Scrim + `Rollback` Label** | `qa-r5-ops-before.png`, `qa-r5-ops-preview.png`, `qa-r5-ops-applied.png`, **`qa-r5-ops-rb-dialog.png`** (`1,254`), `qa-r5-ops-rb-after-esc.png`, **`qa-r5-ops-rollback.png`** (`875`) | **`PASS`** | `Preview Share` zero mutation; `Apply Share` real hard-link (`inode=2228823 nlink=3`, `2` committed WALs); **`QA-090` full-window scrim verified visually & programmatically:** `header 27.8->15.6 (diff=1.000)`, `top 26.3->14.6 (diff=1.000)`, `bottom 29.4->16.8 (diff=1.000)`; `Cancel` & `Escape` dismiss cleanly with WAL/hard-link unchanged; `Confirm Rollback` restored distinct inode `2228822 != 2228823` (SHA-256 verified) and displays **`(restored)`** (no false `canonical_copy (verified)`!). |
+| **9. Clean Exit (`WM_DELETE_WINDOW`)** | — | **`PASS`** | Exited **`rc=0` in `33 ms`**, **`0` stdout**, **`0` stderr**, zero stray processes. |
+
+### 37.5 Finding-by-Finding Status (`QA-069`–`QA-090`)
+
+| ID | Priority | Status | Evidence |
+|---|---|---|---|
+| **`QA-069`–`QA-083`, `QA-086`–`QA-089`** | CRIT–LOW | **`CLOSED`** | Verified in §33–§36; non-regressed in Round 5 (`88/88`, `3/3` VM, `19/19` `phase0`, live X11 suite). |
+| **`QA-084`** | LOW | **`CODE VERIFIED / AWAITING WINDOWS CI RE-RUN`** | Cross-platform `FaultFs` (`Stat`, `Denied`) + synthetic `identity_only: true` parent check pass on Linux while POSIX `ENOTDIR` + `Fs.symlink` remain active; awaiting push + `windows-latest` CI re-run on `27250cc+`. |
+| **`QA-085`** | MEDIUM | **`VERIFIED PASS / CLOSED`** | Independently confirmed in `windows-latest` CI run `52978958793` (`0` refused tests, `60/87` with zero `ui.desktop` build errors); Builder/user native Windows Clang `23.1.7` report confirms `clot-desktop.exe` (`3,657,216` B) `BUILD PASS` + `LAUNCH PASS`. |
+| **`QA-090`** | LOW | **`CLOSED`** | `v.stack("win_root", ...)` full-window scrim verified both visually (`qa-r5-ops-rb-dialog.png`) and programmatically (`diff=1.000` across header, top, and bottom bands). |
+| Post-rollback label (`rollback_mode_label`) | LOW (Note) | **`CLOSED`** | Displays **`(restored)`** in `qa-r5-ops-rollback.png` after `backup_inode_swap` rollback completes. |
+| macOS traffic-light chrome | Polish | **`CODE & SCENE VERIFIED / PENDING LIVE macOS SCREENSHOT`** | `Toolbar.Unified { sidebar_w: 0.0 }` + `draw_app_with_chrome(..., true)` verified in `Scene` tests (`app_title.x >= 80.0`, `header_sep.y >= 51.0`). |
+
+- **Minor Non-Blocking Observations (`v0.4.x` Backlog):**
+  1. Light-theme disabled `Add Folder` button (`.Secondary`) is much cleaner than Round 4 dimmed pink-on-crimson, though text contrast remains fairly soft.
+  2. `Confirm Rollback` dialog wraps the long `tx_id` mid-hex zeros due to `ui.kit.dialog` inner width.
+  3. Cross-platform `QA-084 (b)` synthetic snapshot uses `dev: 1, inode_low: 999999` (negligible collision risk with a real temp dir).
+  4. **Real native macOS Sequoia `15.8.3` (Apple M4 10-core) note** (from Builder/user docs): `clot-desktop` logged `LAUNCH PASS` + AX E2E `PASS` on Metal 3; local test run reported `85/87` with `937.3% CPU` spin in 2 concurrent `PoolTasks` tests (whereas `macos-15` CI `52978958793` passed `87/87`). Repro if investigating upstream: `BLOOD_THREADS=1 blood test --timeout 120` + `sample <pid> 2`.
+
+### 37.6 Per-Platform GUI Coverage Matrix & Cleanup
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| **Linux `x86_64`** (this VM, `Xvfb :99` + `llvmpipe`, `wgpu-native v29.0.1.1`) | **`BUILD PASS`** (`3,548,888` B) | **`LAUNCH PASS`** (`rc=0`, `33 ms`, `0` stderr) | **`INTERACTIVE TEST PASS`** | Full live X11 suite `qa/x11_interactive_r5.py` `rc=0`! |
+| **Linux `x86_64`/`arm64`** (CI `52978958793` headless) | `x86_64`: `BUILD PASS` (`clot-desktop` `rc=2` headless); `arm64`: `clot` only | `NOT TESTED` (native GPU/Wayland) | `NOT TESTED` | External native desktop Linux run pending |
+| **Windows `x86_64`** (CI `52978958793` + user report) | **`BUILD PASS`** (`QA-085` verified; `QA-084` fix awaiting CI re-run) | Reported `LAUNCH PASS` (user native Clang 23.1.7; not directly run by QA) | `NOT TESTED` by QA | Re-run `windows-latest` CI after pushing `27250cc+` to clear `QA-084` |
+| **macOS `arm64`** (CI `52978958793` + user M4 report) | CI `clot` `0.3.2` only (`87/87`); native M4 GUI reported `BUILD PASS` | Reported `LAUNCH PASS` (user M4 Metal 3; not directly run by QA) | `NOT TESTED` by QA | Live macOS screenshot pending for Round 5 unified toolbar traffic lights; M4 `85/87` spin noted |
+| **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+- **Cleanup verified:** `clot-review` spotless at `641ce429368da0b38bc27f719bd43c0471564096` (`target/` deleted, `git status --short --ignored` empty), temp fixture `/tmp/clot-qa-r5-fy9hde6h` deleted, zero stray `clot`/`clot-desktop` processes.

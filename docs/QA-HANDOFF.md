@@ -2,13 +2,34 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `e3a6b3dde1cd7c53e47ef107b4b583fd2d86f654` (docs `0690aa115c26185f5b1a9d1c9cc43944f8da3353`, `v0.4.0` Round 4)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–36)  
+**Reviewed Target:** `feature/desktop-gui` @ `27250cc978938a368bfb54efb5714284f045fbb5` (docs `641ce429368da0b38bc27f719bd43c0471564096`, `v0.4.0` Round 5)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–37)  
 **Date:** 2026-12-31  
 
 ---
 
-## 0. `v0.4.0` Round 4 Final Verification (`e3a6b3d` / `0690aa1`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+## 0. `v0.4.0` Round 5 Final Verification (`27250cc` / `641ce42`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-084` Windows CI Re-Run + Live macOS Screenshot)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`27250cc` / `641ce42`, see `docs/QA-REPORT.md` Section 37):**
+  - **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`, rootless `wgpu-native v29.0.1.1`):** **`PASS`** (**`BUILD PASS`**, **`LAUNCH PASS`**, **`INTERACTIVE TEST PASS`**) — `88/88` tests (`9` cached), `3/3` VM, `19/19` `phase0` (`3` cached), `0` `clot_desktop` lint findings, `clot` `2,730,400` B (`libc.so.6` only, `0.3.2`), `clot-desktop` `3,548,888` B (`0.4.0`, headless `rc=2`, `2` stderr lines).
+  - **Live X11 Interactive Suite (`qa/x11_interactive_r5.py`, `rc=0`):** Verified fresh onboarding, Settings Dark + Light (`Save Settings Atomically` unclipped; disabled `Add Folder` `.Secondary` readable in Dark / soft contrast in Light), live typing into Settings `v.field` with spaces -> `config.json`, `Ctrl+R` + `Scan` -> `index.json` (`7` entries incl. `日本語 dir`, `1` `malformed_gguf`), `"qwen2"` search (`diff=0.1052`) & clear (`diff=0.0000`), Light theme (`lum 25.7 -> 243.5`), `800x540` narrow (**zero mid-filename wrap!**), `Storage & Health` (**all `11` doctor checks incl. `runtime_capabilities` + `[warn:malformed_gguf]` fit with zero scrolling**), full `Share / Move` round-trip (`Preview` zero mutation, `Apply` `nlink=3` + `2` WALs, **`QA-090` 100% full-window scrim** `hdr 27.8->15.6` / `top 26.3->14.6` / `bot 29.4->16.8`, `diff=1.000`, `Cancel` & `Escape` unchanged, `Confirm Rollback` distinct inode `2228822 != 2228823` SHA-256 verified + **`(restored)`** label), and clean `WM_DELETE_WINDOW` exit (`rc=0` in `33 ms`, `0` stdout / `0` stderr).
+  - **CI Run `52978958793` (`8c51b41`) Independently Audited:** Linux `x86_64` `87/87` (`clot-desktop` built, headless `rc=2`), Linux `arm64` `87/87` (`clot` only), macOS `arm64` `87/87` (`clot` only), Windows `x86_64` `60/87` (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)` + `1` failure at `desktop_tests.blood:736`, `phase0` skipped).
+  - **Finding Status:**
+    - **`CLOSED`:** `QA-069`–`QA-083`, **`QA-085`** (Windows `ui.desktop` `.Git` verified in CI `52978958793` + user native Clang `23.1.7`), `QA-086`–`QA-089`, **`QA-090`** (full-window scrim verified), and `rollback_mode_label` (`(restored)` verified).
+    - **`CODE VERIFIED / AWAITING WINDOWS CI RE-RUN`:** **`QA-084`** (`FaultFs` `Stat`/`Denied` + synthetic `identity_only: true` parent check pass cross-platform while keeping POSIX `ENOTDIR` + `Fs.symlink` active).
+    - **`CODE & SCENE VERIFIED / PENDING LIVE macOS SCREENSHOT`:** macOS `Toolbar.Unified { sidebar_w: 0.0 }` + `draw_app_with_chrome(..., true)` (`app_title.x >= 80.0`, `header_sep.y >= 51.0`).
+  - **Minor Non-Blocking Notes:** Light disabled `Add Folder` text contrast is fairly soft; `Confirm Rollback` wraps long `tx_id` mid-hex; synthetic `inode_low: 999999` / `dev: 1` check has negligible collision risk; user/Builder real macOS Sequoia `15.8.3` (Apple M4) reported `85/87` with `937.3% CPU` spin in 2 concurrent `PoolTasks` tests (vs `macos-15` CI `87/87`; repro `BLOOD_THREADS=1 blood test --timeout 120` + `sample <pid> 2`).
+
+### Next Actions (Release Gate)
+1. **User / Coordinator:** Push `feature/desktop-gui` (`641ce42`) and re-run **`windows-latest` CI** to confirm `QA-084` yields **`61/87` (`26` exact `$rootAllow` symlink ENOSYS, `0` non-allowlisted failures)** and `phase0` passes!
+2. **External macOS Run:** Capture live macOS `arm64` screenshot confirming Round 5 unified toolbar traffic-light alignment (`Clot` clears traffic lights, `52pt` flush header).
+3. *(Optional `v0.4.x` polish):* Boost Light disabled `.Secondary` button text contrast; widen `ui.kit.dialog` inner width slightly so `tx_id` wraps cleanly; investigate M4 `PoolTasks` spin upstream if reproducible.
+
+---
+
+### 0.0e Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 4 Final Verification (`e3a6b3d` / `0690aa1`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

@@ -2,13 +2,32 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `340d9024b92b31096301f663f0fbb633dc5f7efe` (docs `f220469ad21d5b46e0cbb55b95de362dc7b79d2f`, `v0.4.0` Round 3)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–35)  
+**Reviewed Target:** `feature/desktop-gui` @ `e3a6b3dde1cd7c53e47ef107b4b583fd2d86f654` (docs `0690aa115c26185f5b1a9d1c9cc43944f8da3353`, `v0.4.0` Round 4)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–36)  
 **Date:** 2026-12-31  
 
 ---
 
-## 0. `v0.4.0` Round 3 Final Verification (`340d902` / `f220469`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+## 0. `v0.4.0` Round 4 Final Verification (`e3a6b3d` / `0690aa1`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict (`e3a6b3d` / `0690aa1`, see `docs/QA-REPORT.md` Section 36):**
+  - **Linux `x86_64` (`Xvfb :99` + Vulkan `llvmpipe`, rootless `wgpu-native v29.0.1.1`):** **`PASS`** (**`BUILD PASS`**, **`LAUNCH PASS`**, **`INTERACTIVE TEST PASS`**) — `87/87` tests (`9` cached), `3/3` VM, `19/19` `phase0` (`3` cached), `0` `clot_desktop` lint findings, `bench_gguf_parse_header` spot check `9,716.5 ns/iter` / `1,014.4 MB/s` / `2.1 MiB`, standalone `clot` `2,730,400` B (`libc.so.6` only, `0.3.2`), `clot-desktop` `3,528,408` B (no-display `rc=2`, `2` stderr lines).
+  - **Full Live X11 Interactive Suite (`qa/x11_interactive_r4.py`, `rc=0`):** Verified fresh onboarding launch, live X11 typing into Settings `Directory path to scan` **with spaces** -> `config.json` on disk, live `Ctrl+R` + `Scan` -> `index.json` (`7` entries incl. `日本語 dir`, `1` `malformed_gguf` diagnostic), live `"qwen2"` search typing (`diff=0.1032`) & `Ctrl+A`+`BackSpace` clear (`diff=0.0000`), Light theme (`lum 25.7 -> 243.5`), `800x540` narrow wrap (clean bottom margin, zero clipping!), scrolled `Storage & Health` showing `[warn:malformed_gguf]` (NO raw `DiagnosticSeverity.Warning`), full safe mutation round-trip (`Preview Share` zero mutation + `4.09 KiB`, `Apply Share` real `nlink=3` + `2` committed WALs, `Rollback...` Cancel unchanged, **`Escape` closes dialog** unchanged, `Confirm Rollback` real distinct inode `2230031 != 2230032` + SHA-256 verified), and clean `WM_DELETE_WINDOW` exit (`rc=0` in `33 ms`, `0` stdout / `0` stderr)!
+  - **Closed Findings:** **`QA-069`–`QA-084` and `QA-086`–`QA-089`** (100% of Linux-verifiable Critical, High, Medium, and Low items; Round 4 also resolved both Round 3 cosmetic notes!).
+  - **Blocked (Awaiting Windows CI):** **`QA-085`** (MEDIUM — `ui.desktop` `.Git` @ `e6c42ddbd582`, awaiting HTTP `403` push resolution + live `windows-latest` CI).
+  - **New Low Non-Blocking Cosmetic Finding:** **`QA-090`** (LOW — `ui.kit.dialog` partial scrim covers only bottom ~45% of `1140x760` window in `qa-r4-ops-rb-dialog.png`; `Cancel`/`Escape`/`Confirm Rollback` all work cleanly). *(Plus tiny post-rollback label note: `views.blood:535` shows `(canonical_copy (verified))` after backup removal even for `backup_inode_swap` txs.)*
+  - **Overall `v0.4.0` Release Verdict:** **`BLOCKED`** solely on external gates (HTTP `403` push resolution -> live `windows-latest` CI for `QA-085`, plus external macOS/Windows/desktop-Linux interactive tests). Zero remaining blocking defects on Linux!
+
+### Next Actions (Release Gate)
+1. **User / Coordinator:** Resolve git push HTTP `403` to push `feature/desktop-gui` (`0690aa1`) and `agent/qa`, then run live **`windows-latest` CI** for `QA-085`.
+2. **External QA:** Run interactive macOS `arm64`, Windows `x86_64`, and native Linux desktop checks once Windows CI passes.
+3. *(Optional `v0.4.x` polish):* `QA-090` full-viewport dialog scrim (`ui.kit.dialog` / root overlay) and preserving `backup_inode_swap` label after rollback removes backup.
+
+---
+
+### 0.0d Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 3 Final Verification (`340d902` / `f220469`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-085` Windows CI Pending Push)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

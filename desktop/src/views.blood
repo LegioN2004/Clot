@@ -324,6 +324,7 @@ priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
     let muted = v.style(ui.Style { color: .Some(t.muted) })
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
+    let use_backslash = std.os.target() is .Windows
 
     v.col("dups_tab", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.row("dups_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -358,8 +359,9 @@ priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
                         }
                         v.text("dg_b3_$gi", "blake3:${g.blake3}", muted)
                         for pi in 0..g.entries.len() {
-                            let role = if pi == 0 { "canonical (proposed)" } else { "duplicate copy" }
-                            v.text("dg_p_${gi}_$pi", "[$role] ${g.entries[pi].path}", ui.StyleId.none())
+                            let role = duplicate_member_role(g.entries.view_of(), pi)
+                            let disp_p = normalize_display_path(g.entries[pi].path, use_backslash)
+                            v.text("dg_p_${gi}_$pi", "[$role] $disp_p", ui.StyleId.none())
                         }
                     }
                 }
@@ -371,7 +373,7 @@ priv fn draw_duplicates_tab(s: AppState, mut v: ui.View<Msg>) {
                             v.label("${h.paths.len()} paths sharing 1 inode · 0 reclaimable bytes")
                         }
                         for pi in 0..h.paths.len() {
-                            v.text("hl_p_${hi}_$pi", h.paths[pi], muted)
+                            v.text("hl_p_${hi}_$pi", normalize_display_path(h.paths[pi], use_backslash), muted)
                         }
                     }
                 }
@@ -386,6 +388,7 @@ priv fn draw_storage_tab(s: AppState, mut v: ui.View<Msg>) {
     let muted = v.style(ui.Style { color: .Some(t.muted) })
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(10.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
+    let use_backslash = std.os.target() is .Windows
 
     v.col("storage_tab", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         v.row("st_actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -407,7 +410,7 @@ priv fn draw_storage_tab(s: AppState, mut v: ui.View<Msg>) {
                         } else {
                             "Unavailable (not measured — do not treat as 0 bytes)"
                         }
-                        draw_kv(mut v, "st_d_$di", d.path, cap_txt, muted)
+                        draw_kv(mut v, "st_d_$di", normalize_display_path(d.path, use_backslash), cap_txt, muted)
                     }
                 }
             }
@@ -466,6 +469,7 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
     let muted = v.style(ui.Style { color: .Some(t.muted) })
     let card_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0), radius: 8.0, border_w: 1.0, border: .Some(t.border) })
     let busy = is_busy(s)
+    let use_backslash = std.os.target() is .Windows
 
     v.scroll("ops_scroll", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         // --- Share section ---
@@ -498,7 +502,9 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                 for ai in 0..sp.plan.actions.len() {
                     let a = sp.plan.actions[ai]
                     let gui_reason = format_share_reason_gui(a.reason)
-                    v.text("sh_pa_$ai", "[${a.status}:${a.method}] ${a.duplicate_path} -> ${a.canonical_path} ($gui_reason)", muted)
+                    let dup_p = normalize_display_path(a.duplicate_path, use_backslash)
+                    let can_p = normalize_display_path(a.canonical_path, use_backslash)
+                    v.text("sh_pa_$ai", "[${a.status}:${a.method}] $dup_p -> $can_p ($gui_reason)", muted)
                 }
             }
         }
@@ -532,7 +538,9 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                 }
                 for mi in 0..mp.plan.moved.len() {
                     let m = mp.plan.moved[mi]
-                    v.text("mv_pm_$mi", "[${m.method}] ${m.source_path} -> ${m.dest_path} (${clot.model.format_bytes_human(m.size_bytes)})", muted)
+                    let src_p = normalize_display_path(m.source_path, use_backslash)
+                    let dst_p = normalize_display_path(m.dest_path, use_backslash)
+                    v.text("mv_pm_$mi", "[${m.method}] $src_p -> $dst_p (${clot.model.format_bytes_human(m.size_bytes)})", muted)
                 }
             }
         }
@@ -562,7 +570,7 @@ priv fn draw_operations_tab(s: AppState, mut v: ui.View<Msg>) {
                             ui.kit.badge(mut v, "rbb_$ri", tx.status, if restorable { .Accent } else { .Neutral }, th)
                             v.col("rbi_$ri", ui.Box { gap: 2.0 }) { mut v =>
                                 v.label("${tx.tx_id} ($mode_desc)")
-                                v.text("rbp_$ri", tx.duplicate_path, muted)
+                                v.text("rbp_$ri", normalize_display_path(tx.duplicate_path, use_backslash), muted)
                             }
                             v.space()
                             if restorable {

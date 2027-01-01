@@ -220,6 +220,8 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
         let tmp = std.r#test.TempDir.with_prefix("clot-gui-ro")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        // QA-091: isolate Env so tests never read or hash real host model stores.
+        provide { std.sys.Env.Empty } {
         let root = tmp.path()
         let models = std.path.join(root, "models")
         let empty_dir = std.path.join(root, "empty")
@@ -324,6 +326,7 @@ test "GUI worker matches CLI core on TempDir fixtures, handles malformed/missing
         }
         let bg_out = slot.with_mutex { mut ws => std.mem.replace(mut ws.pending, .None) }
         assert bg_out is .Some(bo) && bo.verify.is_some()
+        }
     }
 }
 
@@ -331,6 +334,8 @@ test "GUI Phase C share stale-preview rejection, fresh apply, rollback WAL list/
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
         let tmp = std.r#test.TempDir.with_prefix("clot-gui-mut")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        // QA-091: isolate Env so tests never read or hash real host model stores.
+        provide { std.sys.Env.Empty } {
         let root = tmp.path()
         let models = std.path.join(root, "models")
         let dst_dir = std.path.join(root, "moved")
@@ -404,6 +409,7 @@ test "GUI Phase C share stale-preview rejection, fresh apply, rollback WAL list/
         assert mv_apply.error.is_none()
         assert std.sys.Fs.exists(mv_dst)?
         assert !(std.sys.Fs.exists(std.path.join(models, "a.gguf"))?)
+        }
     }
 }
 
@@ -411,6 +417,8 @@ test "GUI handles FaultFs permission denied, advisory lock compatibility, and na
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
         let tmp = std.r#test.TempDir.with_prefix("clot-gui-err")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        // QA-091: isolate Env so tests never read or hash real host model stores.
+        provide { std.sys.Env.Empty } {
         let root = tmp.path()
         let restricted = std.path.join(root, "restricted")
         std.sys.Fs.make_dir_all(restricted)?
@@ -448,6 +456,7 @@ test "GUI handles FaultFs permission denied, advisory lock compatibility, and na
         }
         // Scan surfaces diagnostic warning rather than crashing.
         assert scan_res.notice.contains("warning") || scan_res.error.is_some()
+        }
     }
 
     // Narrow minimum-window viewport renders all 6 tabs cleanly.
@@ -570,6 +579,8 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
         let tmp = std.r#test.TempDir.with_prefix("clot-gui-qa71")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        // QA-091: isolate Env so tests never read or hash real host model stores.
+        provide { std.sys.Env.Empty } {
         let root = tmp.path()
         let src = std.path.join(root, "src.gguf")
         let dst = std.path.join(root, "dst.gguf")
@@ -631,6 +642,7 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
         defer std.sync.Shared.release_mutex(move cslot)
         let c_out = clot_desktop.execute_job_with_slot(clot_desktop.build_job_request(st_mv, .RefreshAll, false), cslot)
         assert c_out.cancelled
+        }
     }
 
     // QA-077 & QA-078: render Operations tab with share/move preview warnings and rollbacks_error.
@@ -722,6 +734,8 @@ test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error ret
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
         let tmp = std.r#test.TempDir.with_prefix("clot-gui-qa82-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
+        // QA-091: isolate Env so tests never read or hash real host model stores.
+        provide { std.sys.Env.Empty } {
         let root = tmp.path()
         let cfg_path = std.path.join(root, "config.json")
         let idx_path = std.path.join(root, "index.json")
@@ -798,6 +812,7 @@ test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error ret
             std.sys.Fs.symlink(pb, plink)?
             let stale_reason = clot_desktop.check_preview_fresh(snaps.view_of())
             assert stale_reason is .Some(msg) && msg.contains("parent directory")
+        }
         }
     }
 
@@ -1067,3 +1082,253 @@ test "GUI Round 5 polish: macOS chrome clearance, full-window dialog scrim (QA-0
     let save_btn = wcfg.rect_of(content_root_key().child("settings_scroll").child("cfg_overrides_card").child("btn_save_cfg"))
     assert save_btn is .Some(sb) && (sb.y + sb.h) <= 760.0
 }
+
+test "GUI Round 6 (QA-091): env isolation ignores sentinel HOME stores, preview invalidation notice, hard-link badge, and path separators" {
+    // 1. Sentinel populated fake HOME stores must never be discovered or hashed under Env.Empty / isolated Env.Test.
+    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Fixed(test_space()) } {
+        let tmp = std.r#test.TempDir.with_prefix("clot-gui-qa91-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let fake_home = std.path.join(root, "fake_home")
+        let iso_home = std.path.join(root, "iso_home")
+        let models = std.path.join(root, "models")
+        let sent_ol = std.path.join(fake_home, ".ollama/models/blobs")
+        let sent_lms = std.path.join(fake_home, ".lmstudio/models/org")
+        let sent_hf = std.path.join(fake_home, ".cache/huggingface/hub/models--org--sent/blobs")
+        let sent_lc = std.path.join(fake_home, ".cache/llama.cpp")
+        std.sys.Fs.make_dir_all(iso_home)?
+        std.sys.Fs.make_dir_all(models)?
+        std.sys.Fs.make_dir_all(sent_ol)?
+        std.sys.Fs.make_dir_all(sent_lms)?
+        std.sys.Fs.make_dir_all(sent_hf)?
+        std.sys.Fs.make_dir_all(sent_lc)?
+
+        let payload = make_test_gguf("llama", 128)
+        let local_gguf = std.path.join(models, "local.gguf")
+        std.sys.Fs.write(local_gguf, payload)?
+        std.sys.Fs.write(std.path.join(sent_ol, "sha256-0000000000000000000000000000000000000000000000000000000000000001"), payload)?
+        std.sys.Fs.write(std.path.join(sent_lms, "sentinel.gguf"), payload)?
+        std.sys.Fs.write(std.path.join(sent_hf, "sentinel.gguf"), payload)?
+        std.sys.Fs.write(std.path.join(sent_lc, "sentinel.gguf"), payload)?
+
+        let cfg_path = std.path.join(root, "config.json")
+        let idx_path = std.path.join(root, "index.json")
+        let global = clot.ops.GlobalOptions {
+            config: .Some(cfg_path.clone()),
+            index: .Some(idx_path.clone()),
+            quiet: true,
+        }
+
+        // Under Env.Empty, all env vars return None and only the configured models dir is scanned.
+        provide { std.sys.Env.Empty } {
+            assert std.sys.Env.var_non_empty("HOME").is_none()
+            assert std.sys.Env.var_non_empty("OLLAMA_MODELS").is_none()
+            assert std.sys.Env.var_non_empty("HF_HOME").is_none()
+            let _ = clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: models.clone() }, global)?
+            let st = clot_desktop.AppState {
+                config_override: .Some(cfg_path.clone()),
+                index_override: .Some(idx_path.clone()),
+            }
+            let scan_out = run_job_sync(clot_desktop.build_job_request(st, .Scan, true), false)
+            assert scan_out.error.is_none()
+            clot_desktop.apply_worker_outcome(mut st, move scan_out)
+            let idx = st.index.clone().unwrap_or(clot.model.VaultIndex {
+                schema_version: 1,
+                created_at_ns: 0,
+                updated_at_ns: 0,
+                roots: [],
+                entries: [],
+                diagnostics: [],
+            })
+            assert idx.entries.len() == 1
+            assert idx.entries[0].path.ends_with("local.gguf")
+        }
+
+        // Under Env.Test pointed at empty isolated directories, sentinel HOME files are likewise ignored.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", iso_home)
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", std.path.join(iso_home, "xdg_cfg"))
+            std.sys.Env.Test.set("XDG_STATE_HOME", std.path.join(iso_home, "xdg_state"))
+            std.sys.Env.Test.set("OLLAMA_MODELS", std.path.join(iso_home, "ollama"))
+            std.sys.Env.Test.set("LMSTUDIO_MODELS_DIR", std.path.join(iso_home, "lmstudio"))
+            std.sys.Env.Test.set("HF_HOME", std.path.join(iso_home, "hf"))
+            std.sys.Env.Test.set("HUGGINGFACE_HUB_CACHE", std.path.join(iso_home, "hf_hub"))
+            std.sys.Env.Test.set("LLAMA_CACHE", std.path.join(iso_home, "llamacpp"))
+            let st2 = clot_desktop.AppState {
+                config_override: .Some(cfg_path.clone()),
+                index_override: .Some(idx_path.clone()),
+            }
+            let scan_out2 = run_job_sync(clot_desktop.build_job_request(st2, .Scan, true), false)
+            assert scan_out2.error.is_none()
+            clot_desktop.apply_worker_outcome(mut st2, move scan_out2)
+            let idx2 = st2.index.clone().unwrap_or(clot.model.VaultIndex {
+                schema_version: 1,
+                created_at_ns: 0,
+                updated_at_ns: 0,
+                roots: [],
+                entries: [],
+                diagnostics: [],
+            })
+            assert idx2.entries.len() == 1
+            assert idx2.entries[0].path.ends_with("local.gguf")
+        }
+    }
+
+    // 2. Move/Share invalidation replaces stale "dry-run preview ready" notice without clobbering unrelated notices.
+    let s_mv = clot_desktop.AppState {
+        move_src_input: "/tmp/a.gguf",
+        move_dst_input: "/tmp/b.gguf",
+        notice: "Move dry-run preview ready. Review source/destination and warnings, then click Apply Move.",
+        move_preview: .Some(clot_desktop.MovePreviewState {
+            plan: clot.model.MoveResult {
+                schema_version: 1,
+                dry_run: true,
+                source: "/tmp/a.gguf",
+                destination: "/tmp/b.gguf",
+                mode: "same_fs",
+                shard_count: 1,
+                total_bytes: 128,
+                index_updated: false,
+                moved: [],
+                warnings: [],
+            },
+            options: clot.migrate.MoveOptions { source: "/tmp/a.gguf", destination: "/tmp/b.gguf" },
+            snapshots: [],
+            summary: "ok",
+        }),
+    }
+    let _ = clot_desktop.apply_pure_msg(mut s_mv, .SetMoveSrc("/tmp/c.gguf"))
+    assert s_mv.move_preview.is_none()
+    assert !s_mv.notice.contains("preview ready")
+    assert s_mv.notice.contains("cleared")
+
+    // Unrelated notice is preserved when no preview is active.
+    s_mv.notice = "Scan complete: 1 model(s) found."
+    let _ = clot_desktop.apply_pure_msg(mut s_mv, .SetMoveDst("/tmp/d.gguf"))
+    assert s_mv.notice == "Scan complete: 1 model(s) found."
+
+    let s_sh = clot_desktop.AppState {
+        notice: "Share dry-run preview ready. Review paths and warnings, then click Apply Share.",
+        share_preview: .Some(clot_desktop.SharePreviewState {
+            plan: clot.model.ShareResult {
+                schema_version: 1,
+                dry_run: true,
+                planned_count: 0,
+                applied_count: 0,
+                skipped_count: 0,
+                failed_count: 0,
+                total_saved_bytes: 0,
+                saved_bytes_mode: "logical_upper_bound",
+                actions: [],
+                tx_ids: [],
+                warnings: [],
+            },
+            options: clot.migrate.ShareOptions {},
+            snapshots: [],
+            summary: "ok",
+        }),
+    }
+    let _ = clot_desktop.apply_pure_msg(mut s_sh, .ToggleShareSymlink)
+    assert s_sh.share_preview.is_none()
+    assert !s_sh.notice.contains("preview ready")
+    assert s_sh.notice.contains("cleared")
+
+    // 3. Duplicates hard-link role badge distinguishes shared inodes without altering dedup math.
+    let dup_members: Vec<clot.model.DuplicateMember> = [
+        clot.model.DuplicateMember {
+            id: "1",
+            path: "/tmp/a.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 100, inode_high: 0, nlink: 2 },
+        },
+        clot.model.DuplicateMember {
+            id: "2",
+            path: "/tmp/a-hl.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 100, inode_high: 0, nlink: 2 },
+        },
+        clot.model.DuplicateMember {
+            id: "3",
+            path: "/tmp/b.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 200, inode_high: 0, nlink: 2 },
+        },
+        clot.model.DuplicateMember {
+            id: "4",
+            path: "/tmp/b-hl.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 200, inode_high: 0, nlink: 2 },
+        },
+    ]
+    assert clot_desktop.duplicate_member_role(dup_members.view_of(), 0) == "canonical (proposed)"
+    assert clot_desktop.duplicate_member_role(dup_members.view_of(), 1) == "hard-linked"
+    assert clot_desktop.duplicate_member_role(dup_members.view_of(), 2) == "duplicate copy"
+    assert clot_desktop.duplicate_member_role(dup_members.view_of(), 3) == "hard-linked"
+
+    let zero_members: Vec<clot.model.DuplicateMember> = [
+        clot.model.DuplicateMember {
+            id: "z1",
+            path: "/tmp/z1.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 0, inode_high: 0, nlink: 1 },
+        },
+        clot.model.DuplicateMember {
+            id: "z2",
+            path: "/tmp/z2.gguf",
+            engine: .Custom,
+            format: .Gguf,
+            identity: clot.model.FileIdentity { dev: 1, inode_low: 0, inode_high: 0, nlink: 1 },
+        },
+    ]
+    assert clot_desktop.duplicate_member_role(zero_members.view_of(), 1) == "duplicate copy"
+
+    // 4. Non-Models scan diagnostic separator normalization.
+    let mixed_diag = clot.model.ScanDiagnostic {
+        severity: .Warning,
+        code: "malformed_gguf",
+        path: "C:\\Users\\dev\\models/broken.gguf",
+        message: "bad magic",
+    }
+    let diag_win = clot_desktop.format_scan_diagnostic_for(mixed_diag, true)
+    assert !diag_win.contains("/")
+    assert diag_win.contains("\\models\\broken.gguf")
+    let diag_posix = clot_desktop.format_scan_diagnostic_for(mixed_diag, false)
+    assert !diag_posix.contains("\\")
+    assert diag_posix.contains("/models/broken.gguf")
+
+    // Duplicates tab renders mixed-inode group cleanly with 0 lint_layout findings.
+    let st_dup = clot_desktop.AppState {
+        has_loaded: true,
+        tab: .Duplicates,
+        duplicates: .Some(clot.ops.DuplicatesResult {
+            schema_version: 1,
+            duplicate_groups: [
+                clot.model.DuplicateGroup {
+                    blake3: "deadbeef",
+                    size_bytes: 24,
+                    distinct_inodes: 2,
+                    recoverable_bytes: 24,
+                    entries: dup_members,
+                },
+            ],
+            hard_linked_groups: [],
+            total_duplicate_files: 3,
+            total_recoverable_bytes: 24,
+            recoverable_bytes_mode: "logical_upper_bound",
+            skipped_changed_files: 0,
+            diagnostics: [],
+        }),
+    }
+    let wdup = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
+    let shdup = ui.FakeShell {}
+    let _ = wdup.step_with(st_dup, mut shdup, ui.OutlineText {}, draw_wrapper)
+    let lf_dup = ui.lint_layout(wdup, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
+    assert lf_dup.len() == 0
+}
+

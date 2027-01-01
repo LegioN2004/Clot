@@ -471,10 +471,34 @@ pub fn format_diag_severity(sev: clot.model.DiagnosticSeverity) -> str {
     }
 }
 
+/// Format a scan diagnostic row for the Storage & Health tab with platform display separators.
+pub fn format_scan_diagnostic_for(sd: clot.model.ScanDiagnostic, use_backslash: bool) -> str {
+    let sev = format_diag_severity(sd.severity)
+    let disp_path = normalize_display_path(sd.path, use_backslash)
+    "[$sev:${sd.code}] $disp_path — ${sd.message}"
+}
+
 /// Format a scan diagnostic row for the Storage & Health tab without raw enum names.
 pub fn format_scan_diagnostic(sd: clot.model.ScanDiagnostic) -> str {
-    let sev = format_diag_severity(sd.severity)
-    "[$sev:${sd.code}] ${sd.path} — ${sd.message}"
+    format_scan_diagnostic_for(sd, std.os.target() is .Windows)
+}
+
+/// Human-readable role label for a member inside a `DUPLICATE` group (display only; does not alter dedup math).
+/// Labels members sharing the same physical inode as an earlier entry as `hard-linked` instead of `duplicate copy`.
+pub fn duplicate_member_role(entries: [clot.model.DuplicateMember], idx: u64) -> str {
+    if idx == 0 {
+        return "canonical (proposed)"
+    }
+    if idx < entries.len() {
+        if entries[idx].identity.key() is .Some(key) {
+            for j in 0..idx {
+                if entries[j].identity.key() is .Some(prev_key) && prev_key == key {
+                    return "hard-linked"
+                }
+            }
+        }
+    }
+    "duplicate copy"
 }
 
 /// Middle-truncate long display paths on UTF-8 char boundaries while preserving basename (QA-087).
@@ -585,6 +609,22 @@ priv fn clamp_scroll_y(y: i64, max_y: i64) -> i64 {
     if y < 0 { 0 } else if y > max_y { max_y } else { y }
 }
 
+priv fn clear_share_preview_state(mut s: AppState, move notice_msg: str) {
+    let had_preview = s.share_preview.is_some()
+    s.share_preview = .None
+    if had_preview && s.notice.starts_with("Share dry-run preview ready") {
+        s.notice = notice_msg
+    }
+}
+
+priv fn clear_move_preview_state(mut s: AppState, move notice_msg: str) {
+    let had_preview = s.move_preview.is_some()
+    s.move_preview = .None
+    if had_preview && s.notice.starts_with("Move dry-run preview ready") {
+        s.notice = notice_msg
+    }
+}
+
 /// Apply pure state-only messages (safe to call from headless tests and UI loop).
 /// Returns `.Some(job)` when an action requests launching a background worker job.
 pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
@@ -626,7 +666,7 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
             s.selected_path = .Some(p.clone())
             // Clear stale move preview whenever selection changes source (QA-069).
             if s.move_src_input != p {
-                s.move_preview = .None
+                clear_move_preview_state(mut s, "Move source changed — dry-run preview cleared. Run Preview Move again.")
             }
             s.move_src_input = p.clone()
             s.inspect_target = p
@@ -702,27 +742,27 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         .SetIgnorePatterns(v) => { s.settings_ignore = v; .None }
         .ToggleShareSymlink => {
             s.share_symlink = !s.share_symlink
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
             .None
         }
         .ToggleShareKeepBackup => {
             s.share_keep_backup = !s.share_keep_backup
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
             .None
         }
         .ToggleShareAllowMutable => {
             s.share_allow_mutable_alias = !s.share_allow_mutable_alias
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
             .None
         }
         .ToggleShareAllowSymlinkReplace => {
             s.share_allow_symlink_replace = !s.share_allow_symlink_replace
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
             .None
         }
         .SetShareBlake3(v) => {
             s.share_blake3_filter = v
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
             .None
         }
         .PreviewShare => {
@@ -739,32 +779,32 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
             }
         }
         .ClearSharePreview => {
-            s.share_preview = .None
+            clear_share_preview_state(mut s, "Share dry-run preview cleared.")
             .None
         }
         .SetMoveSrc(v) => {
             s.move_src_input = v
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move inputs changed — dry-run preview cleared. Run Preview Move again.")
             .None
         }
         .SetMoveDst(v) => {
             s.move_dst_input = v
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move inputs changed — dry-run preview cleared. Run Preview Move again.")
             .None
         }
         .ToggleMoveForce => {
             s.move_force = !s.move_force
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
             .None
         }
         .ToggleMoveBreakHardlink => {
             s.move_break_hardlink = !s.move_break_hardlink
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
             .None
         }
         .ToggleMovePartialShard => {
             s.move_allow_partial_shard = !s.move_allow_partial_shard
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
             .None
         }
         .PreviewMove => {
@@ -788,7 +828,7 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
             }
         }
         .ClearMovePreview => {
-            s.move_preview = .None
+            clear_move_preview_state(mut s, "Move dry-run preview cleared.")
             .None
         }
         .RefreshRollbacks => {

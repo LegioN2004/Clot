@@ -3,24 +3,26 @@
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
 **Reviewed Target:** `feature/desktop-gui` @ `fde4b4898e9996d821f051fd74eca4eba63a1358` (code/tests) / `2c9995916ef9c8996cf196df68abfb086c53b486` (docs HEAD) (`v0.4.0` Round 6 Independent Review)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–39)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–40)  
 **Date:** 2027-01-01  
 
 ---
 
-## 0. `v0.4.0` Round 6 Review (`fde4b48` / `2c99959`) — **`PASS` | `QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE DRAFT PR #5**
+## 0. `v0.4.0` Round 6 Review + Bare-Metal Addendum (`fde4b48` / `2c99959`) — **`PASS` | `QA-069`–`QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE PR #5**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 
-- **Merge Recommendation:** **`PASS` — Ready to merge Draft PR #5** (with honest untested-platform caveats listed below; no release tag created).
-- **Verdict (`fde4b48` code/tests, `2c99959` docs HEAD, see `docs/QA-REPORT.md` Section 39):**
+- **Merge Recommendation:** **`PASS` — Ready to merge PR #5 into `agent/dev`; NOT ready for release tag until separately decided** (honest untested items and upstream `pkg/ui` `0.0.25` limitations listed below).
+- **Verdict (`fde4b48` code/tests, `2c99959` docs HEAD, see `docs/QA-REPORT.md` Sections 39–40):**
   - **Code/Docs Split:** `git diff fde4b48..2c99959 -- '*.blood' '*.lock' '*.yml' '*.yaml'` is **empty** (docs-only delta).
   - **`QA-091` (`CLOSED`):** All `5` `std.sys.Host` test blocks in `desktop/tests/desktop_tests.blood` isolate env via `provide { std.sys.Env.Empty }` **after** `TempDir.with_prefix(...)`; static multi-line audit confirmed zero unisolated env-reading calls in `tests/` or `desktop/tests/`. Disproved the apparent Apple M4 `PoolTasks` spin.
   - **Round 6 Polish (`PASS`):** `clear_share_preview_state`/`clear_move_preview_state` clear stale `"dry-run preview ready"` banners without hiding unrelated notices; `duplicate_member_role` distinguishes `[hard-linked]` using `FileIdentity.key()` (zero-inode safe, display only, dedup math untouched); `normalize_display_path` / `format_scan_diagnostic_for` normalize paths on `Duplicates`, `Storage & Health`, `Share / Move`, and `Rollback`.
   - **Local Verification (`clot-review`, `BLOOD_DB="$HOME/.cache/blood-qa"`):** `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `7` pre-existing advice), `blood lint clot_desktop` (`rc=0`, `0` findings), `blood test --timeout 120` (`rc=0`, `89/89`), `blood test --engine vm -k "(VM)"` (`rc=0`, `3/3`), independent sentinel-`HOME` test (`rc=0`, `10/10`, `SENTINEL_ATIME_DIFF=0`), `clot-desktop` build (`rc=0`, `3,536,600` B, headless `rc=2`), `qa/x11_interactive_r6.py` (`rc=0`, `Xvfb :99` + `llvmpipe`: `[hard-linked]` badge, Move invalidation `banner_diff=0.0545`, `QA-090` scrim, `(restored)` label, `WM_DELETE_WINDOW` `rc=0` in `32 ms`).
+  - **Bare-Metal Linux `x86_64` Hardware Verification (§40, user-supplied on `2c99959`):** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`, KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`), **AMD Radeon Vega 8 (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)**, `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`, rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper (`WGPU_NATIVE_DIR` alone insufficient on Blood `0.0.25`), `Noto Sans CJK JP/HK/KR/SC` installed. **`BUILD PASS`** (`89/89`, `3/3` VM, `19/19` `phase0`, `clot` `0.3.2` `libc.so.6` only, `clot-desktop` `0.4.0` `3.5M` linked to `libwgpu_native.so`). **`LAUNCH PASS`** on **both** native Wayland **and** X11/XWayland fallback (`0` stdout/stderr, `1140x740`, `780px` min width clean, fresh onboarding, `broken.gguf` `malformed` badge, `PARTIAL 1 scan diagnostic(s)`, descenders `gjpqy` crisp). **Interactive:** KDE Wayland Remote Control permission dialog blocked synthetic `xdotool` clicks (not bypassed; click-driven Linux flows covered by §39 `Xvfb :99` + `llvmpipe` `qa/x11_interactive_r6.py` `rc=0`).
   - **CI Runs `53133852302` (push) & `53133857545` (PR #5) — `4/4` `success`:** Linux `x86_64` `89/89` (headless `clot-desktop` `rc=2`), Linux `arm64` `89/89`, macOS `arm64` `89/89`, Windows `x86_64` **`63/89`** (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)`, `0` `clot_desktop`/`QA-091` failures, `phase0` `17/19` w/ `2/2` exact symlink allowlist).
   - **Findings Status:** **`QA-069`–`QA-091` all `CLOSED`** (zero open Critical/High/Medium or blocking Low defects).
-  - **Minor Non-Blocking Notes / Untested Platforms:** Bare-metal Linux GPU/Wayland, live Linux `arm64` GUI, `x86_64-apple-darwin`, macOS `1512x944` launch / manual `800x540` resize quirk (upstream `ui.desktop`), CI skipping desktop binary builds on `arm64`/`macos`/`windows`, `BUILDER-STATE.md`/`SESSION-HANDOFF.md` citing prior QA SHA `6254d4e` (§37) instead of `4760884` (§38), core `--break-hardlink` error text phrasing, `QA-024`, `QA-048`.
+  - **Non-Blocking Upstream Blood `pkg/ui` `0.0.25` Limitations (§40.3):** (1) Linux CJK tofu (`□□□`): `linux/text_linux.c:207-209` hardcodes a single fallback face (`DejaVu Sans` / `Noto Sans` / `faces[0]`), no per-glyph `FC_CHARSET`/`FcFontSort` fallback; (2) X11 legacy `WM_NAME(STRING)` mojibake: `linux/x11_linux.c:1203,1692` writes raw UTF-8 into Latin-1 `XCB_ATOM_WM_NAME`; (3) Generic `W`/`X` icon (no `.desktop` entry / icon in `v0.4.0`).
+  - **Remaining Untested Items / Minor Notes:** Live Linux `arm64` GUI, `x86_64-apple-darwin`, manual macOS `800x540` resize, interactive KDE Wayland clicks (blocked by permission dialog), CI skipping desktop binary builds on `arm64`/`macos`/`windows`, `BUILDER-STATE.md`/`SESSION-HANDOFF.md` citing prior QA SHA `6254d4e` (§37) instead of `4760884` (§38), core `--break-hardlink` error text phrasing, `QA-024`, `QA-048`.
 
 ---
 

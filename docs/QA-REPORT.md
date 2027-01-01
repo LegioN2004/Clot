@@ -2842,3 +2842,56 @@ Both runs executed on `2c9995916ef9c8996cf196df68abfb086c53b486` and completed *
 - **Findings Summary:** **`QA-069`–`QA-091` all `CLOSED`**. Zero open Critical, High, Medium, or blocking Low defects.
 - **Merge Recommendation:** **`PASS` — Ready to merge Draft PR #5** once the Coordinator/User chooses to mark PR #5 ready and merge (noting accepted/untested limitations: bare-metal Linux GPU/Wayland, live Linux `arm64` GUI, `x86_64-apple-darwin`, macOS `1512x944` / manual `800x540` resize quirk, CI skipping desktop binaries on `arm64`/`macos`/`windows`, `QA-024`, `QA-048`, and core `--break-hardlink` error wording).
 
+---
+
+## 40. Round 6 Addendum: Bare-Metal Linux `x86_64` Hardware Verification (`2c99959`) — **`PASS` | Upstream `pkg/ui` `0.0.25` Limitations Documented**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+> **Evidence Provenance:** This addendum records user-supplied real bare-metal Linux `x86_64` hardware verification of the frozen Round 6 candidate (`2c9995916ef9c8996cf196df68abfb086c53b486`; code/tests unchanged from `fde4b4898e9996d821f051fd74eca4eba63a1358`). This is a docs-only update on `agent/qa` (no code or test changes; prior QA commit `62f113cf100c405d9e9ed75b760dd6db5986b5f5`).
+
+### 40.1 Bare-Metal Hardware & Toolchain Environment
+
+- **Candidate Verified:** `2c9995916ef9c8996cf196df68abfb086c53b486` (`feature/desktop-gui`, PR #5)
+- **OS / Kernel / Arch:** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`
+- **Desktop / Display Server:** KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`)
+- **GPU / Vulkan Driver:** **Hardware AMD Radeon Vega 8** (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)
+- **Native Build & Windowing Stack:** `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`
+- **Renderer Setup:** Rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper (*note: `WGPU_NATIVE_DIR` alone is insufficient on Blood `0.0.25`*)
+- **Fonts Installed:** `Noto Sans CJK JP/HK/KR/SC`
+
+### 40.2 Per-Gate Verification Results (Bare-Metal Linux `x86_64`)
+
+| Gate | Status | Verified Details |
+|---|---|---|
+| **Build & Test** | **`BUILD PASS`** | `89/89` root tests, `3/3` VM property tests, `19/19` `phase0`; `clot` `0.3.2` linked against `libc.so.6` only; `clot-desktop` `0.4.0` (`3.5M`) linked to `libwgpu_native.so` |
+| **Native Wayland Launch** | **`LAUNCH PASS`** | `0` stdout / `0` stderr; `1140x740` default size; `780px` minimum width clean; fresh onboarding rendered cleanly; `broken.gguf` `malformed` badge; `PARTIAL 1 scan diagnostic(s)`; descenders (`gjpqy`) crisp |
+| **X11 / XWayland Fallback Launch** | **`LAUNCH PASS`** | `0` stdout / `0` stderr; `1140x740` default size; `780px` minimum width clean; fresh onboarding rendered cleanly; `broken.gguf` `malformed` badge; `PARTIAL 1 scan diagnostic(s)`; descenders (`gjpqy`) crisp |
+| **KDE Wayland Interactive Clicks** | **`BLOCKED` (OS Permission Gate — Not Bypassed)** | KDE Wayland Remote Control permission dialog blocked synthetic `xdotool` clicks; **not bypassed**. Click-driven Linux interactive flows remain covered by §39 `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py`, `rc=0`) |
+
+### 40.3 Verified Upstream Blood `pkg/ui` `0.0.25` Limitations (Non-Blocking)
+
+All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging limitations, **not** Clot application regressions. They are classified accurately as **non-blocking upstream limitations**; **`QA-069`–`QA-091` remain `CLOSED`**:
+
+1. **Linux CJK Tofu (`□□□`):** Despite `Noto Sans CJK JP/HK/KR/SC` being installed, `pkg/ui` `linux/text_linux.c:207-209` hardcodes a single fallback face (`DejaVu Sans` / `Noto Sans` / `faces[0]`) without per-glyph `FC_CHARSET` / `FcFontSort` fallback.
+2. **X11 Legacy `WM_NAME(STRING)` Mojibake:** `pkg/ui` `linux/x11_linux.c:1203,1692` writes raw UTF-8 bytes into Latin-1 `XCB_ATOM_WM_NAME` instead of restricting `WM_NAME` to Latin-1 / relying on UTF-8 `_NET_WM_NAME`.
+3. **Generic `W`/`X` Window Icon:** No `.desktop` entry or application icon is bundled in `v0.4.0`.
+
+### 40.4 Updated Per-Platform Matrix & Final Merge Recommendation
+
+| Platform | Status | Evidence |
+|---|---|---|
+| **Linux `x86_64` (Bare-Metal AMD Vega 8, KWin Wayland & XWayland)** | **`BUILD PASS` / `LAUNCH PASS` (Wayland + X11/XWayland)**; KDE Wayland synthetic clicks **`BLOCKED`** | §40 user hardware run on `2c99959` (`89/89`, `3/3` VM, `19/19` `phase0`, `RADV RAVEN` Vulkan `1.4.363`, `0` stdout/stderr; KDE Remote Control dialog blocked `xdotool`, not bypassed) |
+| **Linux `x86_64` (`Xvfb :99` + `llvmpipe`)** | **`BUILD PASS` / `LAUNCH PASS` / `INTERACTIVE TEST PASS`** | §39 local `fde4b48` (`89/89`, sentinel `10/10`, `qa/x11_interactive_r6.py` `rc=0`) + CI `53133852302` (`89/89`, headless `rc=2`) |
+| **Linux `arm64`** | **CLI `PASS`; GUI `NOT TESTED`** | CI `53133852302` (`89/89`, `clot_desktop` lint only; no GUI build/launch) |
+| **macOS `arm64` (Sequoia `15.8.3` M4)** | **CI `89/89` `PASS`; User native GUI `PASS` on `f5401f3`** | `QA-091` root-caused & `CLOSED` (`fde4b48`); `Toolbar.Unified` cleared traffic lights at `1512x944`. *Untested: manual `800x540` resize (scripted resize API ignored at `1512x944`).* |
+| **Windows `x86_64` (NTFS)** | **CI `63/89` (`26/26` allowlist) `PASS`; User native GUI `PASS` on `f5401f3`** | `TempDir.with_prefix` before `Env.Empty` verified on `windows-latest` (`0` `clot_desktop`/`QA-091` failures); CI skips `clot-desktop.exe` build |
+| **macOS `x86_64`** | **`NOT TESTED`** | No `macos-x86_64` Blood `0.0.25` tarball |
+
+- **Findings Status:** **`QA-069`–`QA-091` all `CLOSED`** (zero open Critical, High, Medium, or blocking Low defects; 3 non-blocking upstream `pkg/ui` `0.0.25` / packaging limitations documented above).
+- **Remaining Untested Items:**
+  - Live Linux `arm64` GUI
+  - `x86_64-apple-darwin`
+  - Manual macOS `800x540` resize
+  - Interactive KDE Wayland synthetic clicks (blocked by KDE Remote Control permission dialog; not bypassed)
+- **Overall Merge Recommendation:** **`PASS` — Ready to merge PR #5 into `agent/dev`; NOT ready for release tag until separately decided.**

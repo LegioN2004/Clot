@@ -2,13 +2,35 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `27250cc978938a368bfb54efb5714284f045fbb5` (docs `641ce429368da0b38bc27f719bd43c0471564096`, `v0.4.0` Round 5)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–37)  
-**Date:** 2026-12-31  
+**Reviewed Target:** `feature/desktop-gui` @ `cce5bffb936430863e7a9d09cccbf133166836f3` (`v0.4.0` Final Pre-PR Independent Review)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–38)  
+**Date:** 2027-01-01  
 
 ---
 
-## 0. `v0.4.0` Round 5 Final Verification (`27250cc` / `641ce42`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-084` Windows CI Re-Run + Live macOS Screenshot)**
+## 0. `v0.4.0` Final Pre-PR Review (`cce5bff`) — **CI `53087395841` 4/4 GREEN | `QA-084` CLOSED | `DO NOT MERGE YET` (2 Native macOS Blockers)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Merge Recommendation:** **`DO NOT MERGE YET (RECOMMEND DRAFT PR / BLOCKED ON 2 NATIVE macOS CHECKS)`**
+- **Verdict (`cce5bffb936430863e7a9d09cccbf133166836f3`, see `docs/QA-REPORT.md` Section 38):**
+  - **Delta Audit (`27250cc..cce5bff`):** Zero production edits between `27250cc` and `cce5bff` (only `desktop/tests/desktop_tests.blood` and docs/coordination files). `content_root_key()` (`desktop/tests/desktop_tests.blood:66-72`) **strictly asserts** the exact platform layout (`win_root/root/body` on macOS, `win_root/root` elsewhere) across all 6 updated key lookups without weakening tests; remaining `.child("root")` / `win_root` assertions (`btn_theme`, `app_title`, `header_sep`, `rb_confirm_dialog`) match `views.blood:663-699` exactly.
+  - **Local Verification (`clot-review`, `BLOOD_DB="$HOME/.cache/blood-qa"`):** `blood check` (`rc=0`), `blood lint clot_desktop` (`rc=0`, `0` findings), `blood test --timeout 120 -k "clot_desktop"` (`rc=0`, `9/9` passed). Prior Linux `x86_64` live `Xvfb :99` + `llvmpipe` interactive QA (`qa/x11_interactive_r5.py` on identical production code `27250cc`, §37) remains **`INTERACTIVE TEST PASS`**.
+  - **GitHub Actions CI Run `53087395841` (`cce5bff`, latest on `feature/desktop-gui` — 4/4 `success`):**
+    - Linux `x86_64` (`164390843027`, `1m 29s`): `88/88`, VM `3/3`, `phase0` `19/19`, `clot-desktop` `0.4.0` built (`rc=2` headless without `wgpu-native` — **not** a live GUI launch).
+    - Linux `arm64` (`164390843084`, `1m 37s`): `88/88`, VM `3/3`, `phase0` `19/19` (`clot-desktop` skipped).
+    - macOS `arm64` (`164390843270`, `2m 17s`): `88/88`, VM `3/3`, `phase0` `19/19`, `clot` `0.3.2` only (`clot-desktop` skipped).
+    - Windows `x86_64` (`164390842910`, `2m 11s`): `clot.exe` `0.3.2` + `Windows CLI smoke battery passed` (`QA-050` `available_bytes=235741790208`); root **`62/88`** (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)`, `0` unexpected, `0` refused); `phase0` **`17/19`** (`2/2` exact symlink `std.sys.IoError (tag 1)`) (`clot-desktop.exe` skipped).
+  - **Finding Reconciliation (`QA-069`–`QA-090`):** **`QA-084`** is now **`CLOSED`** (verified by `windows-latest` CI `53087395841`: `0` non-allowlisted failures!). **`QA-069`–`QA-090`** are all **`CLOSED`** (zero open Critical/High/Medium or automated-test Low defects).
+  - **Concurrency Code Audit (`src/hash.blood`, `desktop/src/{main,worker}.blood`, `desktop_tests.blood`):** No mutex cycle or missing `release_mutex` found; `run_job_sync` at `:318` uses a separate inner `WorkerSlot`. Note that `main.blood:268,366` + `hash_candidates_parallel` (`src/hash.blood:293-323`) nest `scope { fork }` inside `PoolTasks` workers (and 5+ desktop tests sequentially instantiate `provide { PoolTasks }`), making an upstream Blood `0.0.25` 10-core M4 scheduler spin a concrete hypothesis requiring hardware evidence.
+
+### 2 Remaining Merge / Release Blockers (Action Required Before Merge)
+1. **Live macOS `arm64` screenshot missing for `27250cc`/`cce5bff`:** Capture a live screenshot confirming `Toolbar.Unified { sidebar_w: 0.0 }` + flush `52pt` header clears the macOS traffic lights at normal (`1140x760`) and minimum (`780x520` / `800x540`) sizes (`image.png` was taken on older `8c51b41`).
+2. **Apple M4 `10`-core `PoolTasks` concurrency stall unresolved:** Earlier native M4 runs (`9b972f0`, `8c51b41`) stalled at `831.7%–937.3% CPU` (`85/87`). Repro with `BLOOD_THREADS=1` + `sample <pid> 2` on real M4 hardware to determine whether normal scanning, cancellation, or shutdown can stall (do **not** dismiss solely because `macos-15` CI passed `88/88`).
+
+---
+
+### 0.0f Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 5 Final Verification (`27250cc` / `641ce42`) — **Linux `x86_64` `PASS` | Overall `BLOCKED` (`QA-084` Windows CI Re-Run + Live macOS Screenshot)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

@@ -2674,3 +2674,86 @@ Executed against isolated `mktemp -d` fixtures (`/tmp/clot-qa-r5-fy9hde6h`, clea
 | **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
 
 - **Cleanup verified:** `clot-review` spotless at `641ce429368da0b38bc27f719bd43c0471564096` (`target/` deleted, `git status --short --ignored` empty), temp fixture `/tmp/clot-qa-r5-fy9hde6h` deleted, zero stray `clot`/`clot-desktop` processes.
+
+---
+
+## 38. Final Pre-PR Independent Review (`cce5bffb936430863e7a9d09cccbf133166836f3`) — **CI 4/4 GREEN | `QA-084` CLOSED | `DO NOT MERGE YET` (2 Native macOS Blockers)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Frozen Candidate Reviewed:** `feature/desktop-gui` @ `cce5bffb936430863e7a9d09cccbf133166836f3` (detached HEAD in `/home/antigravity/LegioN2004/clot-review`, clean before & after)
+- **Prior Code Candidate:** `27250cc978938a368bfb54efb5714284f045fbb5` (docs checkpoint `641ce429368da0b38bc27f719bd43c0471564096`, `43f99a3aab060aa0cd5780aacbbc18fd2b41fbdf`)
+- **QA Branch:** `agent/qa` (prior HEAD `6254d4e3488e8f0ff70de09bab877e01b19cf6be`)
+- **Overall Pre-PR Verdict:** **`DO NOT MERGE YET (RECOMMEND DRAFT PR / BLOCKED ON 2 NATIVE macOS CHECKS)`**
+
+### 38.1 Delta Audit (`27250cc..cce5bff` and `641ce42..cce5bff`) & `content_root_key()` Verdict
+
+- **Zero production edits** between `27250cc` and `cce5bff`: `git diff --stat 27250cc..cce5bff` shows only `desktop/tests/desktop_tests.blood` (`+14/-6`) and docs (`docs/BLOOD-RESEARCH.md`, `docs/HANDOFF.md`, `docs/PROGRESS.md`, `docs/coordination/BUILDER-STATE.md`, `docs/coordination/SESSION-HANDOFF.md`). Between `641ce42` and `cce5bff`, only `desktop/tests/desktop_tests.blood` and the two coordination markdown files changed.
+- **`content_root_key()` (`desktop/tests/desktop_tests.blood:66-72`) — `PASS` (Strict, NOT Weakened):**
+  - Matches `draw_app_with_chrome` (`desktop/src/views.blood:663-687`) exactly:
+    - `std.os.target() is .MacOs` (`mac_chrome = true`): `ui.key("win_root").child("root").child("body")`
+    - All other targets (`mac_chrome = false`): `ui.key("win_root").child("root")`
+  - All 6 updated assertions use `content_root_key()` strictly:
+    1. `ops_scroll/share_card/sh_pw_0` (line 681)
+    2. `ops_scroll/move_card/mv_pw_0` (line 682)
+    3. `ops_scroll/rb_card/rb_err_row` (line 683)
+    4. `storage_tab/storage_scroll/scan_diags_card/sdd_0` (line 864)
+    5. `storage_tab/storage_scroll/doc_card/dc_10` (line 1052)
+    6. `settings_scroll/cfg_overrides_card/btn_save_cfg` (line 1067)
+  - All remaining `.child("root")` / `win_root` lookups are verified **correctly placed**:
+    - Line 145: `win_root/root/header/btn_theme` (`header` is a direct child of `root` on both platforms)
+    - Line 937: `win_root/root/header/app_title` (direct child of `root` on both platforms)
+    - Line 940: `win_root/root/header_sep` (direct child of `root` on macOS)
+    - Line 959: `win_root/rb_confirm_dialog` (direct child of `win_root` for full-window scrim on both platforms)
+- **Local Verification in `clot-review` (`BLOOD_DB="$HOME/.cache/blood-qa"`, unmasked exit codes):**
+  - `blood check` -> `rc=0` (`ok: check`)
+  - `blood lint clot_desktop` -> `rc=0` (`ok: 0 lint findings`)
+  - `blood test --timeout 120 -k "clot_desktop"` -> `rc=0` (`ok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0`; note: test verdict cache disabled for desktop)
+  - `clot-review` confirmed spotless afterward (`no target/`, empty `git status --short --ignored`).
+
+### 38.2 Independent Audit of GitHub Actions CI Run `53087395841`
+
+- **Run:** `https://github.com/LegioN2004/Clot/actions/runs/53087395841`
+- **Trigger / Head:** `push` on `feature/desktop-gui` @ `cce5bffb936430863e7a9d09cccbf133166836f3` (`completed` / **`success`**)
+- **Newer runs check:** Confirmed via `gh run list -R LegioN2004/Clot --branch feature/desktop-gui` — `53087395841` is the latest run (prior runs: `52984396339` @ `43f99a3` fail, `52978958793` @ `8c51b41` fail, `52898187012` @ `9b972f0` fail).
+
+| Job ID | Runner | Duration | Conclusion | Verified Summary |
+|---|---|---|---|---|
+| `164390843027` | Linux `x86_64` (`ubuntu-24.04`) | `1m 29s` | **`success`** | `blood lint clot_desktop` clean; **`88/88`** root tests, `3/3` VM, `19/19` `phase0`; built `clot-desktop` `0.4.0` (headless `DISPLAY="" WAYLAND_DISPLAY=""` exited **`rc=2`** without window host — **NOT** a live GUI launch!) |
+| `164390843084` | Linux `arm64` (`ubuntu-24.04-arm`) | `1m 37s` | **`success`** | `blood lint clot_desktop` clean; **`88/88`** root tests, `3/3` VM, `19/19` `phase0`; **skips `clot-desktop` build** (`.github/workflows/ci.yml:146` checks `linux-x86_64`) |
+| `164390843270` | macOS `arm64` (`macos-15 APFS`) | `2m 17s` | **`success`** | `blood lint clot_desktop` clean; **`88/88`** root tests, `3/3` VM, `19/19` `phase0`; built `clot` `0.3.2` only; **skips `clot-desktop` build** |
+| `164390842910` | Windows `x86_64` (`windows-latest`) | `2m 11s` | **`success`** | `blood lint clot_desktop` clean; VM `3/3`, non-symlink regression `1/1`; built `target/clot.exe` (`0.3.2`), `QA-050` (`available_bytes=235741790208`), `Windows CLI smoke battery passed`; root **`62/88`** (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)`, `0` unexpected, `0` refused); `phase0` **`17/19`** (`2/2` exact symlink `std.sys.IoError (tag 1)`: `T6 and T7` & `T9`). **Skips `clot-desktop.exe` build.** |
+
+- **Windows failure line audit:** Counted exactly `28` `fail cases=` lines across `164390842910` (`26` root + `2` `phase0`), every single one returning `std.sys.IoError (tag 1)` on Win32 symlink tests — **0 unexpected failures, 0 refused tests**.
+- **Explicit CI coverage limitations:**
+  1. Run `53087395841` does **not** build or launch `clot-desktop` on Linux `arm64`, macOS `arm64`, or Windows `x86_64` (`ci.yml:146` restricts GUI build/smoke strictly to `linux-x86_64`).
+  2. Linux `x86_64` CI only runs `clot-desktop` headlessly without `wgpu-native` (`rc=2` graceful exit — **not** a `LAUNCH PASS`!). Interactive Linux `x86_64` GUI evidence comes from QA's Round 5 `Xvfb :99` + `llvmpipe` run (`qa/x11_interactive_r5.py` against `27250cc`, Section 37).
+
+### 38.3 Finding Reconciliation (`QA-069`–`QA-090`) & Unresolved Native Blockers
+
+- **`QA-084` (LOW):** **`CLOSED`** — independently verified by `windows-latest` CI run `53087395841` (`62/88`, `26/26` exact `$rootAllow` symlink `ENOSYS`, `0` non-allowlisted failures, `phase0` `17/19` with `2/2` exact symlink `ENOSYS`).
+- **`QA-069`–`QA-083`, `QA-085`–`QA-090`:** **`CLOSED`** (zero open Critical, High, Medium, or automated-test Low defects; `QA-090` full-window scrim closed in Round 5 §37).
+- **Two Remaining Merge / Release Blockers (NOT Dismissed):**
+  1. **Live macOS `arm64` visual evidence missing for `27250cc`/`cce5bff`:** No screenshot/artifact confirms the new `Toolbar.Unified { sidebar_w: 0.0 }` + flush `52pt` header clears the macOS traffic lights at normal (`1140x760`) and minimum (`780x520` / `800x540`) window sizes. Prior `image.png` was captured against older `8c51b41`.
+  2. **Apple M4 `10`-core `PoolTasks` concurrency stall unresolved:** Earlier native M4 runs at `9b972f0` and `8c51b41` stalled at `831.7%–937.3% CPU` (`85/87`, cited as `desktop_tests.blood:207, 318`). Even though `macos-15` CI `53087395841` passed `88/88`, **do not dismiss this as harmless** — it remains an unresolved native M4 concurrency blocker/investigation requiring `BLOOD_THREADS=1` + `sample <pid> 2` on real M4 hardware to determine whether normal scanning, cancellation, or shutdown can stall.
+
+### 38.4 Concise Concurrency Code Audit (`src/hash.blood`, `desktop/src/{main,worker}.blood`, `desktop/tests/desktop_tests.blood`)
+
+- **No lock-ordering deadlock or un-released mutex found in Clot code:**
+  - `src/hash.blood:292-324`: `cursor` mutex is held solely to read/increment a `u64` index; all file I/O and hashing run outside the lock, and `defer std.sync.Shared.release_mutex(move c)` executes on every worker exit. Workers are joined sequentially via `std.Vec.drain_with(move tasks) { move t => collected.push(t.join_ok()) }` before outer `cursor` release.
+  - `desktop/src/main.blood:258-405` & `desktop/src/worker.blood:218-223`: `slot` mutex is held only for short field swaps/reads (`pending_req`, `pending_env`, `pending`, `active`, `cancel_requested`); `execute_job_with_slot` runs outside `slot.with_mutex` and only borrows `slot`.
+  - `desktop/tests/desktop_tests.blood:304-326`: Line 318 calls `run_job_sync(req, false)` inside `fork { ... }`; `run_job_sync` (`:79-91`) creates a *separate* inner `WorkerSlot` mutex, so there is no mutex aliasing/self-deadlock with the outer `slot`. *(Note: line 207 in `9b972f0`/`8c51b41`/`cce5bff` is inside the pure `GUI state guards` test — `state.job_status = .Running` — immediately preceding the `PoolTasks` test at `:219`.)*
+- **Key architectural hypothesis for M4 spin (upstream / scheduler-level):**
+  - `desktop/src/main.blood:268,366` spawns background work via `PoolTasks` `fork { ... }`, and `execute_job_with_slot` invokes `run_scan` / `run_duplicates` / `run_share` -> `clot.hash.hash_candidates_parallel` (`src/hash.blood:293-323`), which creates **nested `scope { fork { ... } }` inside a `PoolTasks` worker**. Additionally, `desktop/tests/desktop_tests.blood` enters `provide { ..., std.tasks.PoolTasks, ... }` sequentially in 5+ tests (`:220, 331, 411, 570, 722`). Under pre-alpha Blood `0.0.25`, nested `scope { fork }` or repeated `PoolTasks` pool teardown on a 10-core Apple M4 is a plausible spin trigger that **requires real M4 `sample <pid> 2` + `BLOOD_THREADS=1` evidence** to confirm or rule out.
+
+### 38.5 Per-Platform Status & Merge Recommendation
+
+| Platform | BUILD | LAUNCH | INTERACTIVE TEST | Notes |
+|---|---|---|---|---|
+| **Linux `x86_64`** | **`BUILD PASS`** (`27250cc` + `cce5bff` tests `9/9`) | **`LAUNCH PASS`** (`27250cc`, `Xvfb :99` + `llvmpipe`) | **`INTERACTIVE TEST PASS`** (`qa/x11_interactive_r5.py`, §37) | CI `53087395841`: `88/88`, headless `clot-desktop` `rc=2` |
+| **Linux `arm64`** | `clot` only (CI `53087395841`: `88/88`) | `NOT TESTED` | `NOT TESTED` | CI skips `clot-desktop` build |
+| **Windows `x86_64`** | **`BUILD PASS`** (`QA-085` closed; `QA-084` closed via CI `53087395841` `62/88` / `26` symlink `ENOSYS`) | Reported `LAUNCH PASS` (user Clang 23.1.7; not run by QA) | `NOT TESTED` by QA | CI skips `clot-desktop.exe` build |
+| **macOS `arm64`** | CI `clot` only (`88/88`); native M4 GUI reported `BUILD PASS` | Reported `LAUNCH PASS` on older `8c51b41` (not verified on `27250cc`/`cce5bff`) | `NOT TESTED` by QA | **2 BLOCKERS:** missing Round 5 screenshot + unresolved M4 `PoolTasks` spin |
+| **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
+
+- **Merge Recommendation:** **`DO NOT MERGE YET (RECOMMEND DRAFT PR / BLOCKED ON 2 NATIVE macOS CHECKS)`**. All automated gates and Linux `x86_64` interactive QA pass, CI run `53087395841` is **4/4 green**, and zero automated-test defects remain open — **but** both native macOS verification gates remain unsatisfied.

@@ -2,7 +2,7 @@
 
 **Branch:** `feature/desktop-gui` (merged `origin/agent/dev` @ `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`)  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: code `27250cc`, tests/CI `cce5bff`, CI run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) **`4/4` green**, `BLOCKED` on 2 native macOS gates)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: Round 6 `fde4b48` over native-verified `f5401f3` / CI [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) **`4/4` green**; Draft PR #5 updated, do NOT merge/tag yet)
 
 ---
 
@@ -463,3 +463,26 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   1. Live macOS Sequoia screenshot for `27250cc`/`cce5bff` confirming unified toolbar traffic-light clearance at normal (`1140x760`) and minimum (`800x540`) sizes.
   2. Unresolved Apple M4 10-core `PoolTasks` spin (`85/87`, `937.3% CPU` in 2 concurrent tests — NOT dismissed because `macos-15` CI passed `88/88`). Repro: `BLOOD_THREADS=1 blood test --timeout 120` & `sample <pid> 2`.
 - **Historical note:** Earlier Round 4–5 local-only `[ahead N]` / HTTP `403` push blocks and pending Windows CI notes are resolved and superseded by pushed branch `origin/feature/desktop-gui` and green CI `53087395841`.
+
+### Round 6 Post-Native-Hardware-Verification Fixes (`fde4b4898e9996d821f051fd74eca4eba63a1358`, `QA-091`, 2027-01-01)
+- **Native Hardware Verification of `f5401f3d170e579be8307cab6c4528fe52261461` (Draft PR #5):**
+  - **macOS Sequoia `15.8.3` (Apple M4):** **`QA-091` root cause found** — `sample` proved the apparent M4 `PoolTasks` spin was **NOT** a concurrency bug. The 2 timing-out tests (`desktop_tests.blood` ~line 219 `GUI worker matches CLI core...` and ~line 330 `GUI Phase C share stale-preview...`) called `run_scan(hash: true)` under `std.sys.Host` without isolating `HOME`/`OLLAMA_MODELS`/`HF_HOME`, hashing real `~/.ollama`, `~/.lmstudio`, and `~/.cache/huggingface/hub` model stores (`blood$std.hash.g8`: `12,725/12,918` samples). Re-running with isolated `HOME`/`OLLAMA_MODELS`/`HF_HOME` passed **`88/88` in `13.77s` (`RC=0`)**. Live visual checks: `Toolbar.Unified { sidebar_w: 0.0 }` + flush `52pt` header (`84pt` left pad) cleanly cleared traffic lights (`PASS` at `1512x944`), `QA-090` full-window scrim `PASS`, `(restored)` rollback label `PASS`, all 6 tabs/Light/Dark/CJK/Share/Rollback/Move `PASS`. Quirk: window launched at `1512x944` instead of `1140x760` and ignored scripted resize APIs (upstream `ui.desktop` behavior; `desktop/src/main.blood` passes `initial_size: 1140x760` cleanly).
+  - **Windows `x86_64` (NTFS):** `QA-084` `PASS` (`clot_desktop` `9/9` on NTFS), full suite `62/88` + `17/19` `phase0` (exact symlink allowlist only, `0` unexpected, `0` refused). All Round 5 live visual checks `PASS`: `800x540` intact basenames, `Storage` 11 doctor checks + `runtime_capabilities` + `[warn:malformed_gguf]`, `Settings` `Save Settings Atomically`, `QA-090` scrim, `(restored)` label, Move invalidation + Apply, `WM_CLOSE` `RC=0`.
+  - **Linux GUI Matrix (honest scope):** Linux `x86_64` GUI = **`PASS`** under virtualized `Xvfb :99` + software Vulkan (`llvmpipe`); bare-metal GPU/Wayland Linux `x86_64` and live Linux `arm64` GUI = **`NOT TESTED`** (OrbStack/Kiri runs were headless containers only).
+- **Fixes Landed in `fde4b48` (`desktop/src/{state,views}.blood`, `desktop/tests/desktop_tests.blood`):**
+  1. **`QA-091` (HIGH — `AGENTS.md` §3.3):** Audited `tests/` and `desktop/tests/`; all root `tests/` already isolate via `Env.Empty`, `Env.Test`, or `MemFs`. Wrapped all 5 `std.sys.Host` test blocks in `desktop/tests/desktop_tests.blood` with `provide { std.sys.Env.Empty }` (after `TempDir.with_prefix`), and added Round 6 regression test covering populated synthetic sentinel `HOME` stores under both `Env.Empty` and isolated `Env.Test`.
+  2. **Stale Preview Banner Clearing (LOW):** Clear stale `"Move dry-run preview ready..."` / `"Share dry-run preview ready..."` banners when inputs/options/selection/clear invalidate an active preview (preserving unrelated notices when no preview is active).
+  3. **Duplicates Hard-Link Badge (LOW):** Added `duplicate_member_role` using `FileIdentity.key()` (`Option<FileIdKey>`) to label members sharing a physical inode with an earlier entry in a `DUPLICATE` group as `[hard-linked]` instead of `[duplicate copy]` (display only; dedup/savings math untouched).
+  4. **Non-Models Path Separators (LOW):** Applied `normalize_display_path` on displayed paths across `Duplicates`, `Storage & Health`, `Share / Move`, and `Rollback` tabs (plus `format_scan_diagnostic_for`).
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=89 executed=80 passed=89 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`**
+  - Fake populated `HOME` sentinel run (`HOME`, `OLLAMA_MODELS`, `LMSTUDIO_MODELS_DIR`, `HF_HOME`, `HUGGINGFACE_HUB_CACHE`, `LLAMA_CACHE` pointed at sentinel dirs, `XDG_CACHE_HOME` at real Blood cache) -> **`rc=0`**, **`10/10` passed**, **`0` sentinel `atime` changes**
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.7M` (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.4M` (`0.4.0`), headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`**.
+- **Draft PR #5 Note:** Updated on `feature/desktop-gui` (`fde4b48`); do **NOT** merge PR #5 or tag a release until CI & QA verify `fde4b48`.
+

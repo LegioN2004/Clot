@@ -63,6 +63,14 @@ priv fn draw_mac_wrapper(s: clot_desktop.AppState, mut v: ui.View<clot_desktop.M
     clot_desktop.draw_app_with_chrome(s, mut v, true)
 }
 
+priv fn content_root_key() -> ui.Id {
+    if std.os.target() is .MacOs {
+        ui.key("win_root").child("root").child("body")
+    } else {
+        ui.key("win_root").child("root")
+    }
+}
+
 priv fn on_wrapper(mut s: clot_desktop.AppState, move msg: clot_desktop.Msg, move cmds: ui.Cmds<clot_desktop.Msg>) -> ui.Cmds<clot_desktop.Msg> {
     let _ = clot_desktop.apply_pure_msg(mut s, move msg)
     move cmds
@@ -670,9 +678,9 @@ test "GUI QA-069..QA-080 regressions: preview lock, dest fingerprint, busy Selec
     let sho = ui.FakeShell {}
     let _ = wo.step_with(st_ops, mut sho, ui.OutlineText {}, draw_wrapper)
     assert wo.node_count() > 10
-    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("share_card").child("sh_pw_0")).is_some()
-    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("move_card").child("mv_pw_0")).is_some()
-    assert wo.rect_of(ui.key("win_root").child("root").child("ops_scroll").child("rb_card").child("rb_err_row")).is_some()
+    assert wo.rect_of(content_root_key().child("ops_scroll").child("share_card").child("sh_pw_0")).is_some()
+    assert wo.rect_of(content_root_key().child("ops_scroll").child("move_card").child("mv_pw_0")).is_some()
+    assert wo.rect_of(content_root_key().child("ops_scroll").child("rb_card").child("rb_err_row")).is_some()
 }
 
 test "GUI QA-082..QA-084 regressions: fresh onboarding, cancelled-with-error retention, ENOTDIR propagation, and symlinked parent invalidation" {
@@ -853,7 +861,7 @@ test "GUI Round 4 polish: diagnostic severity formatting and UTF-8 safe middle_t
     let wd = ui.Scene.open<clot_desktop.Msg>(2048, 1140.0, 760.0)
     let shd = ui.FakeShell {}
     let _ = wd.step_with(st_diag, mut shd, ui.OutlineText {}, draw_wrapper)
-    let diag_key = ui.key("win_root").child("root").child("storage_tab").child("storage_scroll").child("scan_diags_card").child("sdd_0")
+    let diag_key = content_root_key().child("storage_tab").child("storage_scroll").child("scan_diags_card").child("sdd_0")
     assert wd.rect_of(diag_key).is_some()
     let diag_line = clot_desktop.format_scan_diagnostic(clot.model.ScanDiagnostic {
         severity: .Warning,
@@ -1041,7 +1049,7 @@ test "GUI Round 5 polish: macOS chrome clearance, full-window dialog scrim (QA-0
     let _ = ws.step_with(st_doc, mut shs, ui.OutlineText {}, draw_wrapper)
     let lfs = ui.lint_layout(ws, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
     assert lfs.len() == 0
-    let last_chk = ws.rect_of(ui.key("win_root").child("root").child("storage_tab").child("storage_scroll").child("doc_card").child("dc_10"))
+    let last_chk = ws.rect_of(content_root_key().child("storage_tab").child("storage_scroll").child("doc_card").child("dc_10"))
     assert last_chk is .Some(lc) && (lc.y + lc.h) <= 760.0
 
     let st_set = clot_desktop.AppState {
@@ -1056,6 +1064,6 @@ test "GUI Round 5 polish: macOS chrome clearance, full-window dialog scrim (QA-0
     let _ = wcfg.step_with(st_set, mut shcfg, ui.OutlineText {}, draw_wrapper)
     let lfcfg = ui.lint_layout(wcfg, ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, 1140.0, 760.0) })
     assert lfcfg.len() == 0
-    let save_btn = wcfg.rect_of(ui.key("win_root").child("root").child("settings_scroll").child("cfg_overrides_card").child("btn_save_cfg"))
+    let save_btn = wcfg.rect_of(content_root_key().child("settings_scroll").child("cfg_overrides_card").child("btn_save_cfg"))
     assert save_btn is .Some(sb) && (sb.y + sb.h) <= 760.0
 }

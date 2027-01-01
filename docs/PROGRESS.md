@@ -1,8 +1,8 @@
 # Clot Progress & Baseline Benchmark Log (`docs/PROGRESS.md`)
 
-**Branch:** `agent/dev`  
+**Branch:** `feature/desktop-gui` (merged `origin/agent/dev` @ `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`)  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) + `v0.1.x` QA Follow-Up Remediation (`e928b0d` -> `b910a03`, `origin/agent/qa` @ `dcadb35` `QA-034` follow-up)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: code `27250cc`, tests/CI `cce5bff`, CI run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) **`4/4` green**, `BLOCKED` on 2 native macOS gates)
 
 ---
 
@@ -448,3 +448,18 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
   - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,548,888` B; `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`0` stdout, `188` B stderr), live `XDG_RUNTIME_DIR=<chmod 700 tmp> DISPLAY=:99 WAYLAND_DISPLAY=""` `rc=124` (`0` stdout, `0` stderr).
 
+### Round 6 CI Green (`cce5bff`), `agent/dev` Merge (`522e366`) & Current Status Reconciliation (2027-01-01)
+- **Exact Identities:**
+  - **Latest code candidate (`src/` + `desktop/src/`):** `27250cc978938a368bfb54efb5714284f045fbb5` (independently verified `PASS` on Linux `x86_64` in QA §37 `6254d4e3488e8f0ff70de09bab877e01b19cf6be`).
+  - **Latest test/CI-green candidate:** `cce5bffb936430863e7a9d09cccbf133166836f3` (added `content_root_key()` macOS body-wrapper assertion helper in `desktop/tests/desktop_tests.blood` after intermediate CI `52984396339` on `43f99a3` failed 3 macOS scene key assertions; zero production code edits).
+  - **Merged `agent/dev` base:** `ec43416eaecf5ec09db688a1e77420adb8f59c55` (merge commit `522e366adf106d59221e92ed7428581ad1f9a8b2`, resolving `README.md` only).
+- **CI Run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) (`cce5bff`, `SUCCESS` `4/4`):**
+  - `ubuntu-24.04` (`x86_64`): `88/88`, VM `3/3`, `phase0` `19/19`, `clot-desktop` `0.4.0` built + headless `rc=2`.
+  - `ubuntu-24.04-arm` (`arm64`): `88/88`, VM `3/3`, `phase0` `19/19` (`clot_desktop` lint only; desktop binary not built in CI).
+  - `macos-15` (`arm64` APFS): `88/88`, VM `3/3`, `phase0` `19/19` (`clot_desktop` lint only; desktop binary not built in CI).
+  - `windows-latest` (`x86_64` NTFS): `62/88` (`26/26` exact `$rootAllow` Win32 symlink `ENOSYS`), `phase0` `17/19` (`2/2` exact symlink allowlist), VM `3/3`, non-symlink regression `1/1` (`clot_desktop` lint only; desktop binary not built in CI).
+- **Findings Closed:** `QA-084` reconciled **`CLOSED`**; `QA-069`–`QA-090` all **`CLOSED`** (`QA-085` closed via PR `#13413` `ui.desktop` `.Git` pin `e6c42ddbd582`).
+- **Remaining Merge / Release Blockers (2 native macOS gates — do NOT merge draft PR yet):**
+  1. Live macOS Sequoia screenshot for `27250cc`/`cce5bff` confirming unified toolbar traffic-light clearance at normal (`1140x760`) and minimum (`800x540`) sizes.
+  2. Unresolved Apple M4 10-core `PoolTasks` spin (`85/87`, `937.3% CPU` in 2 concurrent tests — NOT dismissed because `macos-15` CI passed `88/88`). Repro: `BLOOD_THREADS=1 blood test --timeout 120` & `sample <pid> 2`.
+- **Historical note:** Earlier Round 4–5 local-only `[ahead N]` / HTTP `403` push blocks and pending Windows CI notes are resolved and superseded by pushed branch `origin/feature/desktop-gui` and green CI `53087395841`.

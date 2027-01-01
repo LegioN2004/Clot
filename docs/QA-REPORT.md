@@ -2757,3 +2757,88 @@ Executed against isolated `mktemp -d` fixtures (`/tmp/clot-qa-r5-fy9hde6h`, clea
 | **macOS `x86_64`** | `NOT TESTED` | `NOT TESTED` | `NOT TESTED` | No `macos-x86_64` Blood `0.0.25` tarball |
 
 - **Merge Recommendation:** **`DO NOT MERGE YET (RECOMMEND DRAFT PR / BLOCKED ON 2 NATIVE macOS CHECKS)`**. All automated gates and Linux `x86_64` interactive QA pass, CI run `53087395841` is **4/4 green**, and zero automated-test defects remain open — **but** both native macOS verification gates remain unsatisfied.
+
+---
+
+## 39. Round 6 Independent QA Review (`fde4b48` Code/Tests & `2c99959` Docs) — **`PASS` | `QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE DRAFT PR #5**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Frozen Candidate Reviewed:**
+  - Code/Tests SHA: `fde4b4898e9996d821f051fd74eca4eba63a1358` (parent: `f5401f3d170e579be8307cab6c4528fe52261461`)
+  - Docs HEAD SHA: `2c9995916ef9c8996cf196df68abfb086c53b486` (`git diff fde4b48..2c99959 -- '*.blood' '*.lock' '*.yml' '*.yaml'` = **empty**; docs-only delta across 5 markdown files)
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `2c9995916ef9c8996cf196df68abfb086c53b486`, spotless after `target/` cleanup)
+- **QA Branch:** `agent/qa` (prior HEAD `4760884`)
+- **Independent QA Script:** `qa/x11_interactive_r6.py` (reuses `qa/x11_interactive_r5.py` helpers)
+- **CI Runs Audited (`2c9995916ef9c8996cf196df68abfb086c53b486`):**
+  - Push: [`53133852302`](https://github.com/LegioN2004/Clot/actions/runs/53133852302) — **`success` `4/4`**
+  - Pull Request (#5): [`53133857545`](https://github.com/LegioN2004/Clot/actions/runs/53133857545) — **`success` `4/4`**
+- **Overall Verdict:** **`PASS` — Ready to merge Draft PR #5** (with honest untested-platform caveats documented below; no release tag created by QA).
+
+### 39.1 Exact Diff Audit (`f5401f3..2c99959`)
+
+1. **`QA-091` (`desktop/tests/desktop_tests.blood`) — `CLOSED` (`PASS`):**
+   - All `5` pre-existing `std.sys.Host` test blocks (`:220`, `:334`, `:417`, `:579`, `:734`) wrap their bodies in `provide { std.sys.Env.Empty }` **after** `std.r#test.TempDir.with_prefix(...)` so `TEMP`/`TMP` work on Windows and POSIX while blocking all host env vars (`HOME`, `OLLAMA_MODELS`, `LMSTUDIO_MODELS_DIR`, `HF_HOME`, `HUGGINGFACE_HUB_CACHE`, `LLAMA_CACHE`, `XDG_*`).
+   - New Round 6 test (`:1088`) creates synthetic sentinel `HOME` stores and asserts they are ignored under both `Env.Empty` and isolated `Env.Test`.
+   - Independent multi-line brace-scoped static audit across **all** files in `tests/*.blood` and `desktop/tests/*.blood`: **zero** unisolated `std.sys.Host` calls to `resolve_roots`, `discover_models`, `run_scan`, `run_verify`, `run_doctor`, `run_storage`, `run_config_*`, `resolve_*_path`, `resolve_rollback_dir`, `run_share`, `run_move`, `run_rollback`, `run_job_sync`, `execute_job`, `Env.var`, or `std.os.env`.
+   - `desktop_tests.blood` root-cause confirmation: accurately resolves the apparent Apple M4 `PoolTasks` spin (`blood$std.hash.g8` was hashing real user `~/.ollama`/`~/.lmstudio`/`~/.cache/huggingface/hub` stores).
+2. **Stale Preview Banner Clearing (`desktop/src/state.blood:612-626`) — `PASS`:**
+   - `clear_share_preview_state` and `clear_move_preview_state` unconditionally set `share_preview`/`move_preview = .None` and replace `s.notice` **only** when `had_preview && s.notice.starts_with("Share dry-run preview ready")` / `("Move dry-run preview ready")`. Unrelated errors, warnings, and notices (e.g., `"Scan complete..."`) are preserved untouched.
+3. **Duplicates Hard-Link Role Badge (`desktop/src/state.blood:488-503`, `desktop/src/views.blood:362-364`) — `PASS`:**
+   - `duplicate_member_role` compares `FileIdentity.key()` (`Option<FileIdKey>`), which returns `.None` when `inode_low == 0 && inode_high == 0` (`src/model.blood:137-146`), so zeroed inodes never falsely label `[hard-linked]`. Strictly display-only; `src/dedup.blood` and savings math are untouched.
+4. **Non-Models Tab Path Separators (`desktop/src/state.blood:475-484`, `desktop/src/views.blood`) — `PASS`:**
+   - `normalize_display_path` applied across `Duplicates` (`g.entries[pi].path`, `h.paths[pi]`), `Storage & Health` (`d.path`, `format_scan_diagnostic(sd)` via `format_scan_diagnostic_for`), `Share / Move` (`duplicate_path`, `canonical_path`, `source_path`, `dest_path`), and `Rollback` (`tx.duplicate_path`).
+5. **Docs Audit (`HANDOFF.md`, `PROGRESS.md`, `ROADMAP.md`, `BUILDER-STATE.md`, `SESSION-HANDOFF.md`) — `PASS` (1 tiny stale-link nit):**
+   - Accurately records the disproved M4 `PoolTasks` spin, native macOS Sequoia `15.8.3` (M4) and Windows `x86_64` (NTFS) `f5401f3` evidence, macOS `1512x944` initial-size/resize quirk (upstream `ui.desktop`), and honest Linux GUI scope (virtualized `Xvfb :99` + `llvmpipe` only; bare-metal GPU/Wayland Linux `x86_64` and live Linux `arm64` GUI honestly marked `NOT TESTED`).
+   - *Tiny non-blocking doc nit:* `BUILDER-STATE.md` / `SESSION-HANDOFF.md` cite latest prior QA SHA `6254d4e` (§37) rather than `4760884` (§38).
+
+### 39.2 Local Candidate Verification (`clot-review`, `BLOOD_DB="$HOME/.cache/blood-qa"`, Unmasked Exit Codes)
+
+| Gate | Command | Exit Code | Result |
+|---|---|---|---|
+| Type & Effect Check | `blood check` | **`0`** | `ok: check` |
+| Core Lint | `blood lint clot` | **`0`** | `0` err/warn (`7` pre-existing advice) |
+| Desktop Lint | `blood lint clot_desktop` | **`0`** | `ok: 0 lint findings` |
+| Full Workspace Tests | `blood test --timeout 120` | **`0`** | `picked=89 executed=80 passed=89 failed=0 skipped=0 refused=0 cached=9` |
+| VM Property Tests | `blood test --engine vm -k "(VM)"` | **`0`** | `picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| Independent Sentinel-`HOME` Test | Populated `mktemp -d` (`.ollama/models/blobs/sha256-1111...`, `.lmstudio/models/s.gguf`, `.cache/huggingface/hub/models--test/s.gguf`, `.cache/llama.cpp/s.gguf`), `HOME` & all engine env vars pointed at sentinel (`XDG_CACHE_HOME` at real Blood cache), `blood test --timeout 120 -k "clot_desktop"` | **`0`** | `picked=10 executed=10 passed=10 failed=0 skipped=0 refused=0`, **`SENTINEL_ATIME_DIFF=0`** |
+| GUI Build | `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | **`0`** | `3,536,600` bytes (`0.4.0`) |
+| Headless No-Display Exit | `DISPLAY="" WAYLAND_DISPLAY="" timeout 10 ./target/clot-desktop` | **`2`** | `0` stdout bytes, `2` clean stderr lines *(graceful exit — NOT a `LAUNCH PASS`)* |
+| Round 6 Live X11 (`Xvfb :99` + `llvmpipe`) | `python3 qa/x11_interactive_r6.py --binary target/clot-desktop --out-dir .../qa-r6-shots --display :99` | **`0`** | **`INTERACTIVE TEST PASS`** (details below) |
+
+### 39.3 Live `Xvfb :99` + `llvmpipe` Interactive Evidence (`qa/x11_interactive_r6.py`)
+
+Screenshots captured and visually inspected:
+- **`qa-r6-duplicates.png`:** Verified `[canonical (proposed)] .../alpha duplicate.gguf`, `[duplicate copy] .../alpha hardlink.gguf`, **`[hard-linked] .../alpha model.gguf`**, `save up to 4.09 KiB` (math untouched), `HARD-LINKED 2 paths sharing 1 inode · 0 reclaimable bytes`, and normalized POSIX `/` separators.
+- **`qa-r6-move-preview.png`:** Verified `INFO Move dry-run preview ready. Review source/destination and warnings, then click Apply Move.`, enabled crimson **`Apply Move`**, `Clear Preview`, `Dry-run: 1 file(s), mode=dry_run_cross_fs, total=4.09 KiB. Warnings: 0.`, and POSIX separators. *(Bonus safety check during script calibration: attempting `Preview Move` on hard-linked `alpha model.gguf` refused cleanly with `source is hard-linked (nlink > 1) and moving across devices requires --break-hardlink`.)*
+- **`qa-r6-move-invalidated.png`:** Editing Destination (`"2"`) cleared the preview, replaced the stale ready banner with **`INFO Move inputs changed — dry-run preview cleared. Run Preview Move again.`** (`banner_diff=0.0545`), disabled **`Apply Move`**, and hid `Clear Preview`.
+- **`qa-r6-rb-dialog.png`:** **`QA-090` full-window scrim** uniformly darkens header (`27.8 -> 15.6`), top (`26.3 -> 14.6`), and bottom (`29.4 -> 16.8`) bands.
+- **`qa-r6-rb-restored.png`:** `rolled_back` badge + **`(restored)`** label (`share-18f6a2f2a9a24156-e80195f56049ddc3-0000000000000002 (restored)`), distinct restored inode, SHA-256 verified.
+- **`WM_DELETE_WINDOW` exit:** Clean **`rc=0` in `32 ms`**, `0` stdout, `0` stderr, zero stray processes.
+
+*(Minor non-blocking UX note: core `Move` hard-link refusal error text still mentions CLI flag `--break-hardlink`, matching `QA-088`'s style; acceptable as `v0.4.x` polish.)*
+
+### 39.4 Independent Audit of GitHub Actions CI Runs `53133852302` (push) & `53133857545` (PR #5)
+
+Both runs executed on `2c9995916ef9c8996cf196df68abfb086c53b486` and completed **`4/4` `success`**. Exact job details from push run `53133852302`:
+
+| Job ID | Runner | Duration | Conclusion | Verified Summary |
+|---|---|---|---|---|
+| `164536178557` | Linux `x86_64` (`ubuntu-24.04`) | `2m 4s` | **`success`** | `89/89` root, `3/3` VM, `19/19` `phase0`, `0` lint findings; built `clot` & `clot-desktop` `0.4.0` (headless `rc=2`) |
+| `164536178201` | Linux `arm64` (`ubuntu-24.04-arm`) | `1m 17s` | **`success`** | `89/89` root, `3/3` VM, `19/19` `phase0`, `0` lint findings (`clot-desktop` skipped) |
+| `164536178680` | macOS `arm64` (`macos-15 APFS`) | `2m 16s` | **`success`** | `89/89` root, `3/3` VM, `19/19` `phase0`, `0` lint findings (`clot-desktop` skipped) |
+| `164536178451` | Windows `x86_64` (`windows-latest`) | `3m 24s` | **`success`** | `blood lint clot_desktop` `0` findings; VM `3/3`, reg `1/1`, `QA-050` (`available_bytes=157510602752`), `Windows CLI smoke battery passed`; root **`63/89`** (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)`, **`0` `clot_desktop`/`QA-091` failures**, `0` unexpected, `0` refused); `phase0` **`17/19`** (`2/2` exact symlink `std.sys.IoError (tag 1)`). `TempDir.with_prefix` before `Env.Empty` passed cleanly on Windows! |
+
+### 39.5 Per-Platform Matrix & Merge Recommendation
+
+| Platform | Status | Evidence |
+|---|---|---|
+| **Linux `x86_64` (`Xvfb :99` + `llvmpipe`)** | **`BUILD PASS` / `LAUNCH PASS` / `INTERACTIVE TEST PASS`** | Local `fde4b48` (`89/89`, sentinel `10/10`, `qa/x11_interactive_r6.py` `rc=0`) + CI `53133852302` (`89/89`, headless `rc=2`). *Bare-metal GPU/Wayland Linux `x86_64`: `NOT TESTED`.* |
+| **Linux `arm64`** | **CLI `PASS`; GUI `NOT TESTED`** | CI `53133852302` (`89/89`, `clot_desktop` lint only; no GUI build/launch) |
+| **macOS `arm64` (Sequoia `15.8.3` M4)** | **CI `89/89` `PASS`; User native GUI `PASS` on `f5401f3`** | `QA-091` root-caused & `CLOSED` (`fde4b48`); `Toolbar.Unified` cleared traffic lights at `1512x944`. *Untested quirk: `1512x944` launch size & ignored scripted resize API (manual `800x540` resize not verified).* |
+| **Windows `x86_64` (NTFS)** | **CI `63/89` (`26/26` allowlist) `PASS`; User native GUI `PASS` on `f5401f3`** | `TempDir.with_prefix` before `Env.Empty` verified on `windows-latest` (`0` `clot_desktop`/`QA-091` failures); CI skips `clot-desktop.exe` build |
+| **macOS `x86_64`** | **`NOT TESTED`** | No `macos-x86_64` Blood `0.0.25` tarball |
+
+- **Findings Summary:** **`QA-069`–`QA-091` all `CLOSED`**. Zero open Critical, High, Medium, or blocking Low defects.
+- **Merge Recommendation:** **`PASS` — Ready to merge Draft PR #5** once the Coordinator/User chooses to mark PR #5 ready and merge (noting accepted/untested limitations: bare-metal Linux GPU/Wayland, live Linux `arm64` GUI, `x86_64-apple-darwin`, macOS `1512x944` / manual `800x540` resize quirk, CI skipping desktop binaries on `arm64`/`macos`/`windows`, `QA-024`, `QA-048`, and core `--break-hardlink` error wording).
+

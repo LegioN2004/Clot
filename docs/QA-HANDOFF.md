@@ -2,13 +2,29 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `cce5bffb936430863e7a9d09cccbf133166836f3` (`v0.4.0` Final Pre-PR Independent Review)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–38)  
+**Reviewed Target:** `feature/desktop-gui` @ `fde4b4898e9996d821f051fd74eca4eba63a1358` (code/tests) / `2c9995916ef9c8996cf196df68abfb086c53b486` (docs HEAD) (`v0.4.0` Round 6 Independent Review)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–39)  
 **Date:** 2027-01-01  
 
 ---
 
-## 0. `v0.4.0` Final Pre-PR Review (`cce5bff`) — **CI `53087395841` 4/4 GREEN | `QA-084` CLOSED | `DO NOT MERGE YET` (2 Native macOS Blockers)**
+## 0. `v0.4.0` Round 6 Review (`fde4b48` / `2c99959`) — **`PASS` | `QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE DRAFT PR #5**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Merge Recommendation:** **`PASS` — Ready to merge Draft PR #5** (with honest untested-platform caveats listed below; no release tag created).
+- **Verdict (`fde4b48` code/tests, `2c99959` docs HEAD, see `docs/QA-REPORT.md` Section 39):**
+  - **Code/Docs Split:** `git diff fde4b48..2c99959 -- '*.blood' '*.lock' '*.yml' '*.yaml'` is **empty** (docs-only delta).
+  - **`QA-091` (`CLOSED`):** All `5` `std.sys.Host` test blocks in `desktop/tests/desktop_tests.blood` isolate env via `provide { std.sys.Env.Empty }` **after** `TempDir.with_prefix(...)`; static multi-line audit confirmed zero unisolated env-reading calls in `tests/` or `desktop/tests/`. Disproved the apparent Apple M4 `PoolTasks` spin.
+  - **Round 6 Polish (`PASS`):** `clear_share_preview_state`/`clear_move_preview_state` clear stale `"dry-run preview ready"` banners without hiding unrelated notices; `duplicate_member_role` distinguishes `[hard-linked]` using `FileIdentity.key()` (zero-inode safe, display only, dedup math untouched); `normalize_display_path` / `format_scan_diagnostic_for` normalize paths on `Duplicates`, `Storage & Health`, `Share / Move`, and `Rollback`.
+  - **Local Verification (`clot-review`, `BLOOD_DB="$HOME/.cache/blood-qa"`):** `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `7` pre-existing advice), `blood lint clot_desktop` (`rc=0`, `0` findings), `blood test --timeout 120` (`rc=0`, `89/89`), `blood test --engine vm -k "(VM)"` (`rc=0`, `3/3`), independent sentinel-`HOME` test (`rc=0`, `10/10`, `SENTINEL_ATIME_DIFF=0`), `clot-desktop` build (`rc=0`, `3,536,600` B, headless `rc=2`), `qa/x11_interactive_r6.py` (`rc=0`, `Xvfb :99` + `llvmpipe`: `[hard-linked]` badge, Move invalidation `banner_diff=0.0545`, `QA-090` scrim, `(restored)` label, `WM_DELETE_WINDOW` `rc=0` in `32 ms`).
+  - **CI Runs `53133852302` (push) & `53133857545` (PR #5) — `4/4` `success`:** Linux `x86_64` `89/89` (headless `clot-desktop` `rc=2`), Linux `arm64` `89/89`, macOS `arm64` `89/89`, Windows `x86_64` **`63/89`** (`26/26` exact `$rootAllow` symlink `std.sys.IoError (tag 1)`, `0` `clot_desktop`/`QA-091` failures, `phase0` `17/19` w/ `2/2` exact symlink allowlist).
+  - **Findings Status:** **`QA-069`–`QA-091` all `CLOSED`** (zero open Critical/High/Medium or blocking Low defects).
+  - **Minor Non-Blocking Notes / Untested Platforms:** Bare-metal Linux GPU/Wayland, live Linux `arm64` GUI, `x86_64-apple-darwin`, macOS `1512x944` launch / manual `800x540` resize quirk (upstream `ui.desktop`), CI skipping desktop binary builds on `arm64`/`macos`/`windows`, `BUILDER-STATE.md`/`SESSION-HANDOFF.md` citing prior QA SHA `6254d4e` (§37) instead of `4760884` (§38), core `--break-hardlink` error text phrasing, `QA-024`, `QA-048`.
+
+---
+
+### 0.0g Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Final Pre-PR Review (`cce5bff`) — **CI `53087395841` 4/4 GREEN | `QA-084` CLOSED | `DO NOT MERGE YET` (2 Native macOS Blockers)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

@@ -2,7 +2,7 @@
 
 **Branch:** `feature/desktop-gui` (merged `origin/agent/dev` @ `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`)  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: Round 6 `fde4b48` over native-verified `f5401f3` / CI [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) **`4/4` green**; Draft PR #5 updated, do NOT merge/tag yet)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: QA §39 **`PASS`** on `2c99959` @ `62f113c`; CI `53133852302`/`53133857545` **`4/4` green**; bare-metal Linux `x86_64` AMD Vega 8 Wayland+XWayland **`BUILD/LAUNCH PASS`**; Draft PR #5 ready to merge into `agent/dev`, not yet merged/tagged)
 
 ---
 
@@ -484,5 +484,23 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
   - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.7M` (`0.3.2`, `ldd`: `libc.so.6` only)
   - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.4M` (`0.4.0`), headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`**.
-- **Draft PR #5 Note:** Updated on `feature/desktop-gui` (`fde4b48`); do **NOT** merge PR #5 or tag a release until CI & QA verify `fde4b48`.
+- **Draft PR #5 Note:** Superseded by docs commit `2c99959` (QA §39 **`PASS`**, CI `53133852302`/`53133857545` `4/4` green) — see final sign-off section below.
+
+### Round 6 Final Sign-Off — QA §39 `PASS` & Bare-Metal Linux `x86_64` Hardware Verification (`2c99959`, 2027-01-01)
+- **QA Round 6 §39 Verdict (`origin/agent/qa` @ `62f113cf100c405d9e9ed75b760dd6db5986b5f5`, lineage `4760884` §38 / `6254d4e` §37):** **`PASS`** — `QA-069`–`QA-091` all **`CLOSED`**.
+- **CI Runs on `2c9995916ef9c8996cf196df68abfb086c53b486`:**
+  - Push [`53133852302`](https://github.com/LegioN2004/Clot/actions/runs/53133852302) & PR #5 [`53133857545`](https://github.com/LegioN2004/Clot/actions/runs/53133857545): both **`success` `4/4`**.
+  - Linux `x86_64`, Linux `arm64`, macOS `arm64`: `89/89`.
+  - Windows `x86_64`: `63/89` + `17/19` `phase0` exact symlink allowlist, `0` `clot_desktop`/`QA-091` failures.
+- **Bare-Metal Linux `x86_64` Hardware Test (`2c9995916ef9c8996cf196df68abfb086c53b486`):**
+  - **Host:** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`, 8 vCPUs, 13 GiB RAM, KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`), **hardware AMD Radeon Vega 8 Graphics (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)**, `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`, rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper (confirmed `WGPU_NATIVE_DIR` alone does not suffice on Blood `0.0.25`), `Noto Sans CJK JP/HK/KR/SC` installed.
+  - **`BUILD PASS`:** `blood pkg fetch` 12 deps, `load`, `check`, `lint`, `89/89`, `3/3` VM, `19/19` `phase0`, `clot` `0.3.2` `libc.so.6` only, `clot-desktop` `0.4.0` `3.5M` linked to `libwgpu_native.so`/Wayland/XCB/xkbcommon.
+  - **`LAUNCH PASS` (both backends):**
+    - Native Wayland (`WAYLAND_DISPLAY=wayland-1`): `0` stdout/stderr, `5.9–10.9%` CPU, `187–197 MiB` RSS.
+    - X11/XWayland fallback (`WAYLAND_DISPLAY="" DISPLAY=:1`): `1140x740`, min hints `780x520`, `0` stdout/stderr, `9.3%` CPU, `187 MiB` RSS.
+    - Visual checks: fresh onboarding, CLI-populated library (`broken.gguf` `malformed` badge, `PARTIAL 1 scan diagnostic(s)`), descenders `gjpqy`, and `780px` min width all **`PASS`**.
+  - **`INTERACTIVE`:** Synthetic `xdotool` clicks blocked by KDE Plasma Wayland Remote Control permission dialog (not bypassed); click-driven Linux flows covered by `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py` `rc=0`).
+  - **Verified upstream Blood `pkg/ui` `0.0.25` limitations (not Clot bugs):** (1) Linux CJK tofu `□□□` (`linux/text_linux.c:207-209`), (2) X11 legacy `WM_NAME(STRING)` mojibake (`linux/x11_linux.c:1203,1692`; modern WMs display `—` via `_NET_WM_NAME`), (3) generic `W`/`X` window icon (no `.desktop` entry / app icon packaged in `v0.4.0`). See `docs/BLOOD-RESEARCH.md` §5.5.
+- **Final Pre-Merge Milestone Status:** Ready to merge PR #5 into `agent/dev` (as directed by user) — **NOT yet merged inside this commit**, no release tag created (latest release remains `v0.3.2`).
+- **Remaining `NOT TESTED`:** Live Linux `arm64` GUI, `x86_64-apple-darwin`, manual macOS `800x540` resize, interactive KDE Wayland clicks.
 

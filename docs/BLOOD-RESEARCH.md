@@ -310,3 +310,19 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
   - `v0.0.27` (release notes also carry `0.0.26->0.0.27` TLS/crypto migration): `tls.Tls`/`crypto.Crypto` required across net/JWT/PG/HTTP; `CACHE_FORMAT` `47`, `HOT_LEASE_UNWIND_ABI` `2`.
   - `v0.0.28`: `crypto.awslc`/`tls.awslc` replace `openssl`; `ui.Input.Wheel` adds defaulted `notch`/`page` and `ui.engine.{Ephemera,ScrollAt}` add wheel fields; `blood lint` extends `banned_knob_name` (`{"lexicon": true}`) to `Ctx`, `Ctrl`, and `Err` suffixes on types/services/traits; `std.cli.report` exits `1` on non-`BrokenPipe` stdout errors.
 - **Standalone CLI `toolchain` caveat:** Root `package.blood` omits `toolchain` (workspace requires `toolchain` at root `workspace.blood` only). Offline clean-directory build (`package.blood`, `blood-lint.json`, `src/`, `tests/` only; `BLOOD_OFFLINE=1 --frozen`, `DISPLAY="" WAYLAND_DISPLAY=""`) succeeds cleanly and links only `libc.so.6`, though without `workspace.blood` the standalone copy does not declare a compiler version pin.
+
+### 5.5 Bare-Metal Linux `x86_64` Hardware Verification & Upstream `pkg/ui` `0.0.25` Limitations (`2027-01-01`, `2c99959`)
+
+- **Hardware / Software Environment:** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`, 8 vCPUs, 13 GiB RAM, KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`), **hardware AMD Radeon Vega 8 Graphics (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)**, `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`, rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper, `Noto Sans CJK JP/HK/KR/SC` installed.
+- **`WGPU_NATIVE_DIR` Empirical Check:** Confirmed `WGPU_NATIVE_DIR` alone does not suffice on unmodified Blood `0.0.25`; the `$prefix/bin/wgpu-clang` wrapper (`BLOOD_CC`) remains required (consistent with §5.2 / §5.4).
+- **Build & Runtime Results (`2c9995916ef9c8996cf196df68abfb086c53b486`):**
+  - **`BUILD PASS`:** `blood pkg fetch` (12 deps), `load`, `check`, `lint`, `89/89`, `3/3` VM, `19/19` `phase0`, `clot` `0.3.2` (`libc.so.6` only), `clot-desktop` `0.4.0` (`3.5M`, linked to `libwgpu_native.so`/Wayland/XCB/xkbcommon).
+  - **`LAUNCH PASS` (Native Wayland, `WAYLAND_DISPLAY=wayland-1`):** `0` stdout/stderr, `5.9–10.9%` CPU, `187–197 MiB` RSS.
+  - **`LAUNCH PASS` (X11/XWayland fallback, `WAYLAND_DISPLAY="" DISPLAY=:1`):** `1140x740`, min hints `780x520`, `0` stdout/stderr, `9.3%` CPU, `187 MiB` RSS.
+  - **Visuals `PASS`:** fresh onboarding, CLI-populated library (`broken.gguf` `malformed` badge, `PARTIAL 1 scan diagnostic(s)`), descenders `gjpqy`, and `780px` min width.
+  - **Interactive boundary:** synthetic `xdotool` clicks blocked by KDE Plasma Wayland Remote Control permission dialog (not bypassed); click-driven Linux flows covered by `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py` `rc=0`).
+- **Verified Upstream Blood `pkg/ui` `0.0.25` Limitations (not Clot bugs):**
+  1. **Linux CJK tofu (`□□□`):** `linux/text_linux.c:207-209` hardcodes a single fallback face (`"DejaVu Sans"`, else `"Noto Sans"`, else `faces[0]`) with no per-glyph `FC_CHARSET`/`FcFontSort` fallback, so CJK glyphs render as `□□□` even with `Noto Sans CJK JP` installed.
+  2. **X11 legacy `WM_NAME(STRING)` mojibake:** `linux/x11_linux.c:1203,1692` writes raw UTF-8 bytes into Latin-1 `XCB_ATOM_WM_NAME` (`XCB_ATOM_STRING`). Modern WMs display `—` properly via `_NET_WM_NAME`.
+  3. **Generic `W`/`X` window icon:** No `.desktop` entry / app icon packaged in `v0.4.0`.
+

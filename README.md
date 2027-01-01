@@ -1,18 +1,19 @@
 # 🩸 Clot
 
-**Stop bleeding disk space on the same 47 GB llama wearing three different trench coats.**
+**Stop clotting disk space on the same 47 GB llama wearing three different trench coats.**
 
-Somewhere on your SSD right now, Ollama, LM Studio, and Hugging Face are quietly hoarding *identical* copies of the exact same model weights — and your NVMe is footing the bill. **Clot** is the tiny, slightly dramatic cure. Written in **Blood**, of course. *(No, really.)*
+Somewhere on your SSD right now, Ollama, LM Studio, and Hugging Face are quietly hoarding _identical_ copies of the exact same model weights — and your NVMe is footing the bill. **Clot** is the tiny, slightly dramatic cure. Written in **Blood**, of course. _(No, really.)_
 
 ---
 
 ### The Serious Part
 
-**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`) and zero FFI. *(Runtime note: zero FFI does not mean zero OS tools — Clot invokes `df -Pk --` on Unix or PowerShell `[System.IO.DriveInfo]` on Windows solely for disk-space queries; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3).)*
+**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`) and zero FFI. _(Runtime note: zero FFI does not mean zero OS tools — Clot invokes `df -Pk --` on Unix or PowerShell `[System.IO.DriveInfo]` on Windows solely for disk-space queries; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3).)_
 
 Clot discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons or servers.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
+>
 > - Clot is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
 > - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest release: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2)** (`f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`** across Linux `x86_64`, Linux `arm64`, macOS `arm64` APFS, and Windows `x86_64` NTFS; `clot --version` → `0.3.2`; `actions/checkout@v7`). Earlier tags: [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`) and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); [ADR-010](docs/DECISIONS.md) (`Proposed`) evaluates replacing disk-space subprocesses ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
@@ -22,31 +23,31 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 ## Features (`v0.1.x`–`v0.3.2`)
 
 - **Multi-Engine Model Discovery (`scan`, `list`):**
-  - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
-  - **LM Studio:** Discovers `.gguf`, `.safetensors`, `.bin`/`.pt`/`.pth`, and `.mlx` weights under `<publisher>/<repo>/`.
-  - **Hugging Face Cache:** Walks `models--<org>--<repo>/snapshots/<rev>/**`, resolves relative symlinks into `blobs/<hash>`, and captures 64-hex expected SHA-256 digests.
-  - **llama.cpp:** Discovers `.gguf` files, recognizing split shards (`*-NNNNN-of-MMMMM.gguf`) and multimodal projectors (`mmproj-*.gguf`).
-  - **Custom Directories:** Scans `custom_dirs` and explicit `--path` targets, consolidating cross-adapter symlink overlaps without double-counting storage or collapsing distinct hard links.
+    - **Ollama:** Parses `manifests/**` JSON layers (`application/vnd.ollama.image.model`) and resolves `blobs/sha256-<hex>` with expected SHA-256 digests and GGUF magic probing.
+    - **LM Studio:** Discovers `.gguf`, `.safetensors`, `.bin`/`.pt`/`.pth`, and `.mlx` weights under `<publisher>/<repo>/`.
+    - **Hugging Face Cache:** Walks `models--<org>--<repo>/snapshots/<rev>/**`, resolves relative symlinks into `blobs/<hash>`, and captures 64-hex expected SHA-256 digests.
+    - **llama.cpp:** Discovers `.gguf` files, recognizing split shards (`*-NNNNN-of-MMMMM.gguf`) and multimodal projectors (`mmproj-*.gguf`).
+    - **Custom Directories:** Scans `custom_dirs` and explicit `--path` targets, consolidating cross-adapter symlink overlaps without double-counting storage or collapsing distinct hard links.
 - **Two-Phase Streaming Deduplication (`duplicates`):**
-  - Collapses existing hard links via `FileIdentity` (`dev`, `inode_low`, `inode_high`) so shared storage is accurately accounted as `0` recoverable bytes.
-  - Groups remaining physical files by exact byte size, prefilters size collisions with partial **XXH64** (64 KiB head/mid/tail windows), and **mandates full streaming BLAKE3** (`1 MiB` reusable buffer, constant heap memory) before declaring duplicates.
-  - Verifies pre/post `stat_fd` and `stat_follow_os` to catch files modified mid-scan (`FileChangedMidScan`), excluding volatile files per-entry rather than aborting or recording stale hashes.
+    - Collapses existing hard links via `FileIdentity` (`dev`, `inode_low`, `inode_high`) so shared storage is accurately accounted as `0` recoverable bytes.
+    - Groups remaining physical files by exact byte size, prefilters size collisions with partial **XXH64** (64 KiB head/mid/tail windows), and **mandates full streaming BLAKE3** (`1 MiB` reusable buffer, constant heap memory) before declaring duplicates.
+    - Verifies pre/post `stat_fd` and `stat_follow_os` to catch files modified mid-scan (`FileChangedMidScan`), excluding volatile files per-entry rather than aborting or recording stale hashes.
 - **Streaming GGUF v1/v2/v3 Inspection & Memory Estimation (`inspect`):**
-  - Reads headers, key-value metadata, and tensor descriptors through a bounded `64 KiB` read-ahead window (`Fs.open(ReadNonBlock)` + `Fs.stat_fd` + `Fs.read_at`) — never loads model payloads into memory.
-  - Hardened against malformed or adversarial GGUF inputs (bounds checks, checked arithmetic, UTF-8 validation, iterative array skipping).
-  - Computes explicit-assumption RAM/VRAM estimates (weights + exact GQA KV cache or `weights / 8` heuristic + runtime scratch overhead).
+    - Reads headers, key-value metadata, and tensor descriptors through a bounded `64 KiB` read-ahead window (`Fs.open(ReadNonBlock)` + `Fs.stat_fd` + `Fs.read_at`) — never loads model payloads into memory.
+    - Hardened against malformed or adversarial GGUF inputs (bounds checks, checked arithmetic, UTF-8 validation, iterative array skipping).
+    - Computes explicit-assumption RAM/VRAM estimates (weights + exact GQA KV cache or `weights / 8` heuristic + runtime scratch overhead).
 - **Storage Accounting, Integrity Verification & Health Diagnostics (`storage`, `verify`, `doctor`):**
-  - Reports logical vs unique physical bytes, hard-link savings, recoverable duplicate bytes, and filesystem capacity (`StorageInfo`).
-  - Verifies indexed baselines, live metadata, streaming BLAKE3/SHA-256 digests (including Ollama/HF `expected_sha256`), and GGUF headers.
-  - Runs environment, index integrity, stale temp-file, symlink/permission traversal, and disk-space checks.
+    - Reports logical vs unique physical bytes, hard-link savings, recoverable duplicate bytes, and filesystem capacity (`StorageInfo`).
+    - Verifies indexed baselines, live metadata, streaming BLAKE3/SHA-256 digests (including Ollama/HF `expected_sha256`), and GGUF headers.
+    - Runs environment, index integrity, stale temp-file, symlink/permission traversal, and disk-space checks.
 - **Crash-Consistent Atomic Index:**
-  - Persists `VaultIndex` via advisory sibling locking (`index.json.lock`) and `std.sys.Fs.write_durable(..., SyncMode.Ordered)` (`O_EXCL` temp file -> write -> flush -> atomic rename -> dir sync).
+    - Persists `VaultIndex` via advisory sibling locking (`index.json.lock`) and `std.sys.Fs.write_durable(..., SyncMode.Ordered)` (`O_EXCL` temp file -> write -> flush -> atomic rename -> dir sync).
 - **Safe Deduplication Sharing, Rollback & Migration (`v0.2.0`: `share`, `rollback`, `move`):**
-  - `share` and `move` default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF immutability guardrails (including Windows `\`, drive-letter, drive-relative, UNC, and `\\?\` extended-length paths), `EXDEV` 2-phase copy+re-read-verify+commit, atomic llama.cpp split-shard group moves, and pre-mutation rollback WALs (`rollback <tx_id>`).
+    - `share` and `move` default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF immutability guardrails (including Windows `\`, drive-letter, drive-relative, UNC, and `\\?\` extended-length paths), `EXDEV` 2-phase copy+re-read-verify+commit, atomic llama.cpp split-shard group moves, and pre-mutation rollback WALs (`rollback <tx_id>`).
 - **Extended Formats, Config & Watch Workflows (`v0.3.0`):**
-  - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
+    - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
-  - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.3.2`: run `52785099378`).
+    - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.3.2`: run `52785099378`).
 
 ---
 
@@ -100,7 +101,7 @@ blood build clot.main --release --opt 3 -o target/clot
 ./target/clot --help
 ```
 
-*(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)*
+_(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)_
 
 ### Native Desktop GUI (`v0.4.0` — `feature/desktop-gui`, Blood UI)
 
@@ -148,23 +149,23 @@ BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood test --timeout 120
 
 Accepted both **before** and **after** the subcommand:
 
-| Flag | Description |
-|---|---|
-| `-j, --json` | Emit strictly valid RFC 8259 JSON on `stdout` only |
-| `-c, --config PATH` | Override config JSON file path |
-| `-i, --index PATH` | Override persistent index JSON file path |
-| `-q, --quiet` | Suppress non-error progress and warnings on `stderr` |
-| `-v, --verbose` | Emit verbose diagnostics on `stderr` |
-| `-V, --version` | Print version and exit `0` |
-| `-h, --help` | Print help and exit `0` |
+| Flag                | Description                                          |
+| ------------------- | ---------------------------------------------------- |
+| `-j, --json`        | Emit strictly valid RFC 8259 JSON on `stdout` only   |
+| `-c, --config PATH` | Override config JSON file path                       |
+| `-i, --index PATH`  | Override persistent index JSON file path             |
+| `-q, --quiet`       | Suppress non-error progress and warnings on `stderr` |
+| `-v, --verbose`     | Emit verbose diagnostics on `stderr`                 |
+| `-V, --version`     | Print version and exit `0`                           |
+| `-h, --help`        | Print help and exit `0`                              |
 
 ### Exit Codes
 
-| Code | Meaning |
-|---|---|
-| `0` | Success (including `doctor` with `status: "ok"` or `"warn"`) |
-| `1` | Operational error, corrupt index, verification failure (`verify`), or `doctor` error |
-| `2` | CLI usage / argument parsing error |
+| Code | Meaning                                                                              |
+| ---- | ------------------------------------------------------------------------------------ |
+| `0`  | Success (including `doctor` with `status: "ok"` or `"warn"`)                         |
+| `1`  | Operational error, corrupt index, verification failure (`verify`), or `doctor` error |
+| `2`  | CLI usage / argument parsing error                                                   |
 
 ---
 
@@ -257,7 +258,7 @@ clot storage --live --json
 clot storage --path /path/to/models
 ```
 
-Flags: `-p, --path DIR` *(avoid full drive/filesystem roots like `/` or `C:\`)*, `--live`, `--concurrency N`.
+Flags: `-p, --path DIR` _(avoid full drive/filesystem roots like `/` or `C:\`)_, `--live`, `--concurrency N`.
 
 ---
 
@@ -363,13 +364,13 @@ Example `config.json` (`schema_version: 1`):
 
 ```json
 {
-  "schema_version": 1,
-  "custom_dirs": ["/mnt/models/gguf"],
-  "ollama_dir": null,
-  "lmstudio_dir": null,
-  "hf_cache_dir": null,
-  "llamacpp_dir": null,
-  "ignore_patterns": ["*.tmp*", "*.part"]
+    "schema_version": 1,
+    "custom_dirs": ["/mnt/models/gguf"],
+    "ollama_dir": null,
+    "lmstudio_dir": null,
+    "hf_cache_dir": null,
+    "llamacpp_dir": null,
+    "ignore_patterns": ["*.tmp*", "*.part"]
 }
 ```
 
@@ -377,14 +378,14 @@ Example `config.json` (`schema_version: 1`):
 
 ## Documentation Index
 
-| Document | Purpose |
-|---|---|
-| [`AGENTS.md`](AGENTS.md) | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map |
-| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8) |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased release plan & backlog: `v0.1.0`–`v0.3.2` shipped, `v0.4.0` Native Desktop GUI (`feature/desktop-gui`), and deferred `v0.5.0+` items |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural Decision Records (`ADR-001` through `ADR-011`, incl. proposed `ADR-010` for Issue #3 and `ADR-011` Blood UI exception) |
-| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A Blood UI findings (§5) |
-| [`docs/LEARNING.md`](docs/LEARNING.md) | Educational Blood & systems-programming guide grounded in Clot's implementation |
-| [`docs/PROGRESS.md`](docs/PROGRESS.md) | Milestone & baseline benchmark log |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | External QA & security handoff checklist (released `v0.3.2` `f33d291` §30 **`PASS`**; `v0.4.0` `feature/desktop-gui` `ca7d072` awaiting QA §31 review) |
+| Document                                           | Purpose                                                                                                                                                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`AGENTS.md`](AGENTS.md)                           | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map                                                                                         |
+| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)     | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests                                                                 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)     | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8)                                   |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & backlog: `v0.1.0`–`v0.3.2` shipped, `v0.4.0` Native Desktop GUI (`feature/desktop-gui`), and deferred `v0.5.0+` items                                        |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-011`, incl. proposed `ADR-010` for Issue #3 and `ADR-011` Blood UI exception)                                               |
+| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A Blood UI findings (§5)                                                                      |
+| [`docs/LEARNING.md`](docs/LEARNING.md)             | Educational Blood & systems-programming guide grounded in Clot's implementation                                                                                                    |
+| [`docs/PROGRESS.md`](docs/PROGRESS.md)             | Milestone & baseline benchmark log                                                                                                                                                 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md)               | External QA & security handoff checklist (released `v0.3.2` `f33d291` §30 **`PASS`**; `v0.4.0` `feature/desktop-gui` `ca7d072` awaiting QA §31 review)                              |

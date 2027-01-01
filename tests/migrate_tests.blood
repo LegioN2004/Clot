@@ -1578,3 +1578,47 @@ test "v0.3.0 QA-049..QA-055 and §18.4 Windows guardrails, rollback, and force i
     }
 }
 
+test "QA-089 run_share deduplicates total_saved_bytes for hard-linked duplicate paths" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("clot_qa089_")?
+        defer mig_close_td(move td)
+        let root = td.path().clone()
+        let models_dir = std.path.join(root, "models")
+        let idx_path = std.path.join(root, "state/index.json")
+        std.sys.Fs.make_dir_all(models_dir)?
+
+        let payload = mig_valid_gguf(4096, 0x6a)
+        let sz = payload.len()
+        let canon = std.path.join(models_dir, "a_canon.gguf")
+        let dup1 = std.path.join(models_dir, "b_dup1.gguf")
+        let dup2 = std.path.join(models_dir, "b_dup2_hardlink.gguf")
+        mig_write_file(canon, payload)?
+        mig_write_file(dup1, payload)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(dup1), std.path.OsPath.from_str(dup2))?
+
+        let g = clot.ops.GlobalOptions { index: .Some(idx_path), quiet: true }
+        let _ = provide { std.sys.Env.Empty, std.sys.Clock.Fixed, clot.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)) } {
+            clot.ops.run_scan(clot.ops.ScanOptions { paths: [models_dir], hash: true }, g)?
+        }
+
+        // Dry-run: 2 hard-linked duplicate paths sharing 1 inode must report saved == sz (not 2 * sz).
+        let dry = provide { std.sys.Env.Empty, std.sys.Clock.Fixed, clot.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)) } {
+            clot.migrate.run_share(clot.migrate.ShareOptions { dry_run: true }, g)?
+        }
+        assert dry.planned_count == 2
+        assert dry.total_saved_bytes == sz
+        assert dry.actions.len() == 2
+        assert dry.actions[0].saved_bytes + dry.actions[1].saved_bytes == sz
+
+        // Apply: same deduplicated accounting when replacing both hard-linked duplicate paths.
+        let app = provide { std.sys.Env.Empty, std.sys.Clock.Fixed, clot.fs.StorageInfo.Fixed(mig_fixed_space(100_000_000)) } {
+            clot.migrate.run_share(clot.migrate.ShareOptions { apply: true, yes: true }, g)?
+        }
+        assert app.applied_count == 2
+        assert app.total_saved_bytes == sz
+        assert app.actions.len() == 2
+        assert app.actions[0].saved_bytes + app.actions[1].saved_bytes == sz
+    }
+}
+
+

@@ -1,0 +1,1057 @@
+namespace clot_desktop
+
+// Pure desktop application state, filtering/sorting, preview fingerprints,
+// and state transitions (testable headlessly without GPU, display, or threads).
+
+@derive(Copy, Eq, Show)
+pub enum NavTab {
+    Models
+    Details
+    Duplicates
+    Storage
+    Operations
+    Settings
+}
+
+pub fn NavTab.index(t: NavTab) -> u64 {
+    match t {
+        .Models => 0
+        .Details => 1
+        .Duplicates => 2
+        .Storage => 3
+        .Operations => 4
+        .Settings => 5
+    }
+}
+
+pub fn NavTab.from_index(i: u64) -> NavTab {
+    match i {
+        0 => .Models
+        1 => .Details
+        2 => .Duplicates
+        3 => .Storage
+        4 => .Operations
+        _ => .Settings
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EngineFilter {
+    All
+    Ollama
+    LmStudio
+    HuggingFace
+    LlamaCpp
+    Custom
+}
+
+pub fn EngineFilter.label(f: EngineFilter) -> str {
+    match f {
+        .All => "All"
+        .Ollama => "Ollama"
+        .LmStudio => "LM Studio"
+        .HuggingFace => "HF"
+        .LlamaCpp => "llama.cpp"
+        .Custom => "Custom"
+    }
+}
+
+pub fn EngineFilter.matches(f: EngineFilter, e: clot.model.EngineKind) -> bool {
+    match f {
+        .All => true
+        .Ollama => e is .Ollama
+        .LmStudio => e is .LmStudio
+        .HuggingFace => e is .HuggingFace
+        .LlamaCpp => e is .LlamaCpp
+        .Custom => e is .Custom
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModelSort {
+    Name
+    SizeDesc
+    Engine
+    ModifiedDesc
+}
+
+pub fn ModelSort.label(s: ModelSort) -> str {
+    match s {
+        .Name => "Name"
+        .SizeDesc => "Size"
+        .Engine => "Engine"
+        .ModifiedDesc => "Modified"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum JobKind {
+    None
+    RefreshAll
+    Scan
+    Verify
+    Duplicates
+    Inspect
+    PreviewShare
+    ApplyShare
+    PreviewMove
+    ApplyMove
+    Rollback
+    ListRollback
+}
+
+pub fn JobKind.is_mutating(k: JobKind) -> bool {
+    match k {
+        .ApplyShare | .ApplyMove | .Rollback => true
+        _ => false
+    }
+}
+
+pub fn JobKind.label(k: JobKind) -> str {
+    match k {
+        .None => "Idle"
+        .RefreshAll => "Refreshing library"
+        .Scan => "Scanning models"
+        .Verify => "Verifying integrity"
+        .Duplicates => "Finding duplicates"
+        .Inspect => "Inspecting model"
+        .PreviewShare => "Previewing share"
+        .ApplyShare => "Applying share"
+        .PreviewMove => "Previewing move"
+        .ApplyMove => "Moving model"
+        .Rollback => "Rolling back"
+        .ListRollback => "Loading rollback log"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum JobStatus {
+    Idle
+    Running
+    Canceling
+    Finished
+    Failed
+    Cancelled
+}
+
+pub const DESKTOP_VERSION: str = "0.4.0"
+pub const MODEL_ROW_HEIGHT_PT: f32 = 88.0
+pub const MODEL_LIST_VIEW_HEIGHT_PT: f32 = 480.0
+pub const MODEL_PATH_MAX_BYTES: u64 = 56
+
+/// Snapshot of a file's identity & metadata captured during mutation preview
+/// to detect and reject stale previews before executing `share` or `move`.
+@derive(Eq, Show)
+pub struct PreviewFingerprint {
+    pub path: str
+    pub existed: bool = true
+    pub follow: bool = true
+    pub identity_only: bool = false
+    pub size_bytes: u64
+    pub modified_ns: i64
+    pub changed_ns: i64
+    pub identity: Option<clot.model.FileIdKey>
+}
+
+@derive(Eq, Show)
+pub struct SharePreviewState {
+    pub plan: clot.model.ShareResult
+    pub options: clot.migrate.ShareOptions
+    pub snapshots: Vec<PreviewFingerprint>
+    pub summary: str
+}
+
+@derive(Eq, Show)
+pub struct MovePreviewState {
+    pub plan: clot.model.MoveResult
+    pub options: clot.migrate.MoveOptions
+    pub snapshots: Vec<PreviewFingerprint>
+    pub summary: str
+}
+
+/// Complete desktop UI state stored by `ui.app.Runner` and `ui.Scene` tests.
+pub struct AppState {
+    pub tab: NavTab = .Models
+    pub dark: bool = true
+    pub config_path: str = ""
+    pub index_path: str = ""
+    pub config_override: Option<str> = .None
+    pub index_override: Option<str> = .None
+
+    // Filters, sorting & virtual scroll offset (Models tab)
+    pub search: str = ""
+    pub engine_filter: EngineFilter = .All
+    pub sort_by: ModelSort = .SizeDesc
+    pub selected_path: Option<str> = .None
+    pub model_scroll_y: i64 = 0
+
+    // Loaded shared-core snapshots
+    pub has_loaded: bool = false
+    pub config: clot.model.VaultConfig = clot.model.VaultConfig { schema_version: 1, custom_dirs: [] }
+    pub config_warnings: Vec<str> = []
+    pub index: Option<clot.model.VaultIndex> = .None
+    pub duplicates: Option<clot.ops.DuplicatesResult> = .None
+    pub storage: Option<clot.ops.StorageResult> = .None
+    pub verify: Option<clot.ops.VerifyResult> = .None
+    pub doctor: Option<clot.ops.DoctorResult> = .None
+    pub rollbacks: Vec<clot.migrate.RollbackListEntry> = []
+    pub rollbacks_error: Option<str> = .None
+
+    // Model Details tab
+    pub inspect_target: str = ""
+    pub inspect_text: str = ""
+    pub inspect_error: Option<str> = .None
+    pub inspect_is_malformed: bool = false
+
+    // Settings / directory management inputs
+    pub add_dir_input: str = ""
+    pub settings_ollama_dir: str = ""
+    pub settings_lmstudio_dir: str = ""
+    pub settings_hf_dir: str = ""
+    pub settings_llamacpp_dir: str = ""
+    pub settings_ignore: str = ""
+    pub whole_drive_warning: bool = false
+
+    // Phase C: share / move / rollback controls
+    pub share_symlink: bool = false
+    pub share_keep_backup: bool = true
+    pub share_allow_mutable_alias: bool = false
+    pub share_allow_symlink_replace: bool = false
+    pub share_blake3_filter: str = ""
+    pub share_preview: Option<SharePreviewState> = .None
+
+    pub move_src_input: str = ""
+    pub move_dst_input: str = ""
+    pub move_force: bool = false
+    pub move_break_hardlink: bool = false
+    pub move_allow_partial_shard: bool = false
+    pub move_preview: Option<MovePreviewState> = .None
+
+    pub rollback_confirm_tx: Option<str> = .None
+    pub close_blocked_msg: str = ""
+    pub quit_approved: bool = false
+
+    // Worker / progress / error / feedback state
+    pub job_kind: JobKind = .None
+    pub job_status: JobStatus = .Idle
+    pub job_progress: str = "Ready"
+    pub job_error: Option<str> = .None
+    pub tech_detail: str = ""
+    pub show_tech_detail: bool = false
+    pub notice: str = ""
+    pub last_copied: str = ""
+    pub picker_note: str = ""
+}
+
+/// Messages dispatched by Blood UI controls, keyboard shortcuts, and worker polls.
+@derive(Eq)
+pub enum Msg {
+    SelectTab(u64)
+    ToggleTheme
+    SetSearch(str)
+    SetEngineFilter(EngineFilter)
+    SetSort(ModelSort)
+    ScrollModels(i64)
+    SetModelScroll(i64)
+    SelectModel(str)
+
+    // Read-only actions
+    RefreshAll
+    StartScan
+    StartScanHashed
+    StartDuplicates
+    StartVerify
+    SetInspectTarget(str)
+    StartInspectSelected
+    InspectPath(str)
+    CancelJob
+
+    // Settings / directory actions
+    SetAddDirInput(str)
+    PickFolder
+    AddConfiguredDir
+    RemoveConfiguredDir(str)
+    SetOllamaDir(str)
+    SetLmStudioDir(str)
+    SetHfDir(str)
+    SetLlamaCppDir(str)
+    SetIgnorePatterns(str)
+    SaveSettings
+
+    // Phase C: share / move / rollback
+    ToggleShareSymlink
+    ToggleShareKeepBackup
+    ToggleShareAllowMutable
+    ToggleShareAllowSymlinkReplace
+    SetShareBlake3(str)
+    PreviewShare
+    ApplyShare
+    ClearSharePreview
+
+    SetMoveSrc(str)
+    SetMoveDst(str)
+    ToggleMoveForce
+    ToggleMoveBreakHardlink
+    ToggleMovePartialShard
+    PreviewMove
+    ApplyMove
+    ClearMovePreview
+
+    RefreshRollbacks
+    RequestRollback(str)
+    CancelRollbackConfirm
+    ConfirmRollback
+
+    // Diagnostics, clipboard & window lifecycle
+    CopyText(str)
+    ToggleTechDetail
+    DismissNotice
+    PollWorker
+    CloseRequested
+    QuitRequested
+    Noop
+}
+
+/// Build `GlobalOptions` shared with the CLI core (quiet stderr for GUI workers).
+pub fn global_options(s: AppState) -> clot.ops.GlobalOptions {
+    clot.ops.GlobalOptions {
+        json: false,
+        config: s.config_override.clone(),
+        index: s.index_override.clone(),
+        quiet: true,
+        verbose: false,
+    }
+}
+
+/// Returns true when a background job is currently executing (prevents duplicate submits).
+pub fn is_busy(s: AppState) -> bool {
+    s.job_status is .Running || s.job_status is .Canceling
+}
+
+/// Compare two ASCII strings lexicographically (case-insensitive for UI sorting).
+priv fn str_less_ci(a: str, b: str) -> bool {
+    let al = clot.model.to_lower_ascii(a)
+    let bl = clot.model.to_lower_ascii(b)
+    let n = if al.len() < bl.len() { al.len() } else { bl.len() }
+    for i in 0..n {
+        if al.byte(i) < bl.byte(i) { return true }
+        if al.byte(i) > bl.byte(i) { return false }
+    }
+    al.len() < bl.len()
+}
+
+/// Return indices into `idx.entries` matching search, engine filter, and sort order.
+pub fn filtered_model_indices(s: AppState) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let .Some(idx) = s.index else { return result }
+    let q = clot.model.to_lower_ascii(s.search.trim())
+    for i in 0..idx.entries.len() {
+        let e = idx.entries[i]
+        if !EngineFilter.matches(s.engine_filter, e.engine) {
+            continue
+        }
+        if !q.is_empty() {
+            let nm = clot.model.to_lower_ascii(e.model_name)
+            let pth = clot.model.to_lower_ascii(e.path)
+            let fmt = clot.model.to_lower_ascii(clot.model.ModelFormat.label(e.format))
+            if !nm.contains(q) && !pth.contains(q) && !fmt.contains(q) {
+                continue
+            }
+        }
+        result.push(i)
+    }
+    let sort_key = s.sort_by
+    result.sort_by { ai, bi =>
+        let a = idx.entries[ai]
+        let b = idx.entries[bi]
+        match sort_key {
+            .Name => {
+                if str_less_ci(a.model_name, b.model_name) {
+                    std.Ordering.Less
+                } else if str_less_ci(b.model_name, a.model_name) {
+                    std.Ordering.Greater
+                } else {
+                    std.Ordering.Equal
+                }
+            }
+            .SizeDesc => {
+                if a.size_bytes > b.size_bytes {
+                    std.Ordering.Less
+                } else if a.size_bytes < b.size_bytes {
+                    std.Ordering.Greater
+                } else {
+                    std.Ordering.Equal
+                }
+            }
+            .Engine => {
+                let ea = clot.model.EngineKind.label(a.engine)
+                let eb = clot.model.EngineKind.label(b.engine)
+                if str_less_ci(ea, eb) {
+                    std.Ordering.Less
+                } else if str_less_ci(eb, ea) {
+                    std.Ordering.Greater
+                } else if a.size_bytes > b.size_bytes {
+                    std.Ordering.Less
+                } else if a.size_bytes < b.size_bytes {
+                    std.Ordering.Greater
+                } else {
+                    std.Ordering.Equal
+                }
+            }
+            .ModifiedDesc => {
+                if a.modified_ns > b.modified_ns {
+                    std.Ordering.Less
+                } else if a.modified_ns < b.modified_ns {
+                    std.Ordering.Greater
+                } else {
+                    std.Ordering.Equal
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Find the currently selected `ModelEntry` if still present in `s.index`.
+pub fn selected_entry(s: AppState) -> Option<clot.model.ModelEntry> {
+    let .Some(idx) = s.index else { return .None }
+    let .Some(sel) = s.selected_path else { return .None }
+    for i in 0..idx.entries.len() {
+        if idx.entries[i].path == sel {
+            return .Some(idx.entries[i].clone())
+        }
+    }
+    .None
+}
+
+/// Sync settings form inputs from loaded `VaultConfig`.
+pub fn sync_settings_from_config(mut s: AppState) {
+    s.settings_ollama_dir = s.config.ollama_dir.clone() ?? ""
+    s.settings_lmstudio_dir = s.config.lmstudio_dir.clone() ?? ""
+    s.settings_hf_dir = s.config.hf_cache_dir.clone() ?? ""
+    s.settings_llamacpp_dir = s.config.llamacpp_dir.clone() ?? ""
+    s.settings_ignore = std.text.join(s.config.ignore_patterns, ", ")
+}
+
+/// Parse comma-separated ignore patterns cleanly.
+pub fn parse_ignore_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = raw.split(",")
+    for i in 0..parts.len() {
+        let p = parts[i].trim()
+        if !p.is_empty() {
+            out.push(p)
+        }
+    }
+    out
+}
+
+/// Human-readable classification badge for a model entry (distinguishing shard, symlink, physical).
+pub fn entry_kind_badge(e: clot.model.ModelEntry) -> str {
+    if e.is_symlink {
+        return "symlink"
+    }
+    if clot.discover.parse_shard_info(e.path) is .Some(sh) {
+        return "shard ${sh.index}/${sh.total}"
+    }
+    "physical"
+}
+
+/// Compute whether `s.add_dir_input` looks like an accidental whole-drive / root scan.
+pub fn refresh_whole_drive_warning(mut s: AppState) {
+    s.whole_drive_warning = clot.ops.is_whole_drive_root(s.add_dir_input)
+}
+
+/// Human-readable severity label for scan diagnostics (matching CLI `src/ops.blood`).
+pub fn format_diag_severity(sev: clot.model.DiagnosticSeverity) -> str {
+    match sev {
+        .Info => "info"
+        .Warning => "warn"
+        .Error => "error"
+    }
+}
+
+/// Format a scan diagnostic row for the Storage & Health tab with platform display separators.
+pub fn format_scan_diagnostic_for(sd: clot.model.ScanDiagnostic, use_backslash: bool) -> str {
+    let sev = format_diag_severity(sd.severity)
+    let disp_path = normalize_display_path(sd.path, use_backslash)
+    "[$sev:${sd.code}] $disp_path — ${sd.message}"
+}
+
+/// Format a scan diagnostic row for the Storage & Health tab without raw enum names.
+pub fn format_scan_diagnostic(sd: clot.model.ScanDiagnostic) -> str {
+    format_scan_diagnostic_for(sd, std.os.target() is .Windows)
+}
+
+/// Human-readable role label for a member inside a `DUPLICATE` group (display only; does not alter dedup math).
+/// Labels members sharing the same physical inode as an earlier entry as `hard-linked` instead of `duplicate copy`.
+pub fn duplicate_member_role(entries: [clot.model.DuplicateMember], idx: u64) -> str {
+    if idx == 0 {
+        return "canonical (proposed)"
+    }
+    if idx < entries.len() {
+        if entries[idx].identity.key() is .Some(key) {
+            for j in 0..idx {
+                if entries[j].identity.key() is .Some(prev_key) && prev_key == key {
+                    return "hard-linked"
+                }
+            }
+        }
+    }
+    "duplicate copy"
+}
+
+/// Middle-truncate long display paths on UTF-8 char boundaries while preserving basename (QA-087).
+pub fn middle_truncate_path(path: str, max_bytes: u64) -> str {
+    if path.len() <= max_bytes || max_bytes < 16 {
+        return path.clone()
+    }
+    let head_target = max_bytes / 3
+    let tail_keep = max_bytes - head_target - 3
+    let head_b = path.floor_char_boundary(head_target)
+    let tail_start = path.len() - tail_keep
+    let tail_b = tail_start
+    while tail_b < path.len() && !path.is_char_boundary(tail_b) {
+        tail_b += 1
+    }
+    if head_b == 0 || head_b >= tail_b || tail_b >= path.len() {
+        let fb_tail = path.len() - (max_bytes - 3)
+        while fb_tail < path.len() && !path.is_char_boundary(fb_tail) {
+            fb_tail += 1
+        }
+        if fb_tail > 0 && fb_tail < path.len() {
+            let out = "..."
+            out.push(path[fb_tail..path.len()])
+            return out
+        }
+        return path.clone()
+    }
+    let out = path[0..head_b].clone()
+    out.push("...")
+    out.push(path[tail_b..path.len()])
+    out
+}
+
+/// Normalize mixed path separators for display (`\` on Windows, `/` on POSIX) without mutating raw paths.
+pub fn normalize_display_path(path: str, use_backslash: bool) -> str {
+    if use_backslash {
+        path.replace("/", "\\")
+    } else {
+        path.replace("\\", "/")
+    }
+}
+
+/// Split a display path into a middle-truncated directory prefix and an intact basename
+/// so narrow model rows never mix separators or wrap mid-filename (e.g. `a` / `lpha-dup.gguf`).
+pub fn split_display_path_parts(path: str, max_dir_bytes: u64, use_backslash: bool) -> (str, str) {
+    let norm = normalize_display_path(path, use_backslash)
+    let sep_byte: u8 = if use_backslash { 92u8 } else { 47u8 }
+    let last_sep: Option<u64> = .None
+    for i in 0..norm.len() {
+        if norm.byte(i) == sep_byte {
+            last_sep = .Some(i)
+        }
+    }
+    let .Some(idx) = last_sep else {
+        return ("", norm)
+    }
+    let dir_raw = norm[0..(idx + 1)].clone()
+    let base = norm[(idx + 1)..norm.len()].clone()
+    if base.is_empty() {
+        return ("", format_model_display_path(norm, max_dir_bytes, use_backslash))
+    }
+    let dir_disp = if dir_raw.len() > max_dir_bytes && max_dir_bytes >= 16 {
+        middle_truncate_path(dir_raw, max_dir_bytes)
+    } else {
+        dir_raw
+    }
+    (dir_disp, base)
+}
+
+/// Normalize separators and middle-truncate a model path while keeping its basename intact.
+pub fn format_model_display_path(path: str, max_bytes: u64, use_backslash: bool) -> str {
+    let norm = normalize_display_path(path, use_backslash)
+    middle_truncate_path(norm, max_bytes)
+}
+
+/// Honest display label for a `RollbackTx` record.
+/// Once `status == "rolled_back"`, `backup_inode_swap` removes the backup hard link and sets
+/// `backup_removed = true`, so completed rollbacks must not be labeled `canonical_copy (verified)`.
+pub fn rollback_mode_label(tx: clot.model.RollbackTx) -> str {
+    if tx.was_symlink {
+        "symlink_restore"
+    } else if tx.status == "rolled_back" {
+        "restored"
+    } else if tx.backup_removed {
+        "canonical_copy (verified)"
+    } else {
+        "backup_inode_swap"
+    }
+}
+
+/// Replace CLI dry-run hint phrasing with GUI-appropriate copy for Operations previews (QA-088).
+pub fn format_share_reason_gui(reason: str) -> str {
+    reason.replace("pass --apply or --yes to execute", "preview — click Apply Share to execute")
+}
+
+/// Maximum virtual scroll offset (pt) for the currently filtered Models list.
+pub fn max_model_scroll_y(s: AppState) -> i64 {
+    let n = filtered_model_indices(s).len()
+    let total_pt = n.to_f32() * MODEL_ROW_HEIGHT_PT
+    if total_pt <= MODEL_LIST_VIEW_HEIGHT_PT {
+        0
+    } else {
+        (total_pt - MODEL_LIST_VIEW_HEIGHT_PT).to_i64()
+    }
+}
+
+priv fn clamp_scroll_y(y: i64, max_y: i64) -> i64 {
+    if y < 0 { 0 } else if y > max_y { max_y } else { y }
+}
+
+priv fn clear_share_preview_state(mut s: AppState, move notice_msg: str) {
+    let had_preview = s.share_preview.is_some()
+    s.share_preview = .None
+    if had_preview && s.notice.starts_with("Share dry-run preview ready") {
+        s.notice = notice_msg
+    }
+}
+
+priv fn clear_move_preview_state(mut s: AppState, move notice_msg: str) {
+    let had_preview = s.move_preview.is_some()
+    s.move_preview = .None
+    if had_preview && s.notice.starts_with("Move dry-run preview ready") {
+        s.notice = notice_msg
+    }
+}
+
+/// Apply pure state-only messages (safe to call from headless tests and UI loop).
+/// Returns `.Some(job)` when an action requests launching a background worker job.
+pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
+    match move msg {
+        .SelectTab(ix) => {
+            s.tab = NavTab.from_index(ix)
+            .None
+        }
+        .ToggleTheme => {
+            s.dark = !s.dark
+            .None
+        }
+        .SetSearch(q) => {
+            s.search = q
+            s.model_scroll_y = 0
+            .None
+        }
+        .SetEngineFilter(f) => {
+            s.engine_filter = f
+            s.model_scroll_y = 0
+            .None
+        }
+        .SetSort(sk) => {
+            s.sort_by = sk
+            s.model_scroll_y = 0
+            .None
+        }
+        .ScrollModels(dy) => {
+            let max_y = max_model_scroll_y(s)
+            s.model_scroll_y = clamp_scroll_y(s.model_scroll_y + dy, max_y)
+            .None
+        }
+        .SetModelScroll(y) => {
+            let max_y = max_model_scroll_y(s)
+            s.model_scroll_y = clamp_scroll_y(y, max_y)
+            .None
+        }
+        .SelectModel(p) => {
+            s.selected_path = .Some(p.clone())
+            // Clear stale move preview whenever selection changes source (QA-069).
+            if s.move_src_input != p {
+                clear_move_preview_state(mut s, "Move source changed — dry-run preview cleared. Run Preview Move again.")
+            }
+            s.move_src_input = p.clone()
+            s.inspect_target = p
+            s.tab = .Details
+            // Never launch Inspect or block the UI thread while another job is busy (QA-072).
+            if is_busy(s) {
+                s.notice = "Selected model — another job is running; click Inspect once it finishes."
+                .None
+            } else {
+                .Some(.Inspect)
+            }
+        }
+        .RefreshAll => {
+            if is_busy(s) {
+                .None
+            } else {
+                .Some(.RefreshAll)
+            }
+        }
+        .StartScan => {
+            if is_busy(s) { .None } else { .Some(.Scan) }
+        }
+        .StartScanHashed => {
+            if is_busy(s) { .None } else { .Some(.Scan) }
+        }
+        .StartDuplicates => {
+            if is_busy(s) { .None } else { .Some(.Duplicates) }
+        }
+        .StartVerify => {
+            if is_busy(s) { .None } else { .Some(.Verify) }
+        }
+        .SetInspectTarget(p) => {
+            s.inspect_target = p
+            .None
+        }
+        .StartInspectSelected => {
+            if is_busy(s) { .None } else if s.inspect_target.trim_view().is_empty() {
+                s.notice = "Select a model or enter a path to inspect."
+                .None
+            } else {
+                .Some(.Inspect)
+            }
+        }
+        .InspectPath(p) => {
+            if is_busy(s) {
+                .None
+            } else {
+                s.inspect_target = p
+                s.tab = .Details
+                .Some(.Inspect)
+            }
+        }
+        .CancelJob => {
+            if s.job_status is .Running {
+                s.job_status = .Canceling
+                if JobKind.is_mutating(s.job_kind) {
+                    s.job_progress = "Cancellation pending — finishing current atomic step safely..."
+                } else {
+                    s.job_progress = "Cancellation requested — stopping at next safe boundary..."
+                }
+            }
+            .None
+        }
+        .SetAddDirInput(p) => {
+            s.add_dir_input = p
+            refresh_whole_drive_warning(mut s)
+            .None
+        }
+        .SetOllamaDir(v) => { s.settings_ollama_dir = v; .None }
+        .SetLmStudioDir(v) => { s.settings_lmstudio_dir = v; .None }
+        .SetHfDir(v) => { s.settings_hf_dir = v; .None }
+        .SetLlamaCppDir(v) => { s.settings_llamacpp_dir = v; .None }
+        .SetIgnorePatterns(v) => { s.settings_ignore = v; .None }
+        .ToggleShareSymlink => {
+            s.share_symlink = !s.share_symlink
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
+            .None
+        }
+        .ToggleShareKeepBackup => {
+            s.share_keep_backup = !s.share_keep_backup
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
+            .None
+        }
+        .ToggleShareAllowMutable => {
+            s.share_allow_mutable_alias = !s.share_allow_mutable_alias
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
+            .None
+        }
+        .ToggleShareAllowSymlinkReplace => {
+            s.share_allow_symlink_replace = !s.share_allow_symlink_replace
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
+            .None
+        }
+        .SetShareBlake3(v) => {
+            s.share_blake3_filter = v
+            clear_share_preview_state(mut s, "Share options changed — dry-run preview cleared. Run Preview Share again.")
+            .None
+        }
+        .PreviewShare => {
+            if is_busy(s) { .None } else { .Some(.PreviewShare) }
+        }
+        .ApplyShare => {
+            if is_busy(s) {
+                .None
+            } else if s.share_preview.is_none() {
+                s.notice = "Run a dry-run Share Preview before applying."
+                .None
+            } else {
+                .Some(.ApplyShare)
+            }
+        }
+        .ClearSharePreview => {
+            clear_share_preview_state(mut s, "Share dry-run preview cleared.")
+            .None
+        }
+        .SetMoveSrc(v) => {
+            s.move_src_input = v
+            clear_move_preview_state(mut s, "Move inputs changed — dry-run preview cleared. Run Preview Move again.")
+            .None
+        }
+        .SetMoveDst(v) => {
+            s.move_dst_input = v
+            clear_move_preview_state(mut s, "Move inputs changed — dry-run preview cleared. Run Preview Move again.")
+            .None
+        }
+        .ToggleMoveForce => {
+            s.move_force = !s.move_force
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
+            .None
+        }
+        .ToggleMoveBreakHardlink => {
+            s.move_break_hardlink = !s.move_break_hardlink
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
+            .None
+        }
+        .ToggleMovePartialShard => {
+            s.move_allow_partial_shard = !s.move_allow_partial_shard
+            clear_move_preview_state(mut s, "Move options changed — dry-run preview cleared. Run Preview Move again.")
+            .None
+        }
+        .PreviewMove => {
+            if is_busy(s) {
+                .None
+            } else if s.move_src_input.trim_view().is_empty() || s.move_dst_input.trim_view().is_empty() {
+                s.notice = "Enter both source and destination paths to preview a move."
+                .None
+            } else {
+                .Some(.PreviewMove)
+            }
+        }
+        .ApplyMove => {
+            if is_busy(s) {
+                .None
+            } else if s.move_preview.is_none() {
+                s.notice = "Run a dry-run Move Preview before applying."
+                .None
+            } else {
+                .Some(.ApplyMove)
+            }
+        }
+        .ClearMovePreview => {
+            clear_move_preview_state(mut s, "Move dry-run preview cleared.")
+            .None
+        }
+        .RefreshRollbacks => {
+            if is_busy(s) { .None } else { .Some(.ListRollback) }
+        }
+        .RequestRollback(tx_id) => {
+            s.rollback_confirm_tx = .Some(tx_id)
+            .None
+        }
+        .CancelRollbackConfirm => {
+            s.rollback_confirm_tx = .None
+            .None
+        }
+        .ConfirmRollback => {
+            if is_busy(s) {
+                .None
+            } else if s.rollback_confirm_tx.is_none() {
+                .None
+            } else {
+                .Some(.Rollback)
+            }
+        }
+        .CopyText(txt) => {
+            s.last_copied = txt.clone()
+            s.notice = "Text clipboard unavailable in Blood UI 0.0.25 — select and copy below (Ctrl+C/Cmd+C)."
+            .None
+        }
+        .ToggleTechDetail => {
+            s.show_tech_detail = !s.show_tech_detail
+            .None
+        }
+        .DismissNotice => {
+            s.notice = ""
+            s.job_error = .None
+            .None
+        }
+        .CloseRequested => {
+            if is_busy(s) && JobKind.is_mutating(s.job_kind) {
+                s.close_blocked_msg = "Cannot close yet: ${JobKind.label(s.job_kind)} is finishing an atomic filesystem step."
+                .None
+            } else if is_busy(s) {
+                s.job_status = .Canceling
+                s.job_progress = "Cancelling read-only work before closing..."
+                s.close_blocked_msg = "Waiting for active read-only task to stop at a safe boundary..."
+                .None
+            } else {
+                s.quit_approved = true
+                .None
+            }
+        }
+        .QuitRequested => {
+            if is_busy(s) && JobKind.is_mutating(s.job_kind) {
+                s.close_blocked_msg = "Cannot quit yet: ${JobKind.label(s.job_kind)} is finishing an atomic step."
+                .None
+            } else if is_busy(s) {
+                s.job_status = .Canceling
+                s.job_progress = "Cancelling read-only work before quitting..."
+                s.close_blocked_msg = "Waiting for active read-only task to stop at a safe boundary..."
+                .None
+            } else {
+                s.quit_approved = true
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn stat_preview_path(path: str, follow: bool) -> Result<std.sys.Stat, std.sys.IoError> needs { std.sys.Fs } {
+    if follow {
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    } else {
+        try std.sys.Fs.stat_os(std.path.OsPath.from_str(path))
+    }
+}
+
+/// Verify that every recorded `PreviewFingerprint` still matches live disk state
+/// (including absent destinations that were created between Preview and Apply).
+/// Returns `.None` if fresh, or `.Some(reason)` describing the stale change.
+pub fn check_preview_fresh(
+    snapshots: [PreviewFingerprint],
+) -> Option<str> needs { std.sys.Fs } {
+    for i in 0..snapshots.len() {
+        let snap = snapshots[i]
+        let st_res = stat_preview_path(snap.path, snap.follow)
+        if !snap.existed {
+            match st_res {
+                .Ok(_) => {
+                    return .Some("Preview stale: '${snap.path}' was created since preview. Run Preview again.")
+                }
+                .Err(std.sys.IoError { kind, .. }) => {
+                    if !(kind is .NotFound) {
+                        return .Some("Preview stale: '${snap.path}' status changed since preview. Run Preview again.")
+                    }
+                }
+            }
+            continue
+        }
+        let .Ok(st) = st_res else {
+            return .Some("Preview stale: '${snap.path}' is no longer accessible.")
+        }
+        let cur_id = clot.model.FileIdKey.from_stat(st)
+        if snap.identity_only {
+            if cur_id != snap.identity {
+                return .Some("Preview stale: parent directory '${snap.path}' changed since preview. Run Preview again.")
+            }
+            continue
+        }
+        if st.len != snap.size_bytes
+            || st.modified.ns != snap.modified_ns
+            || st.changed.ns != snap.changed_ns
+            || cur_id != snap.identity
+        {
+            return .Some("Preview stale: '${snap.path}' changed since preview. Run Preview again.")
+        }
+    }
+    .None
+}
+
+priv fn has_snapshot_path(snaps: [PreviewFingerprint], path: str, identity_only: bool) -> bool {
+    for i in 0..snaps.len() {
+        if snaps[i].path == path && snaps[i].identity_only == identity_only {
+            return true
+        }
+    }
+    false
+}
+
+/// Snapshot the nearest existing parent directory (following symlinks, identity only) so
+/// retargeting a symlinked parent dir invalidates absent-destination move previews (QA-084).
+priv fn capture_nearest_parent_snapshot(
+    mut out: Vec<PreviewFingerprint>,
+    path: str,
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
+    let cur = path.clone()
+    let depth: u64 = 0
+    while depth < 64 {
+        depth += 1
+        let par = match try std.path.parent(cur) {
+            .Ok(p) => p
+            .Err(NotFound {}) => { return }
+        }
+        if par.is_empty() || par == cur {
+            return
+        }
+        match stat_preview_path(par, true) {
+            .Ok(pst) => {
+                if !has_snapshot_path(out.view_of(), par, true) {
+                    out.push(PreviewFingerprint {
+                        path: par,
+                        existed: true,
+                        follow: true,
+                        identity_only: true,
+                        size_bytes: 0,
+                        modified_ns: 0,
+                        changed_ns: 0,
+                        identity: clot.model.FileIdKey.from_stat(pst),
+                    })
+                }
+                return
+            }
+            .Err(ioe) => {
+                if ioe.kind is .NotFound {
+                    cur = par
+                } else {
+                    fail clot.model.ClotError.from_io(ioe, par)
+                }
+            }
+        }
+    }
+}
+
+/// Capture `PreviewFingerprint` metadata for paths using either `stat_follow_os` (`follow: true`)
+/// or `stat_os` (`follow: false`, catches dangling symlinks and absent move destinations).
+/// Non-`NotFound` stat errors propagate explicitly instead of silently omitting paths (QA-084).
+pub fn capture_preview_snapshots_mode(
+    paths: [str],
+    follow: bool,
+) -> Vec<PreviewFingerprint> needs { std.sys.Fs } fails { clot.model.ClotError } {
+    let out: Vec<PreviewFingerprint> = []
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let st_res = stat_preview_path(p, follow)
+        match st_res {
+            .Ok(st) => {
+                out.push(PreviewFingerprint {
+                    path: p.clone(),
+                    existed: true,
+                    follow,
+                    identity_only: false,
+                    size_bytes: st.len,
+                    modified_ns: st.modified.ns,
+                    changed_ns: st.changed.ns,
+                    identity: clot.model.FileIdKey.from_stat(st),
+                })
+            }
+            .Err(ioe) => {
+                if ioe.kind is .NotFound {
+                    out.push(PreviewFingerprint {
+                        path: p.clone(),
+                        existed: false,
+                        follow,
+                        identity_only: false,
+                        size_bytes: 0,
+                        modified_ns: 0,
+                        changed_ns: 0,
+                        identity: .None,
+                    })
+                    if !follow {
+                        capture_nearest_parent_snapshot(mut out, p)?
+                    }
+                } else {
+                    fail clot.model.ClotError.from_io(ioe, p)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Capture `PreviewFingerprint` metadata following symlinks (existing `share` semantics).
+pub fn capture_preview_snapshots(
+    paths: [str],
+) -> Vec<PreviewFingerprint> needs { std.sys.Fs } fails { clot.model.ClotError } {
+    capture_preview_snapshots_mode(paths, true)?
+}

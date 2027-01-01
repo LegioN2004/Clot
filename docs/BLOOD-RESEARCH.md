@@ -258,3 +258,71 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
 3. **Linear resource hygiene:** `std.os.Fd`, `std.ReadMap`, `std.sys.AtomicFile`, `std.r#test.TempDir`, `std.tasks.Task`, and `std.sync.Shared<Mutex<T>>` must be consumed once on every branch (including error `?` exits) using `defer` / `errdefer` or explicit `try` + `match`.
 4. **Concurrency & `fork`:** Borrow `Shared<Mutex<T>>` into `fork { ... }` and call `.share()` inside the `fork`, releasing with `defer std.sync.Shared.release_mutex(move c)`. Avoid `return` inside `with_mutex` closures; bind a local flag and `break`.
 5. **Non-`Copy` `match move`:** Even with `match move`, some enum payloads behave as borrows (`view_escapes`); `.clone()` owned payloads like `Vec<u8>` when returning out of `match`.
+
+---
+
+## 5. Phase A (`v0.4.0`) — Native Desktop GUI Feasibility (`pkg/ui` @ `blood 0.0.25`)
+
+**Date:** `2026-12-30` | **Branch:** `feature/desktop-gui` (from `e69bea5`) | **Locked UI Rev:** `427981f4d5a5` (`package.lock`, `12` verified deps)
+
+### 5.1 Workspace & CLI Isolation Experiment
+- `blood pkg add clot --path ..` fails (`invalid --path '..'`), so live shared source uses root `workspace.blood` (`members: [".", "desktop"]`, `toolchain: "0.0.25"`). Moving `toolchain` out of root `package.blood` is required by Blood (`field 'toolchain' is root-only`).
+- `ui` must be a **direct** dependency of `desktop/package.blood` (`allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]`), not solely transitive via `ui.app`, so `clot_desktop.main()` can `provide { ui.WindowHost }`.
+- **Verified CLI isolation:** `blood build clot.main --release --opt 3 -o target/clot` succeeds with **no** `BLOOD_CC` wrapper and `ldd target/clot` links **only** `libc.so.6` (`linux-vdso`, `libc.so.6`, `ld-linux-x86-64.so.2`) — zero GUI, Wayland, X11, HarfBuzz, FreeType, DBus, or `wgpu` dependencies.
+
+### 5.2 Linux Build & `wgpu-native` v29 Discovery (`x86_64-unknown-linux-gnu`, Ubuntu 24.04)
+- Installed build deps via `apt-get`: `clang-19` (`19.1.1`), `libwayland-dev`, `libxkbcommon-dev`, `libxcb1-dev`, `libxcb-randr0-dev`, `libharfbuzz-dev`, `libfontconfig1-dev`, `libfreetype-dev`, `libdbus-1-dev`, `mesa-vulkan-drivers` (`lvp_icd.json`), `vulkan-tools`.
+- Downloaded `wgpu-native` `v29.0.1.1` (`wgpu-linux-x86_64-release.zip`, SHA-256 `95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a`) to `$HOME/.local/wgpu-native`.
+- **Initial wrapper trap (now RESOLVED):** Passing `-I"$HOME/.local/wgpu-native/include"` via a wrapper outside `<prefix>/bin/` (e.g. `$PWD/wgpu-cc`, per `v0.0.25`'s outdated `pkg/ui/README.md`) is refused by Blood `0.0.25`'s external-package C include checker (`outside package root`).
+- **Resolved rootless build (`PR #13452` / `paths.blood` `np_push_cc_prefix_headers`):** Placing the wrapper at **`$HOME/.local/wgpu-native/bin/wgpu-clang`** (no `.sh` suffix) lets **unmodified `blood 0.0.25`** trust `$HOME/.local/wgpu-native/include` with zero `/usr/local` writes!
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`ok`** (`3,520,216` B on Round 2 candidate `f4caf02`); `ldd` resolves `libwgpu_native.so => /home/antigravity/.local/wgpu-native/lib/libwgpu_native.so` (rpath baked in — works without `LD_LIBRARY_PATH`).
+  - **Headless (`DISPLAY="" WAYLAND_DISPLAY=""`):** exits cleanly once with `rc=2` (`2` stderr lines: `ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on` + `clot-desktop: unable to open native window host...`).
+  - **Live `Xvfb :99` + Vulkan `llvmpipe` (`Mesa 25.2.8`):** opens real visible **`1140x760`** X11 window `'Clot — Universal Local AI Model Manager'` (verified via `xdotool`), `RSS ≈ 156 MiB` (official `wgpu-native` v29 default memory block sizes), **`0` stdout, `0` stderr**, exits `rc=124` cleanly on `timeout`.
+- **Plain `BLOOD_CC=clang-19` build (without `wgpu-native`):** still succeeds (`3,434,184` B) and exits `rc=2` headless (`ui linux: built without the wgpu-native v29 renderer...`).
+- **Round 2 `ui.desktop` `.Git` pin (`QA-085`, Option 1) — VERIFIED PASS (Round 5, 2026-12-31):** Because `source: .Blood` enforces `refs/tags/v0.0.25` for `toolchain: "0.0.25"`, `desktop/package.blood` switches **only** `ui.desktop` to `source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3", path: "pkg/ui/desktop" }` (`package.lock` hash `blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`). All 11 other deps remain locked to `v0.0.25` (`427981f4d5a5`). **Verified PASS on BOTH `windows-latest` CI run `52978958793` AND user's real native Windows `x86_64` (Clang 23.1.7, MSVC, Win11 SDK):** `clot-desktop.exe` (`3,657,216` B), `BUILD PASS`, `LAUNCH PASS`, `0` `refused` tests. Across all 4 CI runners in `52978958793`: Linux `x86_64` `87/87`, Linux `arm64` `87/87`, macOS `arm64` `87/87`, Windows `x86_64` `60/87` (`26` exact `$rootAllow` symlink ENOSYS + `1` non-allowlisted failure at `desktop_tests.blood:736`, fixed in Round 5 `27250cc`).
+- **Real Native macOS Sequoia `15.8.3` (Apple M4 10-core, Metal 3) Empirical Note (2026-12-31):** `clot-desktop` achieved **`LAUNCH PASS` + AX E2E `PASS`** on Metal 3. Local macOS test execution reported `85/87` with `937.3% CPU` spin in 2 concurrent `PoolTasks` tests (whereas `macos-15` CI `52978958793` passed `87/87`). Exact diagnostic repro if investigating upstream `PoolTasks` contention on Apple M4 10-core: `BLOOD_THREADS=1 blood test --timeout 120` and `sample <pid> 2` against any spinning test binary.
+
+### 5.3 Companion Package & Platform Matrix (`pkg/ui` @ `v0.0.25`)
+| Capability | Linux | macOS | Windows |
+|---|---|---|---|
+| Rendering & shell | Wayland/XCB + `wgpu-native` v29 (Vulkan) + HarfBuzz/FreeType/Fontconfig (`clang-19+`) | AppKit + Metal + CoreText (Xcode CLT 16.3+) | Experimental: Win32/DComp + D3D12 + DirectWrite |
+| Native folder picker (`ui.desktop.open_files`) | **`Error.Unsupported`** (`desktop_stub.c`) — fallback path input | Supported (`desktop_mac.m`) | Supported (`desktop_win.c`) |
+| Screen reader / IME / horizontal scroll | No screen reader, no Wayland IME, no horizontal scroll (`pkg/ui/README.md`) | Supported | UIA / IMM32 |
+| Clipboard | No text clipboard API in `ui` `0.0.25` (`ui.desktop` exposes file/PNG clipboard only, `Unsupported` on Linux); manual selectable copy field provided | `ui.desktop` file/PNG only (no text clipboard API) | `ui.desktop` file/PNG only (no text clipboard API, no notifications/credentials) |
+| Headless UI testing | **`ui.Scene.open` + `ui.FakeShell` + `ui.OutlineText` + `ui.lint_layout` works 100% natively without GPU/display** | Supported | Supported |
+| Safe close & worker wakes | `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.on_quit`, `Shell.every`, `Shell.fd`) | Supported | Supported |
+| Long lists | Virtualized `v.list` (`ui.VList`, 1/64-pt units via `ui.engine.units(pt)`) + `v.scroll` | Supported | Supported |
+| Packaging / runtime deps | Ship or declare `libwgpu_native.so` + system Wayland/XCB/xkb/HarfBuzz/FT/FC + Vulkan ICD | System frameworks only | System Win32/D3D12/DWrite DLLs only |
+
+### 5.4 Round 1 Upstream Investigation (`2026-12-31`, `anomalyco/blood` `v0.0.25`–`v0.0.28` & `HEAD`)
+
+- **Windows CI (`52898187012`) root cause (`anomalyco/blood#214` / PR `#13413`):**
+  - Fetched `ui.desktop` (`2e40b7a18d05...`) `win/desktop_win.c` has **zero** `__asm__` tokens of its own; line 36 `#include <wchar.h>` (used solely for `wmemchr` at line 222) transitively pulls in Clang's `<intrin.h>` `__asm__` statements on Windows SDK `10.0.26100.0`.
+  - Blood's external-package MSVC x86 C scan (`compiler/emit/native/probe/external.blood`, `AsmScanPolicy.Strict`) rejects `__asm__` under `-fno-gnu-inline-asm`.
+  - Upstream `v0.0.25`, `v0.0.26`, `v0.0.27`, and `v0.0.28` all ship the **identical** unpatched `pkg/ui/desktop/win/desktop_win.c` (blob `2339ff2ea18ad733c6a7fd8cf5ccf7ab9a8f61f2`, `49,961` B).
+  - Fixed on `HEAD` in commit `e6c42ddbd582` (`2026-12-31T04:13:01Z`, PR `#13413`): drops `#include <wchar.h>` and replaces `wmemchr` with a bounded `for` loop (blob `a1edfef707392ffd98c4a17e2f73898cda1c9635`, `50,070` B). Between `v0.0.25` and `e6c42ddbd582`, `pkg/ui/desktop` also carries `4` intervening commits (`c8ef7be9f2b4`, `8ee43ab72da6`, `37a623f68404`, `83674cf1be3b`).
+  - `external.blood` still uses `AsmScanPolicy.Strict` at `HEAD` (general system-header inline assembly remains follow-up under `#214`).
+- **Correction to §5.2 rootless `wgpu-native` note (`efc41ecefd78` / PR `#13452`):**
+  - `pkg/ui/package.blood` (`v0.0.26–HEAD` vs `v0.0.25`) only adds `"blood_android_*"` and drops `batches`; Linux `c_flags` / `ld_flags` still hardcode `-I/usr/local/include` and `-L/usr/local/lib -Wl,-rpath,/usr/local/lib`, and `pkg/ui/linux/wayland_stubs.c` is unchanged across `v0.0.25–HEAD` (`f78a450791d90ac6d248778d06c34d2f183f7188`). `pkg/ui/linux/AGENTS.md` (`v0.0.26+`) notes `pkg-config` (`wgpu-native`) or default compiler search paths for tests.
+  - However, upstream docs commit `efc41ecefd78` (`PR #13452`) clarifies that placing the `wgpu-clang` wrapper inside **`$prefix/bin/wgpu-clang`** (instead of `$PWD/wgpu-cc`) allows external builds to include `$prefix/include` via `np_push_cc_prefix_headers` in `compiler/emit/native/probe/paths.blood`. Inspection of `v0.0.25`'s `paths.blood` (lines `1085–1093`, `1337–1340`) confirms `np_push_cc_prefix_headers` is **already present in `blood 0.0.25`**.
+- **Notable `v0.0.26`–`v0.0.28` breaking changes (if upgrading past `0.0.25`):**
+  - `v0.0.26`: `{ CONST }` in patterns always binds a local; `std.Storable` required on 13 generic fns; `ui.FieldLine` sealed, `ui.doc.Change` `priv`; `blood daemon` dropped; `bytes.Writer` dropped; rejects undeclared pkg refs; `CACHE_FORMAT` `43`.
+  - `v0.0.27` (release notes also carry `0.0.26->0.0.27` TLS/crypto migration): `tls.Tls`/`crypto.Crypto` required across net/JWT/PG/HTTP; `CACHE_FORMAT` `47`, `HOT_LEASE_UNWIND_ABI` `2`.
+  - `v0.0.28`: `crypto.awslc`/`tls.awslc` replace `openssl`; `ui.Input.Wheel` adds defaulted `notch`/`page` and `ui.engine.{Ephemera,ScrollAt}` add wheel fields; `blood lint` extends `banned_knob_name` (`{"lexicon": true}`) to `Ctx`, `Ctrl`, and `Err` suffixes on types/services/traits; `std.cli.report` exits `1` on non-`BrokenPipe` stdout errors.
+- **Standalone CLI `toolchain` caveat:** Root `package.blood` omits `toolchain` (workspace requires `toolchain` at root `workspace.blood` only). Offline clean-directory build (`package.blood`, `blood-lint.json`, `src/`, `tests/` only; `BLOOD_OFFLINE=1 --frozen`, `DISPLAY="" WAYLAND_DISPLAY=""`) succeeds cleanly and links only `libc.so.6`, though without `workspace.blood` the standalone copy does not declare a compiler version pin.
+
+### 5.5 Bare-Metal Linux `x86_64` Hardware Verification & Upstream `pkg/ui` `0.0.25` Limitations (`2027-01-01`, `2c99959`)
+
+- **Hardware / Software Environment:** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`, 8 vCPUs, 13 GiB RAM, KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`), **hardware AMD Radeon Vega 8 Graphics (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)**, `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`, rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper, `Noto Sans CJK JP/HK/KR/SC` installed.
+- **`WGPU_NATIVE_DIR` Empirical Check:** Confirmed `WGPU_NATIVE_DIR` alone does not suffice on unmodified Blood `0.0.25`; the `$prefix/bin/wgpu-clang` wrapper (`BLOOD_CC`) remains required (consistent with §5.2 / §5.4).
+- **Build & Runtime Results (`2c9995916ef9c8996cf196df68abfb086c53b486`):**
+  - **`BUILD PASS`:** `blood pkg fetch` (12 deps), `load`, `check`, `lint`, `89/89`, `3/3` VM, `19/19` `phase0`, `clot` `0.3.2` (`libc.so.6` only), `clot-desktop` `0.4.0` (`3.5M`, linked to `libwgpu_native.so`/Wayland/XCB/xkbcommon).
+  - **`LAUNCH PASS` (Native Wayland, `WAYLAND_DISPLAY=wayland-1`):** `0` stdout/stderr, `5.9–10.9%` CPU, `187–197 MiB` RSS.
+  - **`LAUNCH PASS` (X11/XWayland fallback, `WAYLAND_DISPLAY="" DISPLAY=:1`):** `1140x740`, min hints `780x520`, `0` stdout/stderr, `9.3%` CPU, `187 MiB` RSS.
+  - **Visuals `PASS`:** fresh onboarding, CLI-populated library (`broken.gguf` `malformed` badge, `PARTIAL 1 scan diagnostic(s)`), descenders `gjpqy`, and `780px` min width.
+  - **Interactive boundary:** synthetic `xdotool` clicks blocked by KDE Plasma Wayland Remote Control permission dialog (not bypassed); click-driven Linux flows covered by `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py` `rc=0`).
+- **Verified Upstream Blood `pkg/ui` `0.0.25` Limitations (not Clot bugs):**
+  1. **Linux CJK tofu (`□□□`):** `linux/text_linux.c:207-209` hardcodes a single fallback face (`"DejaVu Sans"`, else `"Noto Sans"`, else `faces[0]`) with no per-glyph `FC_CHARSET`/`FcFontSort` fallback, so CJK glyphs render as `□□□` even with `Noto Sans CJK JP` installed.
+  2. **X11 legacy `WM_NAME(STRING)` mojibake:** `linux/x11_linux.c:1203,1692` writes raw UTF-8 bytes into Latin-1 `XCB_ATOM_WM_NAME` (`XCB_ATOM_STRING`). Modern WMs display `—` properly via `_NET_WM_NAME`.
+  3. **Generic `W`/`X` window icon:** No `.desktop` entry / app icon packaged in `v0.4.0`.
+

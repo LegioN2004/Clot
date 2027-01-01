@@ -1,8 +1,8 @@
 # Clot Progress & Baseline Benchmark Log (`docs/PROGRESS.md`)
 
-**Branch:** `agent/dev`  
+**Branch:** `feature/desktop-gui` (merged `origin/agent/dev` @ `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`)  
 **Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) + `v0.1.x` QA Follow-Up Remediation (`e928b0d` -> `b910a03`, `origin/agent/qa` @ `dcadb35` `QA-034` follow-up)
+**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: QA §39 **`PASS`** on `2c99959` @ `62f113c`; CI `53133852302`/`53133857545` **`4/4` green**; bare-metal Linux `x86_64` AMD Vega 8 Wayland+XWayland **`BUILD/LAUNCH PASS`**; Draft PR #5 ready to merge into `agent/dev`, not yet merged/tagged)
 
 ---
 
@@ -337,3 +337,170 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - **Non-blocking queued notes:** `QA-048` (Low/Info — optional strict trailing binary payload byte check in `src/formats.blood`) and §18.4 (`Fs.resolve(...)` for symlinked non-`ollama`-named `OLLAMA_MODELS`/`cfg.ollama_dir` roots in `src/migrate.blood`).
   - **Still `NOT TESTED`:** `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, Windows, and real cross-volume macOS `EXDEV` `move`.
   - **`aarch64-unknown-linux-gnu` cross-compile probe (`origin/agent/qa` @ `80e1e7c`):** `blood build clot.main --release --opt 3 --target aarch64-unknown-linux-gnu` completed compilation/codegen cleanly with zero Clot/Blood errors, stopping only at link (`ld.bfd: unrecognised emulation mode: aarch64linux`; no `aarch64` cross-linker or `qemu-aarch64` on the `x86_64` WSL2 host). Native `arm64` Linux build + execution remains `BLOCKED` / `NOT TESTED`.
+
+---
+
+## `v0.4.0` — Native Desktop GUI — Blood UI (`feature/desktop-gui`, 2026-12-30)
+
+- **Starting Baseline:** `agent/dev` @ `e69bea5` (`v0.3.2` released at `f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`**; CI run `52785099378` & tag CI `52790512101`).
+- **Scope Delivered (`ADR-011`, pinned `blood 0.0.25 #e480e909` + locked UI rev `427981f4d5a5`):**
+  - **Workspace & CLI Isolation:** Added root `workspace.blood` (`members: [".", "desktop"]`, `toolchain: "0.0.25"`) and `package.lock` (`12` verified deps). Root `package.blood` (`clot` CLI) remains zero-`pkg/*` / zero-FFI (`ldd target/clot` links only `libc.so.6`, `2,726,304` B).
+  - **Shared-Core Additions (`src/ops.blood`, `src/migrate.blood`):** Added `ConfigRemoveDirOptions` / `ConfigRemoveDirResult` / `run_config_remove_dir` (atomic lock, never deletes files), `is_whole_drive_root`, and `RollbackListEntry` / `list_rollback_txs` (newest-first, surfaces corrupt WAL files gracefully).
+  - **Desktop App (`desktop/` -> `clot-desktop`, `3,430,088` B):**
+    - `desktop/package.blood` & `desktop/blood-lint.json` (`{"lexicon": true}`).
+    - `desktop/src/state.blood`: Pure `AppState`, `NavTab` (6 tabs), `EngineFilter`, `ModelSort`, `PreviewFingerprint` stale-preview check, `entry_kind_badge` (`shard`/`symlink`/`physical`), `apply_pure_msg` reducer, duplicate-submit prevention, mutation preview invalidation, rollback confirmation, and safe close/quit guards.
+    - `desktop/src/worker.blood`: Typed `execute_job` invoking `clot.*` directly (`quiet: true`, zero CLI stdout parsing), `WorkerSlot` request + `std.sys.Env.snapshot()` -> `std.sys.Env.Fixed` handoff for thread-safe `fork` workers, cooperative read-only cancellation, stale-preview refusal, and `apply_worker_outcome`. Included `MalformedGguf` alongside `MalformedFormat`/`UnsupportedGguf` in `inspect_is_malformed` (caught by our own test!).
+    - `desktop/src/views.blood`: Restrained dark/light native Blood UI covering Models, Model Details, Duplicates (`logical_upper_bound`), Storage & Health (honest unavailable capacity + `doctor`/`verify` + copyable text field), Share/Move/Rollback (dry-run preview first, explicit apply, rollback confirm dialog), and Settings (validated config add/remove/overrides/ignore patterns, whole-drive root warning, Linux `ui.desktop` folder-picker fallback note), keyboard shortcuts (`Cmd/Ctrl+R`, `Escape`), and accessible field/control labels.
+    - `desktop/src/main.blood`: `ui.app.Runner` (`ClosePolicy.Ask`, `QuitPolicy.Ask`, `Shell.on_close`, `Shell.on_quit`, `Shell.every` worker poll only while busy), linear `Vec<Task>` structured concurrency inside `scope { ... }` drained with `std.Vec.drain_with`, `--config` / `--index` CLI flags, and `ui.desktop.open_files` with graceful `Error.Unsupported` handling.
+    - `desktop/tests/desktop_tests.blood`: `5` tests covering headless `ui.Scene` + `FakeShell` + `OutlineText` rendering across all 6 tabs at `1140x760` and `780x520`, theme-button click activation, search/filter/sort, duplicate-submit/preview/rollback/close guards, CLI/GUI `TempDir` equivalence, malformed/missing/permission-denied (`FaultFs`) states, cooperative cancel, `PoolTasks` + `Env.Fixed` background worker delivery, stale-preview rejection, fresh `share` + `rollback` restore, protected Ollama `move` refusal, and valid `move` relocation.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`):**
+  - `BLOOD_CC=clang-19 blood check` -> **`ok: check`**
+  - `BLOOD_CC=clang-19 blood lint clot_desktop` -> **`ok: 0 lint findings`** (`0` err, `0` warn, `0` advice)
+  - `BLOOD_CC=clang-19 blood lint clot` -> exit `0` (`0` err, `0` warn, `0` new advice; `7` pre-existing items)
+  - `BLOOD_CC=clang-19 blood test --timeout 120` -> **`82/82` passed** (`77` core + `5` desktop; `executed=73 cached=9 failed=0 skipped=0 refused=0`)
+  - `BLOOD_CC=clang-19 blood test --engine vm -k "(VM)"` -> **`3/3` passed** (`cases=8` each)
+  - `BLOOD_CC=clang-19 blood build clot_desktop.main -o target/clot-desktop` -> **`ok`** (`3,430,088` B)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`ok`** (`2,726,304` B, `--version` -> `0.3.2`, `ldd`: `libc.so.6` only)
+  - `(cd phase0 && blood check && blood lint && blood test)` -> **`ok: check`, `ok: 0 lint findings`, `19/19` passed**
+- **Per-Platform GUI Verification Matrix:**
+  - **Linux `x86_64` (this VM, no `/usr/local` write):** **`BUILD PASS`** (without `wgpu-native` v29 renderer); **`LAUNCH` / `INTERACTIVE`: `BLOCKED`** (`rc=2`; Blood `0.0.25` refuses `-I$HOME/.local/wgpu-native/include` outside external `ui` package root — see `docs/BLOOD-RESEARCH.md` §5.2).
+  - **Linux `x86_64`/`arm64` (with `/usr/local` `wgpu-native` v29):** **`NOT TESTED`**.
+  - **macOS `arm64` (AppKit/Metal/CoreText):** **`NOT TESTED`**.
+  - **Windows `x86_64` (Win32/DComp/D3D12/DirectWrite):** **`NOT TESTED`**.
+
+### Round 2 Remediation (`f4caf0272c4c22279cec1f28fbaff1a41d8c4d1f`, `QA-082`–`QA-086`, 2026-12-31)
+- **Trigger:** QA Round 1 (`origin/agent/qa @ 03849db1731e51062a1431baae2f58958139992a`, verdict **`FAIL`**: `QA-069`–`QA-081` all `CLOSED`; new `QA-082`–`QA-086`).
+- **Fixes Landed:** `QA-082` (skip `run_storage` in `RefreshAll` when no index exists), `QA-083` (retain `error`/`tech_detail`/`.Failed` on cancel-with-error + `AutoQuitCheck`/`should_auto_quit`), `QA-084` (propagate non-`NotFound` stat errors + `identity_only` nearest existing parent snapshot for absent move destinations), `QA-085` Option 1 (`desktop/package.blood` `.Git` pin of `ui.desktop` only to `e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3` / PR `#13413`; `package.lock` `blake3:16269c3a421ec17049816d4bd6a258ebb2c771ad6d921a6704d0e51383e93707`), `QA-086` (`trim_view().is_empty()` in `src/ops.blood`), plus `model_scroll_y` clamping on index updates, stale `rollbacks` clearing on `rollbacks_error`, `ui.lint_layout == 0` assertion, and warning/error `rect_of` assertions.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood pkg fetch` -> **`rc=0`**, `12 verified dependencies`
+  - `blood load .` -> **`rc=0`**, `ok: load`
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=85 executed=84 passed=85 failed=0 skipped=0 refused=0 cached=1`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood load . && blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed**
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,726,304` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,520,216` B (`libwgpu_native.so` linked via baked rpath)
+  - `target/clot-desktop` probes: `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`2` stderr lines), **`DISPLAY=:99 WAYLAND_DISPLAY=""` (no `LD_LIBRARY_PATH`, `timeout 6s`) live `1140x760` X11/Vulkan (`llvmpipe`) window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, `rc=124`, `0` stdout, `0` stderr**.
+- **Updated Per-Platform GUI Status:**
+  - **Linux `x86_64` (`Xvfb :99` + `llvmpipe`):** **`BUILD + LIVE LAUNCH PASS`** (interactive Round 2 QA pending).
+  - **Windows `x86_64`:** **`FIX IMPLEMENTED — AWAITING CI`** (`QA-085` Option 1; `windows-latest` CI pending push — currently HTTP `403`).
+  - **macOS `arm64` / Linux `arm64` GUI:** **`NOT TESTED`**.
+
+### Round 3 Final Polish (`340d9024b92b31096301f663f0fbb633dc5f7efe`, `QA-087`–`QA-089`, 2026-12-31)
+- **Trigger:** QA Round 2 (`local agent/qa @ 84d6cc2055f48fecf5386296d68ebe165cadad8b`): Linux `x86_64` **`PASS`** (BUILD/LAUNCH/INTERACTIVE, 14 PNGs); `QA-069`–`QA-084` & `QA-086` `CLOSED`; `QA-085` awaiting Windows CI; 3 new LOW visual/accounting findings (`QA-087`–`QA-089`).
+- **Fixes Landed:** `QA-087` (`MODEL_ROW_HEIGHT_PT=82.0`, row `76.0pt`, `middle_truncate_path`), `QA-088` (`h: .Fill` flexible scroll/list heights, `draw_bordered_field` contrast wrappers, `format_share_reason_gui`), `QA-089` (`charge_saved_bytes` + `Set<FileIdKey>` dedup in `src/migrate.blood` `run_share` dry-run & apply).
+- **Verification Gate Results (`BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=86 executed=77 passed=86 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,528,408` B; `--version` `rc=0`, `--help` `rc=0`, headless `rc=2`, live `Xvfb :99` `1140x760` window `rc=124` (`0` stdout, `0` stderr).
+
+### Round 4 Final Linux Polish & Benchmark Check (`e3a6b3dde1cd7c53e47ef107b4b583fd2d86f654`, 2026-12-31)
+- **Trigger:** QA Round 3 (`local agent/qa @ 43bd108ee249835bb043f7b7ceab1e7c869d52b5`, Section 35): Linux `x86_64` **`PASS`** with 2 minor non-blocking visual polish notes (`DiagnosticSeverity.Warning` raw enum in `Scan Diagnostics`, and wrapped long path touching the bottom border of a `76pt` row card at `800x540`), plus `blood bench` check (`AGENTS.md` §2).
+- **Fixes Landed (`desktop/src/{state,views}.blood`, `desktop/tests/desktop_tests.blood`):**
+  1. Added `format_diag_severity` & `format_scan_diagnostic` matching `src/ops.blood` (`.Info => "info"`, `.Warning => "warn"`, `.Error => "error"`), replacing raw `${sd.severity}` in `draw_storage_tab`. Audited all remaining `${...}` interpolations in `desktop/src/views.blood` — `sd.severity` was the sole raw enum interpolation.
+  2. Increased `MODEL_ROW_HEIGHT_PT` `82.0 -> 88.0` (card box `76.0 -> 82.0`), added `MODEL_PATH_MAX_BYTES = 56`, and tightened `middle_truncate_path` tail boundary rounding to UTF-8 ceil so `out.len() <= max_bytes` holds strictly on multi-byte CJK/emoji paths while keeping full untruncated paths in Details, Duplicates, Storage Diagnostics, and Share/Move tabs.
+  3. Added Round 4 unit test (`86 -> 87` workspace tests) verifying `[warn:malformed_gguf]` / zero `DiagnosticSeverity.`, `sdd_0` layout presence, short/exact/spaced-long/CJK/emoji `middle_truncate_path` bounds & `std.bytes.validate_utf8`, and `800x540` `ui.lint_layout == 0`.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=87 executed=78 passed=87 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,528,408` B; `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`0` stdout, `2` stderr lines / `188` B), live `XDG_RUNTIME_DIR=<tmp> DISPLAY=:99 WAYLAND_DISPLAY=""` `1140x760` window `'Clot — Universal Local AI Model Manager'` verified via `xdotool`, **`rc=124`**, `0` stdout, **`0` stderr**.
+  - Note: Initial `Xvfb :99` launch without `XDG_RUNTIME_DIR` emitted 4 libwayland/Mesa stderr warnings (`XDG_RUNTIME_DIR is invalid or not set`); rerunning with a `chmod 700` temp `XDG_RUNTIME_DIR` exited `rc=124` with `0` stderr bytes.
+- **`blood bench` (`-O3`, 2026-12-31, `Intel(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz`, 4 vCPUs, 15 GiB RAM, `Linux 6.18.65 x86_64`):**
+
+| Benchmark | Round 4 Median (ns/iter) | Round 4 p95 (ns/iter) | Round 4 MB/s | Round 4 Peak RSS | `v0.3.0` Ref (ns / MB/s / RSS) | Delta Note |
+|---|---|---|---|---|---|---|
+| `bench_blake3_1mb` | `327,715` | `340,125` | `3,199.7` | `3.2 MiB` | `571,401` / `1,835.1` / `2.9 MiB` | Faster (different VM CPU) |
+| `bench_gguf_parse_header` | `9,422.3` | `9,500.9` | `1,046.0` | `2.3 MiB` | `19,584` / `503.3` / `2.3 MiB` | Faster (different VM CPU) |
+| `bench_index_json_100` | `755,111` | `765,664` | `300.0` | `2.9 MiB` | `1,101,712` / `205.6` / `2.8 MiB` | Faster (different VM CPU) |
+| `bench_index_json_1000` | `5,962,828` | `6,409,636` | `380.0` | `7.1 MiB` | `11,682,553` / `194.0` / `8.7 MiB` | Faster, lower RSS (different VM CPU) |
+| `bench_sha256_1mb` | `533,836` | `556,164` | `1,964.2` | `3.2 MiB` | `612,604` / `1,711.7` / `2.9 MiB` | Faster (different VM CPU) |
+| `bench_xxh64_1mb` | `82,117` | `84,230` | `12,769.3` | `3.2 MiB` | `83,487` / `12,559.8` / `2.9 MiB` | Parity (different VM CPU) |
+
+  > **Honest comparison note:** No regressions observed across all 6 core microbenchmarks (`-O3`). Because Round 4 ran on an `Intel Xeon Platinum 8581C` devbox VM rather than the earlier `v0.3.0` host hardware, faster wall-clock medians/throughputs reflect CPU/runtime differences and are **not** claimed as `v0.4.0` core algorithmic speedups.
+
+### Round 5 Cross-Platform Polish & Windows CI Fix (`27250cc978938a368bfb54efb5714284f045fbb5`, 2026-12-31)
+- **Trigger:** User pushed `8c51b41` & `3dd4323`, ran **real native macOS Sequoia `15.8.3` (Apple M4, Metal 3)**, **real native Windows `x86_64` (Clang 23.1.7, MSVC, Win11 SDK)**, **Linux `arm64` (`87/87` PASS)**, **Linux `x86_64` (`87/87` PASS)**, and GitHub Actions CI run **`52978958793`**! PR `#13413` (`e6c42ddbd582`) fixed Windows `clot-desktop.exe` (`3,657,216` B, `BUILD PASS`, `LAUNCH PASS`, `0` `refused` tests on both `windows-latest` CI and Clang 23.1.7). Across all 4 CI runners: Linux `x86_64` `87/87`, Linux `arm64` `87/87`, macOS `arm64` `87/87`, Windows `x86_64` `60/87` (`26` exact `$rootAllow` symlink ENOSYS + `1` non-allowlisted failure at `desktop_tests.blood:736`).
+- **Fixes Landed (`desktop/src/{main,state,views}.blood`, `desktop/tests/desktop_tests.blood`):**
+  1. **macOS Traffic Light Alignment:** Set `toolbar: if std.os.target() is .MacOs { ui.app.Toolbar.Unified { sidebar_w: 0.0 } } else { ui.app.Toolbar.None }` in `WindowKind.Standard`; added `draw_app_with_chrome(..., mac_chrome: bool)` (`draw_app` passes `std.os.target() is .MacOs`). On macOS, root uses `pad: ui.Insets.zero()`, `gap: 0.0`, header renders flush at `y=0` with `h: .Fixed(52.0)` and `pad.left = 84.0` + 1pt `header_sep` below (no 4-sided card box), and tabs/banners/content sit inside `body`. Linux/Windows keep existing padded header.
+  2. **Full-Window Dialog Scrim (`QA-090`) & Honest Rollback Mode Label:** Wrapped the entire view in `v.stack("win_root", ui.Box.fill())` so `ui.kit.dialog` covers 100% of the window (`x=0, y=0, w=1140, h=760`). Added `rollback_mode_label(tx)` reporting `"restored"` when `tx.status == "rolled_back"` (instead of mislabeling completed `backup_inode_swap` rollbacks as `"canonical_copy (verified)"`).
+  3. **Sole Windows CI Failure (`QA-084` at `desktop_tests.blood:736, 744`):** Tested non-`NotFound` stat error propagation on **all OSes** via `clot.fs.FaultFs` (`FaultOp.Stat`, `FaultKind.Denied`), and tested parent-dir identity mismatch invalidation on **all OSes** via a synthetic `identity_only: true` `PreviewFingerprint` (`dev: 1, inode_low: 999999`). Kept real `regular.gguf/child.gguf` `ENOTDIR` and `Fs.symlink` tests active on `!(std.os.target() is .Windows)`. Zero allowlist broadening, zero skipped POSIX assertions.
+  4. **Windows Live Screenshot Polish:** Added `normalize_display_path`, `format_model_display_path`, and `split_display_path_parts` (normalizing mixed `\`/`/` and rendering dir + intact basename separately to eliminate mid-filename wraps at `800x540`); added `primary_btn_kind(disabled)` switching disabled `Primary` buttons to `.Secondary` for readable Light-theme contrast; tightened `draw_bordered_field`, `Settings`, and `Storage & Health` spacing so all 11 doctor checks and `Save Settings Atomically` fit comfortably inside `1140x760`.
+  5. **Mac M4 `PoolTasks` Diagnostic Note:** Real macOS Sequoia `15.8.3` (Apple M4 10-core) logged `LAUNCH PASS` + AX E2E `PASS`, while local test run showed `85/87` with `937.3% CPU` spin in 2 concurrent tests (vs `macos-15` CI `87/87` PASS). Exact repro: `BLOOD_THREADS=1 blood test --timeout 120` and `sample <pid> 2` if reproducing locally.
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=88 executed=79 passed=88 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`3/3` passed** (`cases=8` each)
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2,730,400` B (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,548,888` B; `--version` `rc=0` (`0.4.0`), `--help` `rc=0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` `rc=2` (`0` stdout, `188` B stderr), live `XDG_RUNTIME_DIR=<chmod 700 tmp> DISPLAY=:99 WAYLAND_DISPLAY=""` `rc=124` (`0` stdout, `0` stderr).
+
+### Round 6 CI Green (`cce5bff`), `agent/dev` Merge (`522e366`) & Current Status Reconciliation (2027-01-01)
+- **Exact Identities:**
+  - **Latest code candidate (`src/` + `desktop/src/`):** `27250cc978938a368bfb54efb5714284f045fbb5` (independently verified `PASS` on Linux `x86_64` in QA §37 `6254d4e3488e8f0ff70de09bab877e01b19cf6be`).
+  - **Latest test/CI-green candidate:** `cce5bffb936430863e7a9d09cccbf133166836f3` (added `content_root_key()` macOS body-wrapper assertion helper in `desktop/tests/desktop_tests.blood` after intermediate CI `52984396339` on `43f99a3` failed 3 macOS scene key assertions; zero production code edits).
+  - **Merged `agent/dev` base:** `ec43416eaecf5ec09db688a1e77420adb8f59c55` (merge commit `522e366adf106d59221e92ed7428581ad1f9a8b2`, resolving `README.md` only).
+- **CI Run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) (`cce5bff`, `SUCCESS` `4/4`):**
+  - `ubuntu-24.04` (`x86_64`): `88/88`, VM `3/3`, `phase0` `19/19`, `clot-desktop` `0.4.0` built + headless `rc=2`.
+  - `ubuntu-24.04-arm` (`arm64`): `88/88`, VM `3/3`, `phase0` `19/19` (`clot_desktop` lint only; desktop binary not built in CI).
+  - `macos-15` (`arm64` APFS): `88/88`, VM `3/3`, `phase0` `19/19` (`clot_desktop` lint only; desktop binary not built in CI).
+  - `windows-latest` (`x86_64` NTFS): `62/88` (`26/26` exact `$rootAllow` Win32 symlink `ENOSYS`), `phase0` `17/19` (`2/2` exact symlink allowlist), VM `3/3`, non-symlink regression `1/1` (`clot_desktop` lint only; desktop binary not built in CI).
+- **Findings Closed:** `QA-084` reconciled **`CLOSED`**; `QA-069`–`QA-090` all **`CLOSED`** (`QA-085` closed via PR `#13413` `ui.desktop` `.Git` pin `e6c42ddbd582`).
+- **Remaining Merge / Release Blockers (2 native macOS gates — do NOT merge draft PR yet):**
+  1. Live macOS Sequoia screenshot for `27250cc`/`cce5bff` confirming unified toolbar traffic-light clearance at normal (`1140x760`) and minimum (`800x540`) sizes.
+  2. Unresolved Apple M4 10-core `PoolTasks` spin (`85/87`, `937.3% CPU` in 2 concurrent tests — NOT dismissed because `macos-15` CI passed `88/88`). Repro: `BLOOD_THREADS=1 blood test --timeout 120` & `sample <pid> 2`.
+- **Historical note:** Earlier Round 4–5 local-only `[ahead N]` / HTTP `403` push blocks and pending Windows CI notes are resolved and superseded by pushed branch `origin/feature/desktop-gui` and green CI `53087395841`.
+
+### Round 6 Post-Native-Hardware-Verification Fixes (`fde4b4898e9996d821f051fd74eca4eba63a1358`, `QA-091`, 2027-01-01)
+- **Native Hardware Verification of `f5401f3d170e579be8307cab6c4528fe52261461` (Draft PR #5):**
+  - **macOS Sequoia `15.8.3` (Apple M4):** **`QA-091` root cause found** — `sample` proved the apparent M4 `PoolTasks` spin was **NOT** a concurrency bug. The 2 timing-out tests (`desktop_tests.blood` ~line 219 `GUI worker matches CLI core...` and ~line 330 `GUI Phase C share stale-preview...`) called `run_scan(hash: true)` under `std.sys.Host` without isolating `HOME`/`OLLAMA_MODELS`/`HF_HOME`, hashing real `~/.ollama`, `~/.lmstudio`, and `~/.cache/huggingface/hub` model stores (`blood$std.hash.g8`: `12,725/12,918` samples). Re-running with isolated `HOME`/`OLLAMA_MODELS`/`HF_HOME` passed **`88/88` in `13.77s` (`RC=0`)**. Live visual checks: `Toolbar.Unified { sidebar_w: 0.0 }` + flush `52pt` header (`84pt` left pad) cleanly cleared traffic lights (`PASS` at `1512x944`), `QA-090` full-window scrim `PASS`, `(restored)` rollback label `PASS`, all 6 tabs/Light/Dark/CJK/Share/Rollback/Move `PASS`. Quirk: window launched at `1512x944` instead of `1140x760` and ignored scripted resize APIs (upstream `ui.desktop` behavior; `desktop/src/main.blood` passes `initial_size: 1140x760` cleanly).
+  - **Windows `x86_64` (NTFS):** `QA-084` `PASS` (`clot_desktop` `9/9` on NTFS), full suite `62/88` + `17/19` `phase0` (exact symlink allowlist only, `0` unexpected, `0` refused). All Round 5 live visual checks `PASS`: `800x540` intact basenames, `Storage` 11 doctor checks + `runtime_capabilities` + `[warn:malformed_gguf]`, `Settings` `Save Settings Atomically`, `QA-090` scrim, `(restored)` label, Move invalidation + Apply, `WM_CLOSE` `RC=0`.
+  - **Linux GUI Matrix (honest scope):** Linux `x86_64` GUI = **`PASS`** under virtualized `Xvfb :99` + software Vulkan (`llvmpipe`); bare-metal GPU/Wayland Linux `x86_64` and live Linux `arm64` GUI = **`NOT TESTED`** (OrbStack/Kiri runs were headless containers only).
+- **Fixes Landed in `fde4b48` (`desktop/src/{state,views}.blood`, `desktop/tests/desktop_tests.blood`):**
+  1. **`QA-091` (HIGH — `AGENTS.md` §3.3):** Audited `tests/` and `desktop/tests/`; all root `tests/` already isolate via `Env.Empty`, `Env.Test`, or `MemFs`. Wrapped all 5 `std.sys.Host` test blocks in `desktop/tests/desktop_tests.blood` with `provide { std.sys.Env.Empty }` (after `TempDir.with_prefix`), and added Round 6 regression test covering populated synthetic sentinel `HOME` stores under both `Env.Empty` and isolated `Env.Test`.
+  2. **Stale Preview Banner Clearing (LOW):** Clear stale `"Move dry-run preview ready..."` / `"Share dry-run preview ready..."` banners when inputs/options/selection/clear invalidate an active preview (preserving unrelated notices when no preview is active).
+  3. **Duplicates Hard-Link Badge (LOW):** Added `duplicate_member_role` using `FileIdentity.key()` (`Option<FileIdKey>`) to label members sharing a physical inode with an earlier entry in a `DUPLICATE` group as `[hard-linked]` instead of `[duplicate copy]` (display only; dedup/savings math untouched).
+  4. **Non-Models Path Separators (LOW):** Applied `normalize_display_path` on displayed paths across `Duplicates`, `Storage & Health`, `Share / Move`, and `Rollback` tabs (plus `format_scan_diagnostic_for`).
+- **Verification Gate Results (`x86_64-unknown-linux-gnu`, `blood 0.0.25 #e480e909`, `BLOOD_DB="$HOME/.cache/blood-builder"`):**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`7` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, **`ok: 0 lint findings`**
+  - `blood test --timeout 120` -> **`rc=0`**, **`ok listed=0 picked=89 executed=80 passed=89 failed=0 skipped=0 refused=0 cached=9`**
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, **`ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`**
+  - Fake populated `HOME` sentinel run (`HOME`, `OLLAMA_MODELS`, `LMSTUDIO_MODELS_DIR`, `HF_HOME`, `HUGGINGFACE_HUB_CACHE`, `LLAMA_CACHE` pointed at sentinel dirs, `XDG_CACHE_HOME` at real Blood cache) -> **`rc=0`**, **`10/10` passed**, **`0` sentinel `atime` changes**
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, **`19/19` passed** (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.7M` (`0.3.2`, `ldd`: `libc.so.6` only)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.4M` (`0.4.0`), headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`**.
+- **Draft PR #5 Note:** Superseded by docs commit `2c99959` (QA §39 **`PASS`**, CI `53133852302`/`53133857545` `4/4` green) — see final sign-off section below.
+
+### Round 6 Final Sign-Off — QA §39 `PASS` & Bare-Metal Linux `x86_64` Hardware Verification (`2c99959`, 2027-01-01)
+- **QA Round 6 §39 Verdict (`origin/agent/qa` @ `62f113cf100c405d9e9ed75b760dd6db5986b5f5`, lineage `4760884` §38 / `6254d4e` §37):** **`PASS`** — `QA-069`–`QA-091` all **`CLOSED`**.
+- **CI Runs on `2c9995916ef9c8996cf196df68abfb086c53b486`:**
+  - Push [`53133852302`](https://github.com/LegioN2004/Clot/actions/runs/53133852302) & PR #5 [`53133857545`](https://github.com/LegioN2004/Clot/actions/runs/53133857545): both **`success` `4/4`**.
+  - Linux `x86_64`, Linux `arm64`, macOS `arm64`: `89/89`.
+  - Windows `x86_64`: `63/89` + `17/19` `phase0` exact symlink allowlist, `0` `clot_desktop`/`QA-091` failures.
+- **Bare-Metal Linux `x86_64` Hardware Test (`2c9995916ef9c8996cf196df68abfb086c53b486`):**
+  - **Host:** EndeavourOS (`2026.08.15`), Linux `6.18.67-1-lts`, `x86_64`, 8 vCPUs, 13 GiB RAM, KDE Plasma (KWin Wayland `1366x768@60.06`, scale `1x`), **hardware AMD Radeon Vega 8 Graphics (`RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`)**, `clang 23.1.7`, `wayland-client 1.26.0`, `xcb 1.17.0`, `xkbcommon 1.13.3`, rootless `wgpu-native v29.0.1.1` + `wgpu-clang` wrapper (confirmed `WGPU_NATIVE_DIR` alone does not suffice on Blood `0.0.25`), `Noto Sans CJK JP/HK/KR/SC` installed.
+  - **`BUILD PASS`:** `blood pkg fetch` 12 deps, `load`, `check`, `lint`, `89/89`, `3/3` VM, `19/19` `phase0`, `clot` `0.3.2` `libc.so.6` only, `clot-desktop` `0.4.0` `3.5M` linked to `libwgpu_native.so`/Wayland/XCB/xkbcommon.
+  - **`LAUNCH PASS` (both backends):**
+    - Native Wayland (`WAYLAND_DISPLAY=wayland-1`): `0` stdout/stderr, `5.9–10.9%` CPU, `187–197 MiB` RSS.
+    - X11/XWayland fallback (`WAYLAND_DISPLAY="" DISPLAY=:1`): `1140x740`, min hints `780x520`, `0` stdout/stderr, `9.3%` CPU, `187 MiB` RSS.
+    - Visual checks: fresh onboarding, CLI-populated library (`broken.gguf` `malformed` badge, `PARTIAL 1 scan diagnostic(s)`), descenders `gjpqy`, and `780px` min width all **`PASS`**.
+  - **`INTERACTIVE`:** Synthetic `xdotool` clicks blocked by KDE Plasma Wayland Remote Control permission dialog (not bypassed); click-driven Linux flows covered by `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py` `rc=0`).
+  - **Verified upstream Blood `pkg/ui` `0.0.25` limitations (not Clot bugs):** (1) Linux CJK tofu `□□□` (`linux/text_linux.c:207-209`), (2) X11 legacy `WM_NAME(STRING)` mojibake (`linux/x11_linux.c:1203,1692`; modern WMs display `—` via `_NET_WM_NAME`), (3) generic `W`/`X` window icon (no `.desktop` entry / app icon packaged in `v0.4.0`). See `docs/BLOOD-RESEARCH.md` §5.5.
+- **Final Pre-Merge Milestone Status:** Ready to merge PR #5 into `agent/dev` (as directed by user) — **NOT yet merged inside this commit**, no release tag created (latest release remains `v0.3.2`).
+- **Remaining `NOT TESTED`:** Live Linux `arm64` GUI, `x86_64-apple-darwin`, manual macOS `800x540` resize, interactive KDE Wayland clicks.
+

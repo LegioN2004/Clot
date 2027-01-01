@@ -51,9 +51,35 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 
 ---
 
+## Fast Build & Run Times (Verified CI Benchmarks)
+
+Zero caches. Fresh runners. Toolchain downloaded from scratch. Clot still builds, lints, tests, and smoke-checks across **4 platforms** faster than most projects finish `npm install`.
+
+**Official `v0.3.2` tag CI run [`52790512101`](https://github.com/LegioN2004/Clot/actions/runs/52790512101)** (`f33d291`, standalone `clot` CLI, cold GitHub-hosted runners):
+
+| Platform | Total Job | Install Blood `0.0.25` | Load + Check + Lint | Tests + VM | `phase0` | `--opt 3` Build + Smoke |
+|---|---:|---:|---:|---:|---:|---:|
+| **Linux `x86_64`** (`ubuntu-24.04`) | **`46s`** | `2s` | `3s` | `22s` | `3s` | **`12s`** |
+| **Linux `arm64`** (`ubuntu-24.04-arm`) | **`51s`** | `3s` | `3s` | `21s` | `5s` | **`15s`** |
+| **macOS `arm64`** (`macos-15` APFS) | **`1m21s`** | `2s` | `4s` | `40s` | `13s` | **`13s`** |
+| **Windows `x86_64`** (`windows-latest` NTFS) | **`1m53s`** | `4s` | `5s` | `11s` *(VM + reg)* | — *(49s full suite)* | **`27s`** *(incl. NTFS battery)* |
+
+_Push CI run [`52785099378`](https://github.com/LegioN2004/Clot/actions/runs/52785099378) (`f33d291`) was even snappier: **`39s`** Linux `arm64`, **`43s`** Linux `x86_64` (both **`10s`** release build + smoke), and **`1m19s`** macOS `arm64` (`16s` build + smoke; Windows `2m11s`, `31s` build + NTFS smoke). On `feature/desktop-gui`, CI run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) (`cce5bff`, **4/4 green**) lints `clot_desktop` across all 4 platforms and builds/headless-smoke-tests `clot-desktop` (`rc=2`) on `ubuntu-24.04` (`linux-x86_64`); CI does not build or launch the desktop binary on `ubuntu-24.04-arm`, `macos-15`, or `windows-latest`._
+
+**Binary Footprint & Runtime Highlights** (see [`docs/PROGRESS.md`](docs/PROGRESS.md) for full methodology and `tmpfs` caveats):
+
+- **Release CLI binary (`target/clot` `0.3.2`, Linux `x86_64`):** **`2.60 MiB`** (`2,726,304` B) — links `libc.so.6` only (zero GUI deps, zero external `pkg/*` deps, zero FFI).
+- **Startup latency (`v0.1.x` WSL2 Ryzen 5 3500U, `tmpfs`, 20 runs):** `--version` median **`1.48 ms`**, `list --json` (`10` entries) median **`1.88 ms`**.
+- **Large-file & memory behavior (`v0.1.x` WSL2, `tmpfs`):** sparse `2 GiB` GGUF `inspect --json` in **`3.49 ms`** / **`3.69 MiB`** peak RSS (`1,120 B` parsed); streaming `512 MiB` hash in **`4.52 MiB`** peak RSS (`1 MiB` constant buffer).
+- **Throughput (`blood bench -O3`, `v0.3.0` WSL2, `tmpfs`):** `XXH64` **`12,559.8 MB/s`**, `BLAKE3` **`1,835.1 MB/s`**, `SHA-256` **`1,711.7 MB/s`**, `GGUF parse` **`503.3 MB/s`**.
+
+> **TODO — Local Maintainer Benchmarks:** Non-CI local build times, binary sizes, and runtime benchmarks are tracked in [Issue #4](https://github.com/LegioN2004/Clot/issues/4) and will be added here once collected on the maintainer's hardware.
+
+---
+
 ## Prerequisites & Build Instructions
 
-Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required.
+Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `workspace.blood` and `phase0/package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required for the CLI.
 
 ```sh
 # Ensure Blood 0.0.25 is on PATH
@@ -76,6 +102,44 @@ blood build clot.main --release --opt 3 -o target/clot
 ```
 
 _(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)_
+
+### Native Desktop GUI (`v0.4.0` — `feature/desktop-gui`, Blood UI)
+
+`desktop/` (`clot_desktop` -> `clot-desktop`) uses Blood's first-party UI library (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`, locked in `package.lock` under `ADR-011`) and shares the exact same Blood core (`clot`) via root `workspace.blood`. The `clot` CLI stays **100% zero-FFI and zero-GUI** (`ldd target/clot` links only `libc.so.6`).
+
+```sh
+# Fresh checkout: fetch locked first-party Blood UI dependencies first
+blood pkg fetch
+
+# Build the native desktop binary (requires platform GUI deps below)
+# Linux rootless wgpu-native v29.0.1.1 (no /usr/local write required; Blood 0.0.25 trusts $prefix/include
+# when the clang wrapper sits inside $prefix/bin/ — upstream docs PR #13452):
+#   Download wgpu-linux-x86_64-release.zip (v29.0.1.1, SHA-256:
+#   95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a) into $HOME/.local/wgpu-native
+#   Create $HOME/.local/wgpu-native/bin/wgpu-clang (no .sh suffix):
+#     #!/bin/sh
+#     prefix="$HOME/.local/wgpu-native"
+#     exec clang-19 -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+#   chmod +x "$HOME/.local/wgpu-native/bin/wgpu-clang"
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop
+
+# Inspect CLI options or run isolated against synthetic/custom config & index paths:
+./target/clot-desktop --help
+./target/clot-desktop --version
+./target/clot-desktop --config /path/to/config.json --index /path/to/index.json
+
+# Run full workspace checks & headless GUI + core tests (no display/GPU required)
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood check
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood lint clot_desktop
+BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood test --timeout 120
+```
+
+| Platform                                              | Runtime / Build Deps                                                                                                                                                                                                                                                                                                                                                                                           | Status (code `27250cc` / tests & CI `cce5bff`, run [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) `4/4` green)                                                                                                                                                                                                             |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux `x86_64` (`Xvfb :99` + `llvmpipe` / CI)         | `clang-19+`, `mesa-vulkan-drivers`, rootless `wgpu-native` `v29.0.1.1` via `$prefix/bin/wgpu-clang`, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig/DBus. Note: `ui.desktop` folder picker returns `Unsupported` on Linux (path input fallback provided), Blood UI `0.0.25` has no text clipboard API (manual selectable copy field provided), and `FieldSpec` has no Enter/submit callback (`inspect_path` uses the Inspect button). | **`PASS`** — CI `53087395841` (`88/88`, VM `3/3`, `phase0` `19/19`, `clot-desktop` `0.4.0` headless `rc=2`); QA §37 (`6254d4e` on `27250cc`) **`BUILD/LAUNCH/INTERACTIVE PASS`**, `QA-069`–`QA-090` all `CLOSED`. Native desktop GPU/Wayland: `NOT TESTED`.                                                                                                  |
+| Linux `arm64` (`ubuntu-24.04-arm`)                    | Same as above + `libwgpu_native.so` on rpath/linker path                                                                                                                                                                                                                                                                                                                                                       | **CLI & tests `PASS`** (CI `53087395841`: `88/88`, `phase0` `19/19`, `clot_desktop` lint only). Desktop binary build/launch: **`NOT TESTED`** in CI.                                                                                                                                                                                                       |
+| macOS `arm64` (`macos-15` APFS / Sequoia `15.8.3` M4) | Xcode CLT 16.3+ (AppKit/Metal/CoreText; native folder picker supported)                                                                                                                                                                                                                                                                                                                                        | **`BLOCKED` (2 release gates)** — CI `53087395841` `88/88` (`clot_desktop` lint only; binary not built in CI). Earlier M4 native launch/AX E2E passed, but merge/release is held on: (1) **live screenshot for `27250cc`/`cce5bff`** confirming unified toolbar traffic-light clearance at normal (`1140x760`) & minimum (`800x540`) sizes; (2) **unresolved M4 10-core `PoolTasks` spin** (`85/87`, `937.3% CPU`). |
+| Windows `x86_64` (`windows-latest` NTFS / Clang 23)   | Experimental Blood UI (Win32/DComp/D3D12/DirectWrite; native folder picker supported)                                                                                                                                                                                                                                                                                                                          | **`QA-084` & `QA-085` `CLOSED`** — CI `53087395841` `62/88` (`26/26` exact `$rootAllow` symlink `ENOSYS`), `phase0` `17/19` (`2/2` exact allowlist), `clot_desktop` lint `0` findings (`ui.desktop` pinned via `.Git` to PR `#13413` `e6c42ddbd582`). Prior Clang `23.1.7` native `clot-desktop.exe` built/launched; CI does not build/launch desktop binary. Interactive GUI QA: `NOT TESTED`. |
 
 ---
 
@@ -314,14 +378,14 @@ Example `config.json` (`schema_version: 1`):
 
 ## Documentation Index
 
-| Document                                           | Purpose                                                                                                                                                                    |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`AGENTS.md`](AGENTS.md)                           | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map                                                                                 |
-| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)     | Traceability matrix mapping requirements (`R1`–`R4`) and acceptance criteria to code and tests                                                                             |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)     | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, and `share`/`rollback`/`move` protocol design                                               |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & gap audit: `v0.1.0`–`v0.1.x` Read-Only Core, `v0.2.0` (`share`/`rollback`/`move`), `v0.3.0`–`v0.3.2` extended formats & 4-platform CI, and `v0.4.0+` |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-009`, plus proposed `ADR-010` for Issue #3)                                                                         |
-| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19) and cross-architecture target findings                                                                                       |
-| [`docs/LEARNING.md`](docs/LEARNING.md)             | Educational Blood & systems-programming guide grounded in Clot's implementation                                                                                            |
-| [`docs/PROGRESS.md`](docs/PROGRESS.md)             | Milestone & baseline benchmark log                                                                                                                                         |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md)               | External QA & security handoff checklist (latest release: `v0.3.2` `f33d291`, §30 **`PASS`**; `ADR-010` proposed)                                                          |
+| Document                                           | Purpose                                                                                                                                                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`AGENTS.md`](AGENTS.md)                           | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map                                                                                         |
+| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)     | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests                                                                 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)     | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8)                                   |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & backlog: `v0.1.0`–`v0.3.2` shipped, `v0.4.0` Native Desktop GUI (`feature/desktop-gui`), and deferred `v0.5.0+` items                                        |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-011`, incl. proposed `ADR-010` for Issue #3 and `ADR-011` Blood UI exception)                                               |
+| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A Blood UI findings (§5)                                                                      |
+| [`docs/LEARNING.md`](docs/LEARNING.md)             | Educational Blood & systems-programming guide grounded in Clot's implementation                                                                                                    |
+| [`docs/PROGRESS.md`](docs/PROGRESS.md)             | Milestone & baseline benchmark log                                                                                                                                                 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md)               | External QA & security handoff checklist (released `v0.3.2` `f33d291` §30 **`PASS`**; `v0.4.0` `27250cc`/`cce5bff` CI `53087395841` `4/4` green, `BLOCKED` on 2 native macOS gates) |

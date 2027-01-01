@@ -308,3 +308,38 @@ If approved, replace subprocess execution inside `StorageInfo.Host` with a singl
 - **Positive:** Eliminates all runtime subprocess spawning (`df`, `powershell.exe`, `pwsh`); drops `.Process` capability (stronger least-privilege security posture); cuts Windows capacity query latency by ~1000×; fixes UNC, `\\?\`, and NTFS mounted-folder volume reporting; preserves 100% offline reproducible builds and `StorageInfo.Fixed` test isolation.
 - **Negative:** Relaxes the strict zero-FFI rule with one ~45-line C11 source file (`native/clot_fs_space.c`) requiring C-level audit on review (mitigated by single-symbol scope, zero heap allocation, strict `-Wall -Wextra -Werror`, and zero third-party deps).
 
+---
+
+## ADR-011: Native Desktop GUI Using Blood First-Party UI Library (`v0.4.0`) — Narrowly Scoped Frontend Dependency & FFI Exception
+
+**Status:** Accepted (`feature/desktop-gui`, superseding planning-only GUI notes; defers `ADR-010` / Issue #3 after `v0.4.0`)  
+**Date:** 2026-12-30  
+**Target Milestone:** `v0.4.0` — "Native Desktop GUI — Blood UI"
+
+### Context
+- Clot `v0.3.2` (`e69bea5`) delivers a verified single-binary CLI (`clot`) across Linux `x86_64`/`arm64`, macOS `arm64`, and Windows `x86_64`.
+- The user authorized native desktop GUI implementation using Blood's own first-party UI library (`pkg/ui` and companions) and explicitly prohibited Electron, Tauri, web apps, local servers, terminal UIs, or foreign-language GUI rewrites.
+- `blood pkg add` dry-run checks on Blood `0.0.25` confirmed `ui`, `ui.app`, and `ui.desktop` resolve directly at pinned revision `427981f4d5a5` (`package.lock` verified `12` dependencies) — **no compiler upgrade required**.
+- Blood's `pkg add --path` forbids `..` references outside a package root, so sharing live source between `clot` and `clot-desktop` uses a root `workspace.blood` (`members: [".", "desktop"]`, `toolchain: "0.0.25"`).
+
+### Decision
+1. **Separate workspace member (`desktop/` -> `clot-desktop`):**
+   - Root `package.blood` (`clot` CLI) retains **zero `pkg/*` dependencies and zero FFI**, and its compiled binary links **zero** graphics, Wayland, X11, HarfBuzz, FreeType, DBus, or `wgpu-native` libraries (`ldd target/clot` shows only `libc.so.6`).
+   - `desktop/package.blood` (`clot_desktop`, entry `clot_desktop.main`) depends on workspace sibling `clot` (shared core) plus only Blood's first-party UI packages: `ui` (`allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]`), `ui.app` (`allow_ffi: true`), `ui.desktop` (`allow_ffi: true`), `ui.tokens`, and `motion` — all pinned via `workspace.blood` (`toolchain: "0.0.25"`) and `package.lock`.
+2. **Narrowly scoped exception boundary:**
+   - Authorizes only the packages listed above, their documented native platform/rendering dependencies (`wgpu-native` v29, Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, DBus on Linux; AppKit/Metal/CoreText on macOS; Win32/D3D12/DirectWrite on Windows), and their required FFI/callbacks.
+   - Does **not** authorize unrelated `pkg/*` packages, foreign-language GUI code, or relaxing `clot` core restrictions.
+3. **Shared core, zero CLI scraping:**
+   - `clot-desktop` invokes typed functions from `clot.{index,discover,dedup,gguf,formats,ops,migrate,fs,model}` directly in background worker tasks and never parses human-readable CLI stdout.
+4. **Platform-honest desktop integration (`ui.desktop`):**
+   - `ui.desktop` provides native folder pickers on macOS and Windows, and returns `Error.Unsupported` on Linux (`desktop_stub.c`). `clot-desktop` degrades gracefully on Linux with an explicit path input + status note rather than faking a native dialog or bundling external dialog binaries.
+5. **Safe shutdown & mutation protocol:**
+   - Uses `ui.app.Runner` (`ClosePolicy.Ask` + `QuitPolicy.Ask` + `Shell.on_close` + `Shell.on_quit`) so closing or quitting during a running mutation never abandons unsafe partial work; read-only operations poll cooperative cancellation flags (`Shared<Mutex<WorkerSlot>>`) between worker phases, and the event loop breaks immediately returning `2` when `runner.open_error_count() > 0`.
+6. **Headless testing + native verification:**
+   - UI state transitions, action dispatch, worker integration, virtualization (`ui.VList`), keyboard/focus, and `ui.lint_layout` run natively in `blood test` via `ui.Scene` + `ui.FakeShell` + `ui.OutlineText`, complemented by Linux `clang-19` build/exit verification. Note: `ui` `0.0.25` exposes file/PNG clipboard helpers only (no text clipboard API), so copy actions show a manual selectable field. Real interactive Linux (with `/usr/local` `wgpu-native` v29), macOS, and Windows desktop testing must be recorded separately without inferring cross-OS pass status.
+
+### Consequences
+- **Positive:** 100% Blood application and GUI code; shared safety/guardrail/WAL core; `clot` CLI stays strictly zero-FFI and headless-buildable; exact reproducible dependency lock (`package.lock`).
+- **Negative:** Root `workspace.blood` requires `toolchain` moved out of root `package.blood`, and Linux native GUI builds require `clang-19`, `wgpu-native` v29, and X11/Wayland/text dev packages (macOS/Windows interactive verification remains external).
+
+

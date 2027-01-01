@@ -787,6 +787,17 @@ pub fn share_exit_code(res: clot.model.ShareResult) -> u8 {
     if res.failed_count > 0 { 1 } else { 0 }
 }
 
+priv fn charge_saved_bytes(
+    mut counted: Set<clot.model.FileIdKey>,
+    id: clot.model.FileIdentity,
+    size_bytes: u64,
+) -> u64 {
+    match id.key() {
+        .Some(k) => if counted.insert(k) { size_bytes } else { 0 }
+        .None => size_bytes
+    }
+}
+
 pub fn run_share(
     options: ShareOptions,
     global: clot.ops.GlobalOptions,
@@ -840,6 +851,9 @@ pub fn run_share(
     let skipped_count: u64 = 0
     let failed_count: u64 = 0
     let total_saved_bytes: u64 = 0
+    // Deduplicate logical_upper_bound savings per source inode so hard-linked duplicate paths
+    // inside the same BLAKE3 group are not double-counted (QA-089).
+    let counted_src_ids: Set<clot.model.FileIdKey> = Set.new()
     let updated_paths: Vec<str> = []
     let seq: u64 = 0
     let hash_buf = std.bytes.Bytes.with_capacity(clot.hash.CHUNK_SIZE)
@@ -1054,7 +1068,8 @@ pub fn run_share(
             let method = if options.symlink { "symlink" } else { "hardlink" }
             if is_dry_run {
                 planned_count += 1
-                total_saved_bytes = total_saved_bytes.saturating_add(grp.size_bytes)
+                let action_saved = charge_saved_bytes(mut counted_src_ids, dup.identity, grp.size_bytes)
+                total_saved_bytes = total_saved_bytes.saturating_add(action_saved)
                 actions.push(clot.model.ShareAction {
                     group_blake3: grp.blake3.clone(),
                     canonical_path: canon.path.clone(),
@@ -1063,7 +1078,7 @@ pub fn run_share(
                     duplicate_engine: dup.engine,
                     method,
                     size_bytes: grp.size_bytes,
-                    saved_bytes: grp.size_bytes,
+                    saved_bytes: action_saved,
                     status: "planned",
                     reason: "dry-run (pass --apply or --yes to execute)",
                     warning: warn_msg,
@@ -1605,7 +1620,8 @@ pub fn run_share(
             }
 
             applied_count += 1
-            total_saved_bytes = total_saved_bytes.saturating_add(grp.size_bytes)
+            let action_saved = charge_saved_bytes(mut counted_src_ids, dup.identity, grp.size_bytes)
+            total_saved_bytes = total_saved_bytes.saturating_add(action_saved)
             tx_ids.push(tx_id.clone())
             if !updated_paths.contains(canon.path) {
                 updated_paths.push(canon.path.clone())
@@ -1619,7 +1635,7 @@ pub fn run_share(
                 duplicate_engine: dup.engine,
                 method,
                 size_bytes: grp.size_bytes,
-                saved_bytes: grp.size_bytes,
+                saved_bytes: action_saved,
                 tx_id,
                 backup_path,
                 backup_removed: final_backup_removed,
@@ -2901,3 +2917,67 @@ pub fn format_move_human(res: clot.model.MoveResult) -> str {
     }
     out
 }
+
+/// Summary row for rollback WAL listing (surfaces corrupt files without crashing).
+@derive(Eq, Show)
+pub struct RollbackListEntry {
+    pub file_name: str
+    pub tx: Option<clot.model.RollbackTx>
+    pub error: Option<str>
+}
+
+/// List recorded rollback WAL transactions adjacent to the active index path,
+/// sorted newest-first by `created_at_ns`.
+pub fn list_rollback_txs(
+    global: clot.ops.GlobalOptions,
+) -> Vec<RollbackListEntry> needs { std.sys.Fs, std.sys.Env } fails { clot.model.ClotError } {
+    clot.ops.validate_non_empty_global(global)?
+    let index_path = clot.index.resolve_index_path(global.index)
+    let rollback_dir = resolve_rollback_dir(index_path)
+    let out: Vec<RollbackListEntry> = []
+    let listing_res = try std.sys.Fs.list(rollback_dir)
+    let .Ok(entries) = listing_res else {
+        match listing_res {
+            .Err(std.sys.IoError { kind, path: ep }) => {
+                if kind is .NotFound {
+                    return out
+                }
+                fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, rollback_dir)
+            }
+            .Ok(_) => return out
+        }
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".json") {
+            continue
+        }
+        let stem: view str = name[0..(name.len() - 5)]
+        let tx_res = try load_rollback_tx(rollback_dir, stem.to_owned())
+        match tx_res {
+            .Ok(tx) => out.push(RollbackListEntry {
+                file_name: name.clone(),
+                tx: .Some(tx),
+                error: .None,
+            }),
+            .Err(e) => out.push(RollbackListEntry {
+                file_name: name.clone(),
+                tx: .None,
+                error: .Some(clot.model.ClotError.message(e)),
+            }),
+        }
+    }
+    out.sort_by { a, b =>
+        let ta: i64 = match a.tx { .Some(t) => t.created_at_ns, .None => 0 }
+        let tb: i64 = match b.tx { .Some(t) => t.created_at_ns, .None => 0 }
+        if ta > tb {
+            std.Ordering.Less
+        } else if ta < tb {
+            std.Ordering.Greater
+        } else {
+            a.file_name.cmp(b.file_name)
+        }
+    }
+    out
+}
+

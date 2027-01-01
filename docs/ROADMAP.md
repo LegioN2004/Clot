@@ -6,37 +6,38 @@ Clot follows a strict **safety-first, QA-gated release progression**. Core logic
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **Shipped `v0.3.2` (`f33d291`, `PASS` across 4 platforms) — `v0.4.0+` Planning (`ADR-010` Proposed)**  
-> `v0.1.x` read-only core passed final QA (`3951b94`, `2f318e5`). `v0.2.0` + `v0.3.0` shipped as immutable tag **`v0.3.0`** (`a238f7c`, QA §26). Post-rename `QA-062`–`QA-068` shipped in **`v0.3.1`** (`b27d13b`, QA §29 **`PASS`** including native Windows NTFS `101 PASS, 0 FAIL, 2 BLOCKED`). `0.3.2` metadata alignment, `actions/checkout@v7` (`node24`), `QA-048` resolution (`ADR-009`), and docs sync shipped as **`v0.3.2`** (`f33d291`, `origin/agent/qa` @ `65fcaea` §30 **`PASS`**, CI run `52785099378`). Next: review proposed **`ADR-010`** ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)).
+> **Active Milestone:** **`v0.4.0` — "Native Desktop GUI — Blood UI" (`feature/desktop-gui`, QA §39 `PASS` on `2c99959` @ `62f113c`; CI `53133852302`/`53133857545` `4/4` green; Draft PR #5 ready to merge into `agent/dev` — NOT yet merged/tagged)**  
+> **Shipped Baseline:** **`v0.3.2`** (`f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`** across all 4 CI platforms; `v0.3.0` @ `a238f7c`, `v0.3.1` @ `b27d13b`, `v0.3.2` @ `f33d291`).  
+> **`v0.4.0` Rationale:** `v0.4.0` is unreleased (highest tag is `v0.3.2`) and supersedes planning-only GUI notes. Unfinished workstreams (resumable downloads, user-facing inference benchmarks, `QA-024` CoW extent accounting, Issue #3 subprocess replacement / `ADR-010`, and Blood `v0.0.29+` migration) are **deferred to `v0.5.0+`** with all requirements and acceptance criteria preserved below.
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.
    - *(Historical note: `QA-023` macOS Sequoia + real Ollama `0.40.17` passed in `origin/agent/qa` @ `2f318e5` §13.)*
 2. **Scope Clarifications ("Deferred Deduplication" & "Deferred Benchmarks"):**
-   - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `clot share` and `clot rollback`). **Read-only duplicate detection** (`clot duplicates`, hard-link collapse via `FileIdentity`, XXH64 prefilter, and full streaming BLAKE3 verification) remains **active and in scope** in `v0.1.0` / `v0.1.x`.
-   - **"Deferred benchmarks"** refers strictly to future **user-facing model inference-benchmarking features** (`v0.3.0+`). **Development performance benchmarks** (`blood bench` over `tests/bench_tests.blood` and `./scripts/bench.sh`) remain **active and required** for `v0.1.x` and all subsequent releases.
-3. **Hard Gate on Mutating `v0.2.0+` Features (Historical — Satisfied for `v0.2.0`):**
-   - `clot share`, `clot rollback`, and `clot move` remained gated until `v0.1.x` passed QA and `QA-023`; future mutating features (resumable downloads and inference benchmarks) remain deferred behind dedicated ADRs.
+   - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `clot share` and `clot rollback`, now shipped in `v0.3.x`). **Read-only duplicate detection** (`clot duplicates`) shipped in `v0.1.0` / `v0.1.x`.
+   - **"Deferred benchmarks"** refers strictly to future **user-facing model inference-benchmarking features** (`v0.4.0+` backlog). **Development performance benchmarks** (`blood bench` over `tests/bench_tests.blood` and `./scripts/bench.sh`) remain active.
+3. **Narrowly Scoped Blood UI Frontend Exception (`ADR-011`):**
+   - Root `clot` CLI (`package.blood`) stays **100% `std`-only, zero external `pkg/*` dependencies, zero FFI**, and builds/runs with zero GUI packages or display server.
+   - Separate `desktop/` package (`clot-desktop`) is authorized to depend solely on Blood's first-party UI packages (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), their documented native rendering/platform dependencies, and the FFI/callbacks they require.
 
 ---
 
-## Specification Gap Audit Summary (`agent/dev` `63a14b2` vs. Full Product Specification)
-
-Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/REQUIREMENTS.md`, and `docs/ARCHITECTURE.md`:
+## Specification Gap Audit Summary (`feature/desktop-gui` @ `e69bea5`)
 
 | Category | Capability / Item | Status | Target Phase | Release Gate / Dependency |
 |---|---|---|---|---|
-| **Core read-only engine** | 5-engine discovery, GGUF v1–v3 parser + memory estimator, 5-stage read-only dedup (`duplicates`), atomic `write_durable` index, 7 CLI commands, `FaultFs`/`SimFs`/`Tape` | Implemented (`v0.1.0`, `QA-001`–`QA-029` + `5c9976a`–`63a14b2`) | **Phase 1: `v0.1.0`** | Complete |
+| **Core read-only engine** | 5-engine discovery, GGUF v1–v3 parser + memory estimator, 5-stage read-only dedup (`duplicates`), atomic `write_durable` index, 7 CLI commands, `FaultFs`/`SimFs`/`Tape` | Complete (`v0.1.0`–`v0.3.2`) | **Phase 1: `v0.1.0`** | Complete |
 | **`v0.1.x` QA follow-up** | `QA-030`–`QA-034`, `PERF-1`, `OBS-1` | Complete (`agent/dev` `3951b94`, `origin/agent/qa` `7a9f49f` PASS) | **Phase 1.5: `v0.1.x`** | Complete |
-| **Real-host macOS check** | `QA-023` smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17` (`manifests-v2/`) | **PASS** (user-supplied gate recorded in `origin/agent/qa` `2f318e5` §13) | **Phase 1.5: `v0.1.x`** | Complete |
-| **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Investigated: Blood `0.0.25` `std.sys.Stat` lacks `st_blocks`/APFS/FIEMAP (`ADR-008`); retains `logical_upper_bound` | **Phase 2 / `v0.4.0+`** | Deferred until upstream `std` or approved FFI ADR |
-| **Mutating deduplication** | `clot share` (`--dry-run` default, `--apply`/`--yes`, `FileIdentity.dev` + `EXDEV`/`EMLINK`/`protected_hardlinks`, Ollama/HF read-only guardrails, BLAKE3/SHA-256 verification, pre-mutation rollback WAL + `--keep-backup`/`--prune-backup`) and `clot rollback <tx_id>` | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 2: `v0.2.0`** | Complete |
-| **Model migration** | `clot move` (same-FS non-clobbering `link_os`+`remove_os`, `--force`, `EXDEV` 2-phase copy+re-read-verify+commit, `StorageInfo` capacity gate, `FileChangedMidScan` gate, atomic llama.cpp split-shard group moves) | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 2: `v0.2.0`** | Complete |
-| **Extended format inspectors** | Read-only Safetensors JSON header parser (`QA-048` trailing binary bytes documented accepted/ignored), ONNX protobuf header summary, MLX config/weight inspection, and split-shard GGUF aggregation in `inspect` | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
-| **Config & watch ergonomics** | `clot config` (`init`, `show`, `add-dir`, `validate` via `write_durable`); `scan --watch` / `verify --watch` incremental refresh | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
-| **Native disk-space API (Issue #3)** | Replace `df -Pk --` / PowerShell `[System.IO.DriveInfo]` subprocesses with native Blood `std` API or scoped C11 shim FFI (`statvfs` / `GetDiskFreeSpaceExW`) | **`ADR-010` Proposed** ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)); Blood `v0.0.28` still lacks native API | **`v0.4.0+`** | Explicit approval of `ADR-010` (or upstream `std`) |
-| **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred (HTTP/TLS client over raw `std.sys.Net` + unaudited `std.crypto` and inference runner boundary require dedicated ADRs; dev benchmarks remain active) | **`v0.4.0+`** | Dedicated ADRs + audited crypto |
-| **Cross-arch CI & Blood `1.0`** | Automated CI for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; Blood `1.0` & `std.hash.Blake3` / `std.crypto.Sha256` audit re-evaluation | **4-platform CI green** (`.github/workflows/ci.yml`, `v0.3.2` run `52785099378`, `actions/checkout@v7`); Windows symlink tests (`26` root + `2` `phase0`) gated by strict `ENOSYS` allowlist pending upstream Blood Win32 symlink support | **`v0.3.x` / `v0.4.0+`** | Upstream Blood `1.0` / Win32 symlink support |
+| **Real-host macOS check** | `QA-023` smoke check on macOS Sequoia (`aarch64-apple-darwin`) against real Ollama `0.40.17` (`manifests-v2/`) | **PASS** (`origin/agent/qa` `2f318e5` §13) | **Phase 1.5: `v0.1.x`** | Complete |
+| **Mutating deduplication** | `clot share` & `clot rollback <tx_id>` | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 2: `v0.2.0`** | Complete |
+| **Model migration** | `clot move` (same-FS + `EXDEV` 2-phase + split-shard atomicity) | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 2: `v0.2.0`** | Complete |
+| **Extended format inspectors** | Safetensors (`QA-048` accepted/ignored), ONNX, MLX/package, split-shard GGUF | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
+| **Config & watch ergonomics** | `clot config` (`init`, `show`, `add-dir`, `validate`); `scan --watch` / `verify --watch` | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
+| **Native Desktop GUI — Blood UI** | Separate `clot-desktop` binary over shared Blood core using Blood's `pkg/ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`: Phase A prototype, Phase B read-only workflows (Models, Details, Duplicates, Storage & Health, Settings), Phase C safe `share`/`move`/`rollback` + cancellation & shutdown | **QA §39 `PASS` (`62f113c`)** — CI `53133852302`/`53133857545` `4/4`; bare-metal Linux `x86_64` AMD Vega 8 Wayland+XWayland, macOS Sequoia M4, Windows NTFS `PASS` | **Phase 4: `v0.4.0`** | Ready to merge PR #5 into `agent/dev` (not yet merged/tagged) |
+| **Native disk-space API (Issue #3)** | Replace `df -Pk --` / PowerShell `[System.IO.DriveInfo]` subprocesses with native Blood `std` API or scoped C11 shim FFI (`statvfs` / `GetDiskFreeSpaceExW`) | Deferred backlog (`ADR-010` `Proposed`, [Issue #3](https://github.com/LegioN2004/Clot/issues/3)) | **Backlog (`v0.5.0+`)** | Post-GUI; explicit approval of `ADR-010` (or upstream `std`) |
+| **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Deferred backlog (`ADR-008`; retains `logical_upper_bound`) | **Backlog (`v0.5.0+`)** | Post-GUI; upstream `std` or approved FFI ADR |
+| **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred backlog (`ADR-009`) | **Backlog (`v0.5.0+`)** | Post-GUI; dedicated ADRs + audited crypto |
+| **Cross-arch CI & Blood `1.0`** | Automated CI for 4 platforms; Blood upgrades beyond `0.0.25` (Win32 symlink, native `macos-x86_64`, crypto audit) | **4-platform CI green** (`v0.3.2` `52785099378`; `feature/desktop-gui` `53133852302`/`53133857545` `4/4` — desktop binary built only on `ubuntu-24.04`) | **Ongoing** | Upstream Blood `v0.0.29+` / `1.0` & Win32 symlink support |
 
 ---
 
@@ -188,5 +189,46 @@ Audited against `agent/dev` (`63a14b2`), `origin/agent/qa` (`e928b0d`), `docs/RE
    - **Acceptance Criteria:**
      - Reports structured prompt-eval / token-gen throughput (`tok/s`), TTFT, and peak RSS with explicit runtime version and hardware metadata (`--json` + human output), strictly isolated to opt-in user invocation.
 5. [x] **Cross-Architecture CI (`.github/workflows/ci.yml`) & Blood `1.0` Readiness (ongoing):**
-   - **Done (`902a7f9`..`b27d13b`, runs `52699703921`, `52716552771`, `52727207209`, `52737074727`, `52737574032`; `actions/checkout@v7` on `agent/dev`):** Zero-bill public-repo GitHub Actions matrix passing on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`arm64`), `macos-15` (`arm64` APFS), and `windows-latest` (`x86_64` NTFS, with live `QA-062`–`QA-066` NTFS probes and strict `Assert-SymlinkOnlyFailures` gating on the `26` root + `2` `phase0` Win32 symlink `ENOSYS` tests — no `continue-on-error`).
+   - **Done (`902a7f9`..`f33d291`, runs `52699703921`, `52716552771`, `52727207209`, `52737074727`, `52737574032`, `52785099378`; `actions/checkout@v7`):** Zero-bill public-repo GitHub Actions matrix passing on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`arm64`), `macos-15` (`arm64` APFS), and `windows-latest` (`x86_64` NTFS, with live `QA-062`–`QA-066` NTFS probes and strict `Assert-SymlinkOnlyFailures` gating on the `26` root + `2` `phase0` Win32 symlink `ENOSYS` tests — no `continue-on-error`).
    - **Remaining upstream:** Re-evaluate Blood compiler upgrades beyond `0.0.25`, native Intel `x86_64-apple-darwin` toolchain availability, Win32 symlink support, and the security audit status of `std.hash.Blake3` / `std.crypto.Sha256` before removing pre-alpha / non-cryptographic disclaimers.
+
+---
+
+## Phase 4 (QA §39 `PASS` — Ready to Merge PR #5): `v0.4.0` — Native Desktop GUI — Blood UI (`feature/desktop-gui`)
+
+**Milestone Version Choice:** `v0.4.0` (unreleased; highest published tag is `v0.3.2` @ `f33d291`).  
+**Exact Identities:** QA-passed & bare-metal Linux-verified `2c9995916ef9c8996cf196df68abfb086c53b486` (CI push [`53133852302`](https://github.com/LegioN2004/Clot/actions/runs/53133852302) & PR #5 [`53133857545`](https://github.com/LegioN2004/Clot/actions/runs/53133857545) **`success` `4/4`**; `origin/agent/qa` @ `62f113cf100c405d9e9ed75b760dd6db5986b5f5` §39 **`PASS`**); Round 6 code/tests `fde4b4898e9996d821f051fd74eca4eba63a1358` (parent `f5401f3d170e579be8307cab6c4528fe52261461`; historical Round 5 CI [`53087395841`](https://github.com/LegioN2004/Clot/actions/runs/53087395841) **`4/4` green**); merged `agent/dev` `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`.  
+**Technology:** Blood's first-party native UI library (`pkg/ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`) under narrowly scoped `ADR-011` exception in `desktop/` (`clot-desktop`), sharing the existing Blood core (`clot`) via root `workspace.blood` while keeping `clot` CLI 100% zero-FFI / zero-GUI. `ui.desktop` alone is pinned via `.Git` to `e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3` (PR `#13413`).
+
+- [x] **Phase A — Native UI Feasibility Prototype:**
+  - Verified `0.0.25` package compatibility (`package.lock`), native Linux `clang-19` + rootless `wgpu-native` `v29.0.1.1` build, headless rendering, `ui.desktop` folder picker (graceful `Unsupported` fallback on Linux), layout/buttons/text input/scroll list, background scan with progress + error delivery + safe cancellation. Recorded in `docs/BLOOD-RESEARCH.md`.
+- [x] **Phase B — Read-Only Desktop Workflows:**
+  - **Models:** configured roots, add directory, scan/refresh, progress/empty/loading/partial/failure states, search/filter/sort/selection, logical vs shard vs physical distinctions.
+  - **Model Details:** GGUF/Safetensors/ONNX/MLX/shard metadata, missing/malformed/verification status, memory estimates with assumptions, path display & manual selectable copy field (no text clipboard API in `ui` `0.0.25`).
+  - **Duplicates:** verified duplicate groups vs hard-linked storage, proposed canonical vs `[hard-linked]` vs `[duplicate copy]`, honest `logical_upper_bound` labeling.
+  - **Storage & Health:** totals, locations, capacity (honest unavailable state), `doctor`/`verify` summaries, copyable diagnostics, normalized platform separators.
+  - **Settings:** validated config editor, add/remove dirs without deleting files, whole-drive scan warning, atomic `write_durable` persistence.
+- [x] **Phase C — Safe Sharing, Moves & Rollback:**
+  - Dry-run preview first, explicit apply click, execution-time revalidation (stale-preview refusal), stale ready-banner clearing on input/option change, all Ollama/HF/symlink/hardlink/EXDEV/overwrite guardrails preserved, rollback transaction list + full-window confirm dialog (`QA-090`) + recovery guidance, safe cooperative cancel (read-only) and close-during-mutation guard (`ClosePolicy.Ask` / `Shell.on_close`).
+- **Verification & Remaining Pre-Merge Gates:**
+  - [x] Standalone `clot` CLI gates green (`check`, `lint`, `89/89` workspace tests, `3/3` VM, `19/19` `phase0`, `ldd` `libc.so.6` only).
+  - [x] `clot_desktop` headless `ui.Scene` + `FakeShell` + `OutlineText` + `Env.Empty`-isolated `TempDir` worker/mutation/cancel tests green (`QA-091` closed + fake-`HOME` sentinel test `10/10`, `0` `atime` changes).
+  - [x] Bare-metal Linux `x86_64` (`2c99959`, EndeavourOS `2026.08.15`, AMD Radeon Vega 8 / `RADV RAVEN`, Mesa `26.3.1-arch1.3`, Vulkan `1.4.363`, KDE Plasma Wayland `1366x768@60.06`): `BUILD PASS` (`89/89`, `3/3` VM, `19/19` `phase0`, `clot-desktop` `0.4.0` `3.5M`) + **`LAUNCH PASS` on BOTH native Wayland and X11/XWayland fallback** (`0` stdout/stderr; onboarding, `broken.gguf` `malformed`, `PARTIAL 1 scan diagnostic(s)`, descenders `gjpqy`, `780px` min width `PASS`). Click-driven Linux flows covered by `Xvfb :99` + `llvmpipe` (`qa/x11_interactive_r6.py` `rc=0`).
+  - [x] Native macOS Sequoia `15.8.3` (M4) `f5401f3` + CI `2c99959` (`89/89`): traffic-light clearance `PASS` (`1512x944`), `QA-090` scrim `PASS`, `(restored)` label `PASS`, all 6 tabs/Light/Dark/CJK/Share/Rollback/Move `PASS`; `QA-091` closed.
+  - [x] Native Windows `x86_64` (NTFS) `f5401f3` + CI `2c99959` (`63/89` + `17/19` `phase0` exact symlink allowlist, `0` `clot_desktop`/`QA-091` failures): `QA-084` `PASS` (`9/9` on NTFS), all Round 5 visual checks `PASS`, `WM_CLOSE` `RC=0`.
+  - [x] QA Round 6 §39 (`origin/agent/qa` @ `62f113cf100c405d9e9ed75b760dd6db5986b5f5`): **`PASS`** — `QA-069`–`QA-091` all **`CLOSED`**, CI push `53133852302` & PR #5 `53133857545` **`success` `4/4`**.
+  - [ ] Merge PR #5 into `agent/dev` (ready as directed by user; **NOT yet merged in this commit**, no release tag created; latest release remains `v0.3.2`).
+  - *Accepted upstream `pkg/ui` `0.0.25` / non-blocking notes:* Linux CJK tofu `□□□` (`linux/text_linux.c:207-209`), X11 legacy `WM_NAME(STRING)` mojibake (`linux/x11_linux.c:1203,1692`; modern WMs use `_NET_WM_NAME`), generic `W`/`X` window icon (no `.desktop` entry/app icon in `v0.4.0`), macOS `1512x944` initial-size / scripted-resize quirk (`main.blood` passes `1140x760`), Linux folder picker `Unsupported`, no text clipboard API, no `FieldSpec` Enter submit.
+  - *Remaining `NOT TESTED`:* live Linux `arm64` GUI (OrbStack/Kiri runs were headless containers only), `x86_64-apple-darwin`, manual macOS `800x540` resize, interactive KDE Wayland clicks (`xdotool` blocked by KDE Remote Control permission dialog, not bypassed).
+
+---
+
+## Deferred Backlog (`v0.5.0+` — Moved After `v0.4.0` GUI Milestone)
+
+Preserved intact with original requirements, findings, dependencies, and acceptance criteria:
+1. **Replacing disk-space subprocesses (`ADR-010` `Proposed`, [Issue #3](https://github.com/LegioN2004/Clot/issues/3)):** Single-symbol C11 shim (`statvfs` / `GetDiskFreeSpaceExW`) vs waiting for native Blood `std`; sole `std.sys.Process` consumer (`StorageInfo.Host`).
+2. **Resumable verified model downloads (`ADR-009` Phase 3 #3):** `.clot-part` staging, `write_durable`, mandatory streaming SHA-256/BLAKE3, `StorageInfo` pre-flight check (blocked on HTTP/TLS + audited crypto ADR).
+3. **Optional user-facing inference benchmarking (`ADR-009` Phase 3 #4):** Opt-in local `llama.cpp`/Ollama runner adapter reporting tok/s, TTFT, peak RSS (`--json` + human).
+4. **CoW / reflink extent accounting (`QA-024`, `ADR-008`):** Exact APFS `getattrlist` / Linux `FIEMAP` savings vs `recoverable_bytes_mode: "logical_upper_bound"`.
+5. **Unrelated performance optimizations, refactors, & Blood `v0.0.29+` migration:** Keep `v0.4.0` focused; migrate to Blood `v0.0.29+` once upstream releases PR `#13413` to drop the `.Git` override on `ui.desktop`.
+

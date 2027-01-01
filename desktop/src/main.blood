@@ -1,0 +1,423 @@
+namespace clot_desktop
+
+// Native Blood UI entrypoint (`clot-desktop`) sharing the `clot` core.
+// Provides OS host layers + ui.WindowHost + ui.desktop.Host.Live and coordinates
+// non-blocking background jobs over `std.tasks.PoolTasks` + `Shared<Mutex<WorkerSlot>>`.
+
+enum DesktopArgs {
+    Run { config: Option<str>, index: Option<str> }
+    Help
+    Version
+    Error(str)
+}
+
+priv fn parse_desktop_args(args: [str]) -> DesktopArgs {
+    let cfg: Option<str> = .None
+    let idx: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--help" || a == "-h" {
+            return .Help
+        } else if a == "--version" || a == "-V" {
+            return .Version
+        } else if a == "--config" || a == "-c" {
+            if i + 1 >= args.len() {
+                return .Error("missing value for $a")
+            }
+            let val = args[i + 1].trim()
+            if val.is_empty() {
+                return .Error("$a path must not be empty")
+            }
+            cfg = .Some(val)
+            i += 2
+        } else if a == "--index" || a == "-i" {
+            if i + 1 >= args.len() {
+                return .Error("missing value for $a")
+            }
+            let val = args[i + 1].trim()
+            if val.is_empty() {
+                return .Error("$a path must not be empty")
+            }
+            idx = .Some(val)
+            i += 2
+        } else {
+            return .Error("unknown argument '$a' (run with --help for usage)")
+        }
+    }
+    .Run { config: cfg, index: idx }
+}
+
+priv fn handle_pick_folder(mut s: AppState) needs { ui.desktop.Host } {
+    let opts = ui.desktop.OpenFileOptions {
+        title: .Some("Select Model Directory"),
+        prompt: .Some("Select"),
+        can_choose_files: false,
+        can_choose_directories: true,
+        allows_multiple: false,
+    }
+    let res = try ui.desktop.open_files(opts)
+    match res {
+        .Ok(picked_opt) => match picked_opt {
+            .Some(paths) => {
+                if paths.len() > 0 {
+                    s.add_dir_input = paths[0].clone()
+                    refresh_whole_drive_warning(mut s)
+                    s.picker_note = "Selected folder: ${paths[0]}"
+                }
+            }
+            .None => {
+                s.picker_note = "Folder selection cancelled."
+            }
+        }
+        .Err(ui.desktop.Error.Unsupported) => {
+            s.picker_note = "Native folder picker is unavailable on this platform (ui.desktop stub on Linux). Enter or paste a path and click Add Folder."
+        }
+        .Err(ui.desktop.Error.InvalidUrl { message }) => {
+            s.picker_note = "Invalid folder picker URL: $message"
+        }
+        .Err(ui.desktop.Error.InvalidInput { message }) => {
+            s.picker_note = "Invalid folder picker input: $message"
+        }
+        .Err(ui.desktop.Error.Failed { message }) => {
+            s.picker_note = "Folder picker failed: $message"
+        }
+    }
+}
+
+priv fn handle_add_dir(mut s: AppState) needs { std.sys.Fs, std.sys.Env } {
+    let dir = s.add_dir_input.trim()
+    if dir.is_empty() {
+        s.notice = "Enter a directory path first."
+        return
+    }
+    let res = try clot.ops.run_config_add_dir(clot.ops.ConfigAddDirOptions { path: dir.clone() }, global_options(s))
+    match res {
+        .Ok(ar) => {
+            s.config = ar.config
+            s.config_path = ar.path
+            s.add_dir_input = ""
+            s.whole_drive_warning = false
+            sync_settings_from_config(mut s)
+            s.notice = if ar.added {
+                "Added scan directory: ${ar.added_dir}"
+            } else {
+                "Directory already configured: ${ar.added_dir}"
+            }
+        }
+        .Err(e) => {
+            let m = clot.model.ClotError.message(e)
+            s.job_error = .Some("Could not add directory: $m")
+            s.tech_detail = m
+        }
+    }
+}
+
+priv fn handle_remove_dir(mut s: AppState, dir: str) needs { std.sys.Fs, std.sys.Env } {
+    let res = try clot.ops.run_config_remove_dir(clot.ops.ConfigRemoveDirOptions { path: dir.clone() }, global_options(s))
+    match res {
+        .Ok(rr) => {
+            s.config = rr.config
+            s.config_path = rr.path
+            sync_settings_from_config(mut s)
+            s.notice = if rr.removed {
+                "Removed '${rr.removed_dir}' from config (files on disk were not deleted)."
+            } else {
+                "Directory was not in config: ${rr.removed_dir}"
+            }
+        }
+        .Err(e) => {
+            let m = clot.model.ClotError.message(e)
+            s.job_error = .Some("Could not remove directory: $m")
+            s.tech_detail = m
+        }
+    }
+}
+
+priv fn opt_non_empty(s: str) -> Option<str> {
+    let t = s.trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+priv fn handle_save_settings(mut s: AppState) needs { std.sys.Fs, std.sys.Env } {
+    let opts = clot.ops.ConfigUpdateSettingsOptions {
+        ollama_dir: opt_non_empty(s.settings_ollama_dir),
+        lmstudio_dir: opt_non_empty(s.settings_lmstudio_dir),
+        hf_cache_dir: opt_non_empty(s.settings_hf_dir),
+        llamacpp_dir: opt_non_empty(s.settings_llamacpp_dir),
+        ignore_patterns: parse_ignore_csv(s.settings_ignore),
+    }
+    let save_res = try clot.ops.run_config_update_settings(opts, global_options(s))
+    match save_res {
+        .Ok(sr) => {
+            s.config = sr.config
+            s.config_path = sr.path
+            s.config_warnings = sr.warnings
+            s.job_error = .None
+            sync_settings_from_config(mut s)
+            s.notice = "Saved config atomically to ${s.config_path} (preserving concurrent custom_dirs)."
+        }
+        .Err(e) => {
+            let m = clot.model.ClotError.message(e)
+            s.job_error = .Some("Failed to save settings: $m")
+            s.tech_detail = m
+        }
+    }
+}
+
+priv fn join_active_tasks(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while tasks.len() > 0 {
+        let pop_res = try tasks.pop_linear()
+        match pop_res {
+            .Ok(t) => { let _ = t.join() }
+            .Err(std.NotFound { .. }) => break
+        }
+    }
+}
+
+priv fn prep_job_request(
+    mut s: AppState,
+    slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>,
+    kind: JobKind,
+    hash_on_scan: bool,
+) needs { std.sys.Env } {
+    s.job_kind = kind
+    s.job_status = .Running
+    s.job_progress = "${JobKind.label(kind)}..."
+    s.job_error = .None
+    let req = build_job_request(s, kind, hash_on_scan)
+    let env_snap = std.sys.Env.snapshot()
+    slot.with_mutex { mut ws =>
+        ws.active = true
+        ws.cancel_requested = false
+        ws.progress = "${JobKind.label(kind)}..."
+        ws.pending_req = .Some(req)
+        ws.pending_env = .Some(env_snap)
+        ws.pending = .None
+    }
+}
+
+priv fn take_pending_outcome(
+    slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>,
+) -> Option<WorkerOutcome> {
+    slot.with_mutex { mut ws =>
+        let out = std.mem.replace(mut ws.pending, .None)
+        out
+    }
+}
+
+priv fn is_slot_active(slot: std.sync.Shared<std.sync.Mutex<WorkerSlot>>) -> bool {
+    slot.with_mutex { ws => ws.active }
+}
+
+priv fn write_stdout_checked(msg: str) -> u8 needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(msg).view_of()) {
+        .Ok(()) => 0
+        .Err(ioe) => {
+            let em = clot.model.ClotError.message(clot.model.ClotError.from_io(ioe, "stdout"))
+            std.sys.Stdio.eprintln("clot-desktop: stdout write failed: $em")
+            1
+        }
+    }
+}
+
+priv fn run_desktop() -> u8 needs {
+    ui.WindowHost,
+    ui.desktop.Host,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    clot.fs.StorageInfo,
+    std.sys.Random,
+} {
+    let (cfg_ovr, idx_ovr): (Option<str>, Option<str>) = match parse_desktop_args(std.os.args().view_of()) {
+        .Run { config, index } => (config, index)
+        .Help => {
+            return write_stdout_checked(
+                "Clot Desktop v$DESKTOP_VERSION (shared core v${clot.model.CLOT_VERSION})\nUsage: clot-desktop [--config PATH] [--index PATH] [--help] [--version]\n",
+            )
+        }
+        .Version => {
+            return write_stdout_checked("$DESKTOP_VERSION\n")
+        }
+        .Error(msg) => {
+            std.sys.Stdio.eprintln("clot-desktop: error: $msg")
+            return 2
+        }
+    }
+
+    let state = AppState {
+        config_path: clot.index.resolve_config_path(cfg_ovr),
+        index_path: clot.index.resolve_index_path(idx_ovr),
+        config_override: cfg_ovr,
+        index_override: idx_ovr,
+    }
+
+    let slot = std.sync.Shared.new_mutex(WorkerSlot {})
+    defer std.sync.Shared.release_mutex(move slot)
+
+    let active_tasks = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    runner.set_quit_policy(.Ask)
+    defer runner.close()
+
+    scope {
+        prep_job_request(mut state, slot, .RefreshAll, false)
+        let init_task = fork {
+            let ch = slot.share()
+            defer std.sync.Shared.release_mutex(move ch)
+            let (req_opt, env_opt) = ch.with_mutex { mut ws =>
+                let r = std.mem.replace(mut ws.pending_req, .None)
+                let e = std.mem.replace(mut ws.pending_env, .None)
+                (r, e)
+            }
+            if req_opt is .Some(req) && env_opt is .Some(env_map) {
+                let outcome = provide { std.sys.Env.Fixed(move env_map) } {
+                    execute_job_with_slot(req, ch)
+                }
+                ch.with_mutex { mut ws =>
+                    ws.active = false
+                    ws.pending = .Some(outcome)
+                    ws.progress = "Ready"
+                }
+            }
+        }
+        active_tasks.push_linear(move init_task)
+
+        while runner.next(
+        mut state,
+        { s, mut sh =>
+            sh.window_with(
+                ui.app.MAIN,
+                "Clot — Universal Local AI Model Manager",
+                ui.app.WindowSpec {
+                    kind: ui.app.WindowKind.Standard {
+                        initial_size: ui.app.Size.new(1140.0, 760.0),
+                        min: .Some(ui.app.Size.new(780.0, 520.0)),
+                        toolbar: if std.os.target() is .MacOs { ui.app.Toolbar.Unified { sidebar_w: 0.0 } } else { ui.app.Toolbar.None },
+                        close: .Ask,
+                    },
+                    theme: if s.dark { .Dark } else { .Light },
+                    capacity: 2048u64,
+                },
+            )
+            sh.on_close(.CloseRequested)
+            sh.on_quit(.QuitRequested)
+            if is_busy(s) {
+                sh.every("worker_poll", std.time.millis(60), .PollWorker)
+            }
+        },
+        { _win, s, mut v => draw_app(s, mut v) },
+        { mut s, move msg, mut cmds =>
+            let hash_scan = msg is .StartScanHashed
+            match msg {
+                .PollWorker => {
+                    if take_pending_outcome(slot) is .Some(outcome) {
+                        if !is_slot_active(slot) {
+                            join_active_tasks(mut active_tasks)
+                        }
+                        let had_close_wait = !s.close_blocked_msg.is_empty()
+                        let outcome_had_error = outcome.error.is_some()
+                        apply_worker_outcome(mut s, move outcome)
+                        // Keep window open if job/rollback returned an error (even when also cancelled) so recovery info stays visible (QA-073, QA-083).
+                        if should_auto_quit(AutoQuitCheck { had_close_wait, outcome_had_error }, s) {
+                            s.quit_approved = true
+                            cmds.quit()
+                        }
+                    }
+                }
+                .PickFolder => {
+                    handle_pick_folder(mut s)
+                }
+                .AddConfiguredDir => {
+                    handle_add_dir(mut s)
+                }
+                .RemoveConfiguredDir(d) => {
+                    handle_remove_dir(mut s, d)
+                }
+                .SaveSettings => {
+                    handle_save_settings(mut s)
+                }
+                .CancelJob => {
+                    let _ = apply_pure_msg(mut s, .CancelJob)
+                    if !JobKind.is_mutating(s.job_kind) {
+                        slot.with_mutex { mut ws => ws.cancel_requested = true }
+                    }
+                }
+                .CloseRequested | .QuitRequested => {
+                    let _ = apply_pure_msg(mut s, move msg)
+                    if !JobKind.is_mutating(s.job_kind) && is_busy(s) {
+                        slot.with_mutex { mut ws => ws.cancel_requested = true }
+                    }
+                    if s.quit_approved {
+                        cmds.quit()
+                    }
+                }
+                _ => {
+                    if apply_pure_msg(mut s, move msg) is .Some(job) {
+                        // Never block the UI thread joining an active worker (QA-072).
+                        if is_slot_active(slot) {
+                            s.notice = "Another job is still finishing — wait for it to complete."
+                        } else {
+                            join_active_tasks(mut active_tasks)
+                            prep_job_request(mut s, slot, job, hash_scan)
+                            let nt = fork {
+                                let ch = slot.share()
+                                defer std.sync.Shared.release_mutex(move ch)
+                                let (req_opt, env_opt) = ch.with_mutex { mut ws =>
+                                    let r = std.mem.replace(mut ws.pending_req, .None)
+                                    let e = std.mem.replace(mut ws.pending_env, .None)
+                                    (r, e)
+                                }
+                                if req_opt is .Some(req) && env_opt is .Some(env_map) {
+                                    let outcome = provide { std.sys.Env.Fixed(move env_map) } {
+                                        execute_job_with_slot(req, ch)
+                                    }
+                                    ch.with_mutex { mut ws =>
+                                        ws.active = false
+                                        ws.pending = .Some(outcome)
+                                        ws.progress = "Ready"
+                                    }
+                                }
+                            }
+                            active_tasks.push_linear(move nt)
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+            // Stop immediately instead of spinning forever when native window host is unavailable (QA-070).
+            if runner.open_error_count() > 0 {
+                break
+            }
+        }
+
+        // Request cancel on read-only tasks when exiting due to window open error, then drain safely.
+        if runner.open_error_count() > 0 {
+            slot.with_mutex { mut ws => ws.cancel_requested = true }
+        }
+        std.Vec.drain_with(move active_tasks) { move t =>
+            let _ = t.join()
+        }
+    }
+    if runner.open_error_count() > 0 {
+        std.sys.Stdio.eprintln("clot-desktop: unable to open native window host (check Wayland/XCB/xkbcommon/wgpu-native dependencies).")
+        return 2
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        clot.fs.StorageInfo.Host,
+        ui.WindowHost,
+        ui.desktop.Host.Live,
+    } {
+        run_desktop()
+    }
+}

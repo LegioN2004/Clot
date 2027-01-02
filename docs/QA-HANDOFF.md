@@ -2,13 +2,28 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/v0.5.0` @ `8a35d56f8d1d39dd95e208dfcd79ea5dbd9619fb` (parent `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5`) (`v0.5.0` Slice 4 `ADR-013`: `clot download`, `clot bench-model`, `QA-024` docs, QA §43 nits)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–44)  
+**Reviewed Target:** `feature/v0.5.0` @ `b7ef6d661c70041052c64843a2bfde686c9dc53e` (parent `8a35d56f8d1d39dd95e208dfcd79ea5dbd9619fb`) (`v0.5.0` Slice 4 fixup: `QA-092`/`QA-093`/`QA-094`)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–45)  
 **Date:** 2027-01-02  
 
 ---
 
-## 0. `v0.5.0` Slice 4 (`ADR-013`): `clot download`, `clot bench-model`, `QA-024` & QA §43 Nits (`8a35d56`) — **`FAIL` (`QA-092`–`QA-094`; CI `53268264708` `4/4` Green)**
+## 0. `v0.5.0` Slice 4 Fixup: `QA-092`/`QA-093`/`QA-094` (`b7ef6d6`) — **`PASS` (Merge-Ready Pending CI `53268974855` Completion)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict:** **`PASS`** — **`QA-092` (`Medium`), `QA-093` (`Medium`), and `QA-094` (`Low`) are all `CLOSED`.** `feature/v0.5.0` @ `b7ef6d6` is **ready to merge into `agent/dev` once CI run `53268974855` completes `4/4` `success`** (at check time: Linux `arm64` `success`, other 3 `in_progress`).
+- **Builder's Next Actionable Task:** Wait for CI run `53268974855` to turn `4/4` green, then merge `feature/v0.5.0` into `agent/dev`. No further code fixes required.
+- **Verified Passing (`b7ef6d6`):** Only 4 files changed (`README.md`, `src/bench_model.blood`, `src/cli.blood`, `tests/v050_tests.blood`; `package.blood`, `workspace.blood`, `package.lock`, `native/clot_fs_space.c`, `src/download.blood`, and `desktop/` untouched). `blood load .` (`rc=0`), `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `40` advice) / `clot_desktop` (`rc=0`, `2` advice), `blood test --timeout 120` (**`100/100`**), VM (**`3/3`**), release `clot` (`0.3.2`, `2,726,352` B). Full adversarial CLI probe matrix passed:
+  - **`QA-092` (`CLOSED`):** Negative timings/rates, `0.0` `eval_tps`, `400×'9'`, `inf`/`-inf`/`NaN`, `1e309`, `-1e309`, `1e308+1e308`, `1e-308 ms` derived rate, `308×'9'h` duration, and `0s` duration all exit `rc=1`; valid scientific notation (`1.5e2`) works; unit words starting with `e` (`200.0eval`, `42.5eval/s`) are not eaten; `ollama` derived `prompt_eval_tps` and `ttft_ms` validated.
+  - **`QA-093` (`CLOSED`):** `--model=-h`, `--model " -h"`, `--prompt=-x`, `--prompt " -x"` all exit `rc=1` without executing the binary (marker file confirmed absent).
+  - **`QA-094` (`CLOSED`):** `--tokens` documented as `llama-cpp`-only in `--help` and `README.md:401`; `--runtime ollama --tokens 128 --json` emits stderr warning while keeping stdout valid RFC 8259 JSON; `--quiet` suppresses warning; default `--tokens 64` silent.
+- **CI Run `53268974855` (`b7ef6d6`) — Snapshot (`in_progress`):** Linux `arm64` (`164964906462`) **`success`**; macOS `arm64` (`164964906723`), Linux `x86_64` (`164964906758`), and Windows `x86_64` (`164964906772`) **`in_progress`**.
+- **Non-blocking Informational Notes (§45.5):** `-0.0 ms` emits valid finite IEEE 754 `"ttft_ms": -0.0`; `parse_duration_ms` skips scientific notation (`1e-308s`/`1e309s` → `null` optional field); explicit `--tokens 64` matches `DEFAULT_TOKENS` so no warning is emitted.
+
+---
+
+### 0.0l Prior Verdict (Superseded by Section 0 Above): `v0.5.0` Slice 4 (`ADR-013`): `clot download`, `clot bench-model`, `QA-024` & QA §43 Nits (`8a35d56`) — **`FAIL` (`QA-092`–`QA-094`; CI `53268264708` `4/4` Green)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

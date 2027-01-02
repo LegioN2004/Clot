@@ -3184,3 +3184,89 @@ All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging li
   3. `src/download.blood:872-875`: POSIX `rename_os` remains theoretically subject to TOCTOU with `check_dest_clobber` without `RENAME_NOREPLACE` (consistent with existing Clot modules).
 - **Untested Coverage at `8a35d56`:** Live `clot-desktop` GUI on `8a35d56` (`desktop/src/state.blood` had only a 2-line backtick removal, verified by code audit + unit test + build), live real `llama-cli` / `ollama` binary execution (not installed on host; tested via fake argv scripts + `BenchRunner.Fake`), real LAN/Windows `file://` download, and cross-platform live GUI runs (`Linux arm64`, `macOS arm64`, `Windows x86_64`, `x86_64-apple-darwin`).
 
+
+---
+
+## 45. Independent Re-QA Verification of `QA-092`, `QA-093` & `QA-094` (`b7ef6d6`) — **`PASS`**
+
+- **Candidate Reviewed (frozen):** `feature/v0.5.0` @ `b7ef6d661c70041052c64843a2bfde686c9dc53e` (parent `8a35d56f8d1d39dd95e208dfcd79ea5dbd9619fb`)
+- **Toolchain & Store:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` at `$HOME/.blood-0.0.30/bin/blood`, `BLOOD_DB="$HOME/.cache/blood-qa-030"`, `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang"`
+- **Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD at `b7ef6d661c70041052c64843a2bfde686c9dc53e`, `target/` cleaned, spotless)
+- **Overall Verdict:** **`PASS`** — **`QA-092`, `QA-093`, and `QA-094` are `CLOSED`.** `feature/v0.5.0` is **ready to merge into `agent/dev` once CI run `53268974855` finishes green across all 4 platforms** (at check time: `1/4` completed `success`, `3/4` `in_progress`).
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+### 45.1 Delta & Scope Verification (`8a35d56..b7ef6d6`)
+
+- **Exact changed files (`4 files changed, 258 insertions(+), 35 deletions(-)`):**
+  - `README.md` (`+1/-1`)
+  - `src/bench_model.blood`
+  - `src/cli.blood`
+  - `tests/v050_tests.blood` (`+140`)
+- **Confirmed untouched:** `package.blood`, `workspace.blood`, `package.lock`, `native/clot_fs_space.c`, `src/download.blood`, and all `desktop/` files.
+
+### 45.2 Local Verification Matrix (`b7ef6d6`)
+
+| Command | Exit Code | Result |
+|---|---|---|
+| `blood load .` | `0` | `LOAD_OK` |
+| `blood check` | `0` | `CHECK_OK` |
+| `blood lint clot` | `0` | `LINT_CLOT_OK` (`40` non-blocking advice, unchanged from `8a35d56`) |
+| `blood lint clot_desktop` | `0` | `LINT_DESKTOP_OK` (`2` non-blocking advice, unchanged from `8a35d56`) |
+| `blood test --timeout 120` | `0` | `ok listed=0 picked=100 executed=100 passed=100 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `blood build clot.main --release --opt 3 -o target/clot` | `0` | `2,726,352` B; `--version` → `0.3.2` |
+
+### 45.3 Finding Verification & Adversarial Release CLI Probes (`b7ef6d6`)
+
+All probes ran against the release `target/clot` binary in an isolated `mktemp -d` directory with synthetic fake runtime shell scripts (zero real models, zero host state touched).
+
+- **`QA-092` (`Medium` → `CLOSED`):**
+  - `parse_leading_nonneg_f64` (`src/bench_model.blood:215-252`), `parse_duration_ms` (`:272-327`), `require_nonneg_finite` (`:193-200`), `is_finite_f64` (`:189-191`), `is_special_nonfinite_prefix` (`:202-211`), and derived arithmetic guards in `parse_llama_cpp_output` / `parse_ollama_output` (`prompt_eval_tps`, `eval_tps`, `total_ms`) verified:
+    - `QA092_llama_neg_prompt` (`-12.5 ms`, `-800.0 tps`): `rc=1` (`parsed prompt eval time must be finite and non-negative`)
+    - `QA092_llama_neg_eval_tps` (`-40.0 tps`): `rc=1` (`parsed eval_tps must be finite and non-negative`)
+    - `QA092_llama_zero_eval_tps` (`0.0 tps`): `rc=1` (`parsed eval_tps must be finite and greater than 0`)
+    - `QA092_llama_neg_ttft_only` (`prompt eval time = -5.0 ms`): `rc=1`
+    - `QA092_llama_neg_total` (`total time = -1.0 ms`): `rc=1`
+    - `QA092_llama_big400` (`9`*400): `rc=1`
+    - `QA092_llama_inf` / `neginf` / `nan` / `1e309`: all `rc=1`
+    - `QA092_llama_1e309_ttft`: `rc=1`
+    - `QA092_llama_1e308_sum_ovf` (`1e308 ms + 1e308 ms`): `rc=1` (`parsed total_ms must be finite and non-negative`)
+    - `QA092_llama_derived_tiny_ms` (`1e-308 ms / 10 runs`): `rc=1` (`parsed eval_tps must be finite and greater than 0`)
+    - `QA092_llama_sci_valid` (`1.5e2 ms`, `6.6e1`, `2.0e2 ms`, `5.0e1`): `rc=0`, `ttft_ms: 150.0`, `prompt_eval_tps: 66.0`, `eval_tps: 50.0`, `total_ms: 350.0`
+    - `QA092_llama_unit_word_e` (`200.0eval`, `50.0eval`): `rc=0`, `eval_tps: 50.0`, `total_ms: 200.0` (scientific notation does **not** consume unit words starting with `e`)
+    - `QA092_ollama_big400` / `QA092_OLLAMA_NEG1E309` / `QA092_ollama_prompt_1e309` / `QA092_ollama_dur_308h` / `QA092_OLLAMA_NEG_DUR`: all `rc=1`
+    - `QA092_OLLAMA_ZERO_DUR` (`0s`): `rc=1` (missing/unparseable eval rate)
+    - `QA092_ollama_unit_word_e` (`42.5eval/s`): `rc=0`, `eval_tps: 42.5`
+    - `QA092_ollama_prompt_derived_ns` (`10^19` tokens / `1ns`): `rc=0`, valid finite `prompt_eval_tps: 1e+28`, `ttft_ms: 1e-6`
+  - **Code check:** `ollama` derived `prompt_eval_tps` (`cnt.to_f64() * 1000.0 / ms`) IS wrapped in `require_nonneg_finite` (`:468`), and `ttft_ms` comes directly from validated `prompt_eval_ms` (`:440`).
+- **`QA-093` (`Medium` → `CLOSED`):**
+  - `run_bench_model` (`src/bench_model.blood:564-575`) rejects `opts.model.trim().starts_with("-")` and `opts.prompt.trim().starts_with("-")` for `ollama` before invoking `BenchRunner`.
+  - Release CLI probes: `--model=-h` (`rc=1`), `--model " -h"` (`rc=1`), `--prompt=-x` (`rc=1`), `--prompt " -x"` (`rc=1`).
+  - Marker-file probes (`QA093_NO_EXEC_MODEL`, `QA093_NO_EXEC_PROMPT`): `marker_exists=NO` on both (binary never executed).
+- **`QA-094` (`Low` → `CLOSED`):**
+  - `--help` (`src/cli.blood:221`): documents `--tokens <N>` as `llama-cpp only (1..=4096, default 64; ignored for ollama)`.
+  - `README.md:401`: documents `--tokens N` as `` `llama-cpp` only — ignored with a warning on `stderr` for `ollama` ``.
+  - `--json bench-model --runtime ollama --model tiny --tokens 128`: `rc=0`, stderr `clot: warning: --tokens is ignored for --runtime ollama (llama-cpp only)`, stdout strictly valid RFC 8259 JSON (`python3 json.load` → `ollama 50.0`).
+  - `--json --quiet bench-model --runtime ollama --model tiny --tokens 128`: `rc=0`, warning suppressed, stdout strictly valid RFC 8259 JSON (`ollama 50.0`).
+  - `--json bench-model --runtime ollama --model tiny --tokens 64` (default): `rc=0`, no warning.
+  - Non-JSON `bench-model --runtime ollama --model tiny --tokens 128`: `rc=0`, warning emitted on stderr.
+
+### 45.4 CI Run `53268974855` (`feature/v0.5.0` @ `b7ef6d6`) — Status Snapshot
+
+At QA completion time (not polled indefinitely): **`in_progress`** (`1/4` completed `success`, `3/4` `in_progress`).
+
+| Job ID | Platform | Status | Conclusion |
+|---|---|---|---|
+| `164964906462` | Linux `arm64` (`ubuntu-24.04-arm`) | `completed` | **`success`** |
+| `164964906723` | macOS `arm64` (`macos-15 APFS`) | `in_progress` | — |
+| `164964906758` | Linux `x86_64` (`ubuntu-24.04`) | `in_progress` | — |
+| `164964906772` | Windows `x86_64` (`windows-latest`) | `in_progress` | — |
+
+### 45.5 Non-Blocking Informational Notes & Untested Coverage
+
+- **Informational (non-blocking):**
+  1. `QA092_llama_neg_zero_ttft`: `prompt eval time = -0.0 ms` emits valid finite IEEE 754 `"ttft_ms": -0.0` (`rc=0`; `eval_tps` of `0.0`/`-0.0` is properly rejected by `<= 0.0`).
+  2. `QA092_ollama_prompt_derived_1e-308s` & `QA092_ollama_dur_1e309s`: `parse_duration_ms` intentionally parses Go duration syntax (non-scientific), so `1e-308s`/`1e309s` fall back to `.None` (`null` optional field) while `eval_tps` remains valid finite `50.0`.
+  3. `QA-094` warning is emitted in `src/cli.blood:611` after `run_bench_model` succeeds and checks `tokens != DEFAULT_TOKENS`, so an explicit `--tokens 64` is indistinguishable from the default.
+- **Untested Coverage at `b7ef6d6`:** Completion of the 3 still-running CI jobs in `53268974855` (macOS `arm64`, Linux `x86_64`, Windows `x86_64`), real `llama-cli`/`ollama` binaries (not installed on host), live `clot-desktop` GUI (unchanged since `8a35d56` / `73bddb8`), and `x86_64-apple-darwin`.

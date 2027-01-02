@@ -218,7 +218,7 @@ pub enum SubCmd {
         bin: Option<str> = .None
         @cli.Command(long: "prompt", value_name: "TEXT", help: "Prompt text passed directly via argv (zero shell interpolation)")
         prompt: str = "Write a single short sentence about local AI models."
-        @cli.Command(long: "tokens", value_name: "N", help: "Target generation token count (1..=4096, default 64)")
+        @cli.Command(long: "tokens", value_name: "N", help: "Target generation token count for llama-cpp only (1..=4096, default 64; ignored for ollama)")
         tokens: u64 = 64
     }
     /// Manage Clot configuration file (init, show, add-dir, validate)
@@ -608,6 +608,9 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     tokens,
                 }
                 let res = clot.bench_model.run_bench_model(opts)?
+                if res.runtime == "ollama" && tokens != clot.bench_model.DEFAULT_TOKENS && !global.quiet {
+                    std.sys.Stdio.eprintln("clot: warning: --tokens is ignored for --runtime ollama (llama-cpp only)")
+                }
                 if global.json {
                     emit_json_payload(res)
                 } else {

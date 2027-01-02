@@ -665,3 +665,143 @@ test "v0.5.0 Slice 4: bench-model BenchRunner.Fake success, errors, bounds, and 
         assert r_nz is .Err(clot.model.ClotError.Io { .. })
     }
 }
+
+test "v0.5.0 Slice 4: bench-model rejects non-finite/negative floats, leading-dash ollama args, and warns on ollama --tokens (QA-092/093/094)" {
+    // Build 400-digit '9' string that overflows f64 to +inf.
+    let big_b = std.bytes.Bytes.with_capacity(400)
+    for _i in 0..400 {
+        big_b.push_byte('9')
+    }
+    let big = big_b.into_str_lossy()
+
+    // QA-092: llama.cpp negative, zero eval_tps, overflow, inf/NaN, and summed total_ms overflow.
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, -50.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = -100.0 ms / 10 runs (10.0 ms per token, 50.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: prompt eval time = -5.0 ms / 2 tokens (2.5 ms per token, 400.0 tokens per second)\nllama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 100.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 0.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, $big tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, inf tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, NaN tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 1e309 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: prompt eval time = 1e308 ms / 1 tokens (1e308 ms per token, 1.0 tokens per second)\nllama_perf_context_print: eval time = 1e308 ms / 10 runs (1e307 ms per token, 10.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+    // QA-092: ollama negative, zero eval_tps, overflow, negative duration, and inf/NaN.
+    assert (clot.bench_model.parse_ollama_output("eval rate: -12.5 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: 0.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: $big tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: -inf tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("prompt eval rate: -10.0 tokens/s\neval rate: 50.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval count: 10 token(s)\neval duration: -2s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval duration: ${big}s\neval rate: 50.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+    // QA-092 CLI: overflow never emits `"eval_tps": null`.
+    let st_ovf = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "ollama version 0.5.0", stderr: "", elapsed_ms: 1 }),
+        bench_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "", stderr: "eval rate: $big tokens/s\n", elapsed_ms: 2 }),
+    })
+    defer std.sync.Shared.release_mutex(move st_ovf)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ovf),
+    } {
+        let rc = clot.cli.run_args(["--json", "bench-model", "--runtime", "ollama", "--model", "tiny"])
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert rc == 1
+        assert !out.contains("\"eval_tps\": null")
+    }
+    }
+
+    // QA-093: leading-dash model and prompt rejected for ollama without invoking BenchRunner.
+    let st_ok = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "ollama version 0.5.0", stderr: "", elapsed_ms: 1 }),
+        bench_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "", stderr: "eval rate: 50.0 tokens/s\neval count: 10 token(s)\n", elapsed_ms: 2 }),
+    })
+    defer std.sync.Shared.release_mutex(move st_ok)
+
+    provide { clot.bench_model.BenchRunner.Fake(st_ok) } {
+        let r_m = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "-h",
+        })
+        assert r_m is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_m_ws = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: " -h",
+        })
+        assert r_m_ws is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_p = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "tiny",
+            prompt: "-x",
+        })
+        assert r_p is .Err(clot.model.ClotError.InvalidConfig { .. })
+    }
+    let untouched = st_ok.with_mutex { s => s.last_program == "" && s.last_args.is_empty() }
+    assert untouched
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_m = clot.cli.run_args(["bench-model", "--runtime", "ollama", "--model=-h"])
+        assert rc_m == 1
+        let rc_p = clot.cli.run_args(["bench-model", "--runtime", "ollama", "--model", "tiny", "--prompt=-x"])
+        assert rc_p == 1
+    }
+    }
+    let still_untouched = st_ok.with_mutex { s => s.last_program == "" && s.last_args.is_empty() }
+    assert still_untouched
+
+    // QA-094: --tokens 128 with ollama warns on stderr and keeps stdout JSON valid.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_w = clot.cli.run_args(["--json", "bench-model", "--runtime", "ollama", "--model", "tiny", "--tokens", "128"])
+        let out_w = std.sys.Stdio.Capture.stdout_text()?
+        let err_w = std.sys.Stdio.Capture.stderr_text()?
+        assert rc_w == 0
+        assert err_w.contains("--tokens") && err_w.contains("ollama") && err_w.contains("llama-cpp")
+        let decoded = std.json.decode<clot.bench_model.BenchModelResult>(out_w)?
+        assert decoded.runtime == "ollama"
+        assert decoded.eval_tps > 49.9 && decoded.eval_tps < 50.1
+    }
+    }
+
+    // QA-094: --quiet suppresses warning while preserving valid JSON.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_q = clot.cli.run_args(["--json", "--quiet", "bench-model", "--runtime", "ollama", "--model", "tiny", "--tokens", "128"])
+        let out_q = std.sys.Stdio.Capture.stdout_text()?
+        let err_q = std.sys.Stdio.Capture.stderr_text()?
+        assert rc_q == 0
+        assert !err_q.contains("--tokens")
+        let decoded_q = std.json.decode<clot.bench_model.BenchModelResult>(out_q)?
+        assert decoded_q.runtime == "ollama"
+    }
+    }
+}

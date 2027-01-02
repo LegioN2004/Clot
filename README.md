@@ -398,7 +398,7 @@ clot bench-model --runtime llama-cpp --model /models/tiny.gguf --tokens 64 --jso
 clot bench-model --runtime ollama --model tiny --bin /usr/local/bin/ollama --json
 ```
 
-Flags: `--runtime llama-cpp|ollama` (required), `--model PATH_OR_NAME` (required), `--bin PATH`, `--prompt TEXT`, `--tokens N` (`1..=4096`, default `64`).
+Flags: `--runtime llama-cpp|ollama` (required), `--model PATH_OR_NAME` (required), `--bin PATH`, `--prompt TEXT`, `--tokens N` (`1..=4096`, default `64`; `llama-cpp` only — ignored with a warning on `stderr` for `ollama`).
 
 ---
 

@@ -2969,3 +2969,73 @@ All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging li
   4. Blood `0.0.30` `blood lint` emits `11` advice items on `clot` and `2` on `clot_desktop` (`rc=0`, non-blocking).
   5. QA session hygiene note: the `clot doctor --json` probe omitted `HOME="$HOME_TMP"`, so `root:*` checks stat'd absent default dirs under `/home/antigravity` (zero files read/created).
 - **Untested on `0.0.30`:** Windows `x86_64` CI completion (`164889306988` still `in_progress`), live macOS `arm64` GUI (`0.0.30` build), live Windows `x86_64` GUI (`0.0.30` build), live bare-metal Linux Wayland/GPU GUI (`0.0.30` build), live Linux `arm64` GUI, `x86_64-apple-darwin`.
+
+---
+
+## 42. `v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 Shim (`d6b35ab`) — **`PASS` (CI `53263989944` `4/4` Green)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Candidate Reviewed (frozen, detached HEAD in `/home/antigravity/LegioN2004/clot-review`):** `feature/v0.5.0` @ `d6b35ab422173461d707fa9cacca8fe69d451ac9` (parent merge `f692e9b` over `c60f792` + `82c1595`)
+- **Toolchain Used:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` at `$HOME/.blood-0.0.30/bin/blood` (`BLOOD_DB="$HOME/.cache/blood-qa-030"`, `phase0` at `$HOME/.cache/blood-qa-030-p0`)
+- **Reviewer Verdict:** **`PASS`** — zero Critical, High, Medium, or blocking Low defects. Clean single-symbol C11 shim (`statvfs` / `GetDiskFreeSpaceExW`), zero dynamic allocation/globals/process execution, exact `0 B` parity against `df -Pk` on Linux `overlay` and `tmpfs`, standalone offline CLI builds with `libc.so.6` only, and GitHub Actions CI run **`53263989944`** passed **`4/4`** (including `windows-latest` `GetDiskFreeSpaceExW` live smoke and strict `26`/`2` symlink allowlist).
+
+### 42.1 Security, Correctness & Scope Audit (`c60f792..d6b35ab`)
+
+| Area | Status | Verified Details |
+|---|---|---|
+| `native/clot_fs_space.c` (171 lines) | **PASS** | Compiles cleanly with `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion` (`rc=0`). Checks all 4 pointers for `NULL`, zeroes outputs before further validation, rejects `path_len == 0` and embedded NUL (`memchr`), enforces bounded stack buffers (`4096` `wchar_t` Win32 / `max(PATH_MAX, 4096)` POSIX), terminates output strings explicitly, retries `statvfs` on `EINTR`, falls back `f_frsize -> f_bsize` (rejects `0` with `EIO`), uses overflow-checked `clot_mul_u64` (returns `EOVERFLOW`). Windows defines `WIN32_LEAN_AND_MEAN`/`NOMINMAX`/`UNICODE`/`_UNICODE`, omits `<wchar.h>` (avoids Clang `<intrin.h>` `__asm__` per Blood PR `#13413`), uses `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ...)` and exact `GetDiskFreeSpaceExW(wpath, &avail, &total, &free_space)` order. Zero heap allocation, zero global mutable state, zero process/shell execution (`nm -u` on object: only `__errno_location`, `memchr`, `memcpy`, `statvfs`). |
+| `src/fs.blood` (`DiskSpaceSys`, `StorageInfo.Host`, `find_existing_ancestor`) | **PASS** | Single extern symbol `DiskSpaceSys.clot_disk_space([u8], mut u64, mut u64, mut u64) -> i32` (zero `std.os.Libc`, zero `std.Unsafe`, zero raw pointer arithmetic). Rejects empty and embedded-NUL paths before `find_existing_ancestor`; fast-path preserves exact existing paths (including `\\?\`, UNC, and valid symlinked dirs); walks up max `256` steps with Windows drive-root fallback (`C:/`), UNC fail-closed (`""`), and Unix `/` fallback. Zero `std.sys.Process`, `df -Pk`, `powershell`, `DriveInfo`, `parse_df_pk`, or `parse_win_driveinfo` references remain in `src/`, `desktop/`, or `tests/`. |
+| `package.blood`, `desktop/package.blood`, `phase0/package.blood` | **PASS** | Root `package.blood` declares strictly `symbols: ["clot_disk_space"]`, `c_sources: ["native/clot_fs_space.c"]`, `c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument"]`, zero `pkg/*` deps. `desktop/package.blood` adds `allow_ffi: true` on workspace dep `clot` only. `phase0/package.blood` remains strictly zero-FFI. Verified in `$HOME/.blood-0.0.30/share/skill/std.sig:6391`: `layer std.sys.Signals.Live: std.sys.Signals needs { std.sys.Process }` confirms `.Process` is genuinely required until upstream Blood adds a `.Signals` `Cap` variant. |
+| `.github/workflows/ci.yml` | **PASS** | Strict 1:1 `rootAllow` rename (`df -Pk parser` → `clot_disk_space shim`) at line `482`; zero broadening of the Windows symlink allowlist. |
+
+### 42.2 Local Verification (`clot-review`, exact exit codes)
+
+| Command / Check | Exit | Result |
+|---|---|---|
+| `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null` | `0` | Zero warnings, zero errors |
+| `blood check` | `0` | `ok: check` |
+| `blood lint clot` | `0` | `0` errors/warnings (`11` pre-existing advice items; `0` new in `src/fs.blood`) |
+| `blood lint clot_desktop` | `0` | `0` errors/warnings (`2` pre-existing advice items) |
+| `blood test --timeout 120` | `0` | `ok listed=0 picked=90 executed=90 passed=90 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `phase0`: `blood check && blood lint && blood test` | `0` | `ok: 0 lint findings`, `ok listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3` |
+| `blood build clot.main --release --opt 3 -o target/clot` | `0` | `2,517,456` B; `--version` → `0.3.2`; `ldd`: `libc.so.6` only; `nm -D` dynamic symbols: only `statvfs@GLIBC_2.2.5` (and standard glibc `__register_atfork@GLIBC_2.3.2`), zero `popen`/`system`/`exec`/`posix_spawn`/`fork`/`vfork`; object `nm -u`: `__errno_location`, `memchr`, `memcpy`, `statvfs` |
+| Standalone offline CLI build (`BLOOD_OFFLINE=1`, without `desktop/` or `workspace.blood`) | `0` | `2,517,456` B; `--version` → `0.3.2`; `ldd`: `libc.so.6` only |
+| `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `0` | `3,614,512` B; `--version` → `0.4.0` |
+| `DISPLAY="" WAYLAND_DISPLAY="" timeout 10 ./target/clot-desktop` | `2` | Clean missing-display exit (`0` stdout bytes; **not** counted as a GUI launch pass) |
+
+### 42.3 Live `storage --json` & `doctor --json` Parity vs `df -Pk`
+
+| Probe | Filesystem | `clot` Bytes (`total` / `free` / `avail`) | `df -Pk` Drift | Result |
+|---|---|---|---|---|
+| `storage --json` on `-dir` | `overlay` (`/tmp`) | `105089261568` / `92009025536` / `86623539200` | **`0 B`** | **PASS** |
+| `storage --json` on `models 日本語 dir` | `overlay` (`/tmp`) | `105089261568` / `92009017344` / `86623531008` | **`0 B`** | **PASS** |
+| `storage --json` on `/dev/shm/.../models` | `tmpfs` (`/dev/shm`) | `8393658368` / `8393650176` / `8393650176` | **`0 B`** | **PASS** |
+| `doctor --json` nonexistent nested `--index` (`.../no_such_dir/deep/index.json`) | `overlay` (`/tmp`) | `80.67 GiB available / 97.87 GiB total` (`rc=0`) | exact match | **PASS** |
+| `doctor --json` nonexistent nested `--index` (`/dev/shm/.../no_such_dir/deep/index.json`) | `tmpfs` (`/dev/shm`) | `7.81 GiB available / 7.81 GiB total` (`rc=0`) | exact match | **PASS** |
+
+- `doctor --json` `runtime_capabilities`: `experimental pre-alpha clot 0.3.2 (Blood 0.0.30), scheduler_width=4, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)`.
+- Cleanup: `target/` removed inside `clot-review` (`git status` spotless at `d6b35ab422173461d707fa9cacca8fe69d451ac9`); `/tmp/clot-qa-offline-s2` and temp DB removed.
+
+### 42.4 CI Run `53263989944` (`feature/v0.5.0` @ `d6b35ab`) — **`4/4` `success`**
+
+| Job ID | Platform | Duration | Status | Verified Output |
+|---|---|---|---|---|
+| `164949149094` | Linux `arm64` (`ubuntu-24.04-arm`) | `1m 1s` | **`success`** | `90/90`, VM `3/3`, `phase0` `19/19`, `clot` `0.3.2` |
+| `164949149322` | Linux `x86_64` (`ubuntu-24.04`) | `1m 42s` | **`success`** | `90/90`, VM `3/3`, `phase0` `19/19`, `clot` `0.3.2`, `clot-desktop` built (headless `rc=2`) |
+| `164949149339` | Windows `x86_64` (`windows-latest`) | `2m 41s` | **`success`** | `clot.exe` `0.3.2`, `QA-050 D:\a\_temp\mv-win-smoke available_bytes=235766702080`, `Windows CLI smoke battery passed`, root **`64/90`** (`allowlisted_symlink_enosys=26`), `phase0` **`17/19`** (`allowlisted_symlink_enosys=2`) |
+| `164949149512` | macOS `arm64` (`macos-15 APFS`) | `1m 53s` | **`success`** | `90/90`, VM `3/3`, `phase0` `19/19`, `clot` `0.3.2` |
+
+### 42.5 Non-Blocking Informational Notes & Untested Coverage
+
+- **Defects Opened:** **None** (`QA-069`–`QA-091` remain `CLOSED`).
+- **Informational (non-blocking):**
+  1. `native/clot_fs_space.c:89-93`: Comment says "UTF-8 -> UTF-16 expansion is 3 UTF-8 bytes per UTF-16 code unit"; mathematically `(4095 * 3 = 12285)` is a sound upper bound on UTF-8 bytes fitting in `4095` UTF-16 code units (BMP 3:1, supplementary 2:1, ASCII 1:1), so overflow/truncation is impossible. ASCII paths of `4096..12285` bytes return `ERROR_INSUFFICIENT_BUFFER` instead of `ERROR_FILENAME_EXCED_RANGE` (both fail safely).
+  2. Windows `GetDiskFreeSpaceExW` edge semantics (`native/clot_fs_space.c:116`, `src/fs.blood:955-963`):
+     - Passing a regular file directly succeeds on POSIX (`statvfs`) but fails with `ERROR_DIRECTORY` on Windows (mapped cleanly to `available: false`; all 4 production call sites pass directories: `src/migrate.blood:1905,2654`, `src/ops.blood:1995,2576`).
+     - Bare UNC share roots (`\\server\share`) require a trailing backslash (`\\server\share\`) for `GetDiskFreeSpaceExW`; missing backslash safely falls back to `available: false`.
+     - For nonexistent children under a `\\?\C:\...` path whose existing ancestor is still `> 260` chars, `find_existing_ancestor` strips `\\?\` (`src/fs.blood:959`), so Windows without `LongPathsEnabled` may return `available: false` (existing paths keep `\\?\` via `:955`).
+  3. Blood `0.0.30` prints `note: test verdict cache disabled for desktop: native link inputs could not be proved` now that `clot` compiles `native/clot_fs_space.c`.
+- **Untested Coverage at `d6b35ab`:** Live `clot-desktop` GUI launch/interactive runs on Linux/macOS/Windows (`desktop/` source untouched except `desktop/package.blood` `allow_ffi: true`; headless `rc=2` only), bare-metal Linux Wayland/GPU (`0.0.30`), `x86_64-apple-darwin`, and live Windows `\\?\` / UNC share root calls beyond CI's `D:\a\_temp\mv-win-smoke` check.
+

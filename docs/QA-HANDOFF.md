@@ -2,13 +2,26 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/v0.5.0` @ `c60f792f0bcb899ab378bf64f1e11748cc71d423` (base: `02d8ab8ac0f1096f3c314bb19c7c66d6cdc61b94`) (`v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–41)  
+**Reviewed Target:** `feature/v0.5.0` @ `d6b35ab422173461d707fa9cacca8fe69d451ac9` (parent merge `f692e9b` over `c60f792` + `82c1595`) (`v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 shim)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–42)  
 **Date:** 2027-01-02  
 
 ---
 
-## 0. `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration (`c60f792`) — **`PASS` (Windows CI `164889306988` In Progress)**
+## 0. `v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 Shim (`d6b35ab`) — **`PASS` (CI `53263989944` `4/4` Green)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict:** **`PASS`** — zero Critical, High, Medium, or blocking Low defects; ready to advance to `v0.5.0` Slice 3 (or merge).
+- **Security & Scope Audit (`c60f792..d6b35ab`):** `native/clot_fs_space.c` (171 lines) passes `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion` cleanly; strict NULL/zero-length/embedded-NUL rejection, zeroed outputs on error, bounded stack buffers, `EINTR` retry, `clot_mul_u64` overflow checks, Win32 `WIN32_LEAN_AND_MEAN`/no `<wchar.h>`/`MB_ERR_INVALID_CHARS`/correct `GetDiskFreeSpaceExW` argument order, zero heap alloc/globals/process exec (`nm -u` object: only `__errno_location`, `memchr`, `memcpy`, `statvfs`). Root `package.blood` exposes strictly `symbols: ["clot_disk_space"]`; `desktop/package.blood` adds `allow_ffi: true` on `clot` only; `phase0/` stays zero-FFI; zero `std.sys.Process` calls remain in `src/`/`desktop/`/`tests/` (`.Process` verified required solely by `std.sys.Signals.Live` in Blood `0.0.30` `std.sig:6391`). `.github/workflows/ci.yml` is a strict 1:1 `rootAllow` rename (`df -Pk parser` → `clot_disk_space shim`).
+- **Local Verification (`blood 0.0.30`, `BLOOD_DB="$HOME/.cache/blood-qa-030"`):** `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `11` advice), `blood lint clot_desktop` (`rc=0`, `2` advice), `blood test --timeout 120` (`rc=0`, **`90/90`**), `blood test --engine vm -k "(VM)"` (`rc=0`, **`3/3`**), `phase0` (`rc=0`, `0 lint findings`, **`19/19`**), `clot` release (`0.3.2`, `2,517,456` B, `libc.so.6` only, `nm -D` shows `statvfs@GLIBC_2.2.5` & zero `popen`/`system`/`exec`/`posix_spawn`/`fork`/`vfork`), standalone offline CLI build without `desktop/` (`BLOOD_OFFLINE=1`, `rc=0`, `2,517,456` B, `libc.so.6` only), `clot-desktop` (`0.4.0`, `3,614,512` B, headless `rc=2`).
+- **Live `storage --json` & `doctor --json` Parity vs `df -Pk`:** Exact **`0 B` drift** on `-dir`, `models 日本語 dir`, and `/dev/shm/.../models` (`tmpfs`), plus `doctor --json` nonexistent nested `--index` resolving cleanly on both `overlay` (`80.67 GiB / 97.87 GiB`) and `tmpfs` (`7.81 GiB / 7.81 GiB`).
+- **CI Run `53263989944` (`feature/v0.5.0` @ `d6b35ab`) — `4/4` `success`:** `Linux arm64` (`164949149094`, `1m 1s`, `90/90`), `Linux x86_64` (`164949149322`, `1m 42s`, `90/90`, headless desktop `rc=2`), `Windows x86_64` (`164949149339`, `2m 41s`, `QA-050 D:\a\_temp\mv-win-smoke available_bytes=235766702080`, `Windows CLI smoke battery passed`, root **`64/90`** w/ `26` exact symlink allowlist, `phase0` **`17/19`** w/ `2`), `macOS arm64` (`164949149512`, `1m 53s`, `90/90`).
+- **Findings / Informational:** Zero new defects (`QA-069`–`QA-091` remain `CLOSED`). Three non-blocking notes in §42.5: minor comment phrasing on `native/clot_fs_space.c:89-93`, Win32 `GetDiskFreeSpaceExW` regular-file / bare-UNC-slash / stripped-`\\?\` long-ancestor edge semantics (all gracefully return `available: false`), and Blood `0.0.30` disabling test verdict cache for `desktop`. Live `clot-desktop` GUI on `d6b35ab` is `NOT TESTED` (unchanged `desktop/src/`).
+
+---
+
+### 0.0i Prior Verdict (Superseded by Section 0 Above): `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration (`c60f792`) — **`PASS` (Windows CI `164889306988` In Progress)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

@@ -3039,3 +3039,66 @@ All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging li
   3. Blood `0.0.30` prints `note: test verdict cache disabled for desktop: native link inputs could not be proved` now that `clot` compiles `native/clot_fs_space.c`.
 - **Untested Coverage at `d6b35ab`:** Live `clot-desktop` GUI launch/interactive runs on Linux/macOS/Windows (`desktop/` source untouched except `desktop/package.blood` `allow_ffi: true`; headless `rc=2` only), bare-metal Linux Wayland/GPU (`0.0.30`), `x86_64-apple-darwin`, and live Windows `\\?\` / UNC share root calls beyond CI's `D:\a\_temp\mv-win-smoke` check.
 
+---
+
+## 43. `v0.5.0` Slice 3 (`#1`): Linux Freedesktop Packaging & Polish (`73bddb8`) — **`PASS` (CI `53264796849` `4/4` Green)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Candidate Reviewed (frozen, detached HEAD in `/home/antigravity/LegioN2004/clot-review`):** `feature/v0.5.0` @ `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5` (parent `d6b35ab422173461d707fa9cacca8fe69d451ac9`)
+- **Toolchain Used:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` at `$HOME/.blood-0.0.30/bin/blood` (`BLOOD_DB="$HOME/.cache/blood-qa-030"`, `phase0` at `$HOME/.cache/blood-qa-030-p0`)
+- **Reviewer Verdict:** **`PASS`** — zero Critical, High, Medium, or blocking Low defects. Clean Freedesktop v1.5 `.desktop` entry and standalone XML SVG icon, accurate `format_move_error_gui` banner polish preserving CLI strings and `tech_detail`, synced `README.md`, clean `clot_fs_space.c` / `EMLINK_ERRNO` comments, `91/91` local tests + live `Xvfb :99` `r6` and hard-linked Move refusal probes `PASS`, and CI run **`53264796849`** **`4/4` `success`**.
+
+### 43.1 Diff Audit (`d6b35ab..73bddb8`, 11 files, +151/-42)
+
+| File / Area | Status | Verified Details |
+|---|---|---|
+| `packaging/linux/clot-desktop.desktop` | **PASS** | `desktop-file-validate` unavailable on host; strict Python Freedesktop Desktop Entry v1.5 validator passed (`11` keys, LF line endings, trailing newline, no duplicates, `Version=1.5`, `Type=Application`, `Exec=clot-desktop`, `Icon=clot`, `Terminal=false`, `Categories=Utility;System;`, `Keywords` = `9` entries ending in `;`, `StartupWMClass=clot-desktop`). Live X11 `XGetClassHint` returned `res_name=b'clot-desktop'`, `res_class=b'Clot-desktop'`, confirming exact `res_name` match. |
+| `packaging/linux/clot.svg` | **PASS** | Valid standalone XML SVG (`<?xml version="1.0" encoding="UTF-8"?>`, `xmlns="http://www.w3.org/2000/svg"`, `viewBox="0 0 128 128"`, `width="128"`, `height="128"`, `role="img"`, `aria-label="Clot"`). Zero `<script>`, `<foreignObject>`, `<image>`, `<a>`, event handlers, `http(s)://`, `javascript:`, or `data:` URIs. Internal gradient refs `url(#bg)` and `url(#drop)` resolve cleanly. |
+| `desktop/src/state.blood`, `desktop/src/worker.blood`, `desktop/tests/desktop_tests.blood` (`format_move_error_gui`) | **PASS** | Rewrites **only** the two exact `src/migrate.blood` hard-link refusal phrases (`:2571` `"requires --break-hardlink"` and `:2649` `"pass --break-hardlink to copy and unlink this link"`) to point to the exact `"Break hard-link"` toggle label verified at `desktop/src/views.blood:520` (with CLI `--break-hardlink` noted as alternative). Both `PreviewMove` (`:543-544`) and `ApplyMove` (`:572-573`) preserve raw `ClotError.message(e)` in `WorkerOutcome.tech_detail` (`move m`). `src/migrate.blood` CLI strings are untouched; unrelated errors pass through unchanged (confirmed by pure unit test). |
+| `README.md` | **PASS** | Zero `Zero-Bill` / `zero bill` phrasing (`docs/ROADMAP.md:193` retains historical `"Zero-bill public-repo GitHub Actions matrix"`, untouched in Slice 3). Live `feature/v0.5.0` text accurately reflects Blood `0.0.30` + `ADR-010` `clot_disk_space` shim (zero runtime subprocesses); historical `v0.4.0`/`v0.3.2` notes and tables remain accurate. Linux Desktop Entry install snippet paths match `packaging/linux/{clot-desktop.desktop,clot.svg}` → `$HOME/.local/share/{applications/clot-desktop.desktop,icons/hicolor/scalable/apps/clot.svg}`. *(Minor typo noted below in §43.5.)* |
+| `.agents/skills/blood/SKILL.md` | **PASS** | Intentionally untouched; lines `16` and `158` describe the vendored `v0.0.25` skill snapshot, not Clot's active pin. |
+| `src/fs.blood:419-421` (`EMLINK_ERRNO = 31`) | **PASS** | Doc comment accurately notes Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)` and keeps `31` pending Windows raw-errno verification. |
+| `native/clot_fs_space.c:89-90` | **PASS** | Clarified BMP 3:1 vs. supplementary-plane 2:1 UTF-8 → UTF-16 code-unit bound comment; strict C11 compile passes cleanly. |
+
+### 43.2 Local Verification (`clot-review`, exact exit codes)
+
+| Command / Check | Exit | Result |
+|---|---|---|
+| Python Desktop Entry v1.5 + SVG XML validation | `0` | `DESKTOP OK: 11 keys, categories=['Utility', 'System'], keywords=9`; `SVG OK: standalone XML, viewBox=0 0 128 128, 0 external refs/scripts`; `SVG REFS OK: defined ids=['bg', 'drop']` |
+| `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null` | `0` | Zero warnings, zero errors |
+| `blood load . && blood check` | `0` | `ok: load`, `ok: check` |
+| `blood lint clot` | `0` | `0` errors/warnings (`11` pre-existing advice items) |
+| `blood lint clot_desktop` | `0` | `0` errors/warnings (`2` pre-existing advice items) |
+| `blood test --timeout 120` | `0` | `ok listed=0 picked=91 executed=91 passed=91 failed=0 skipped=0 refused=0` |
+| `blood test --engine vm -k "(VM)"` | `0` | `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `phase0`: `blood check && blood lint && blood test` | `0` | `ok: 0 lint findings`, `ok listed=0 picked=19 executed=16 passed=19 failed=0 skipped=0 refused=0 cached=3` |
+| `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `0` | `3,618,608` B; `--version` → `0.4.0` |
+| `DISPLAY="" WAYLAND_DISPLAY="" timeout 10 ./target/clot-desktop` | `2` | Clean missing-display exit (**not** counted as a GUI launch pass) |
+
+### 43.3 Live `Xvfb :99` + Vulkan `llvmpipe` Verification
+
+- **`qa/x11_interactive_r6.py` (`rc=0` — `BUILD PASS`, `LAUNCH PASS`, `INTERACTIVE TEST PASS`):**
+  - Fresh launch, Settings `Add Folder` + `Scan`, `Duplicates` tab visually inspected (`[canonical (proposed)]`, `[duplicate copy]`, `[hard-linked]`, POSIX separators), `Move` invalidation (`banner_diff=0.0545`, `apply_disabled_after_edit=true`, screenshot verified), `Share` → `Apply` → `QA-090` scrim (`header 27.8->15.6`, `top 26.3->14.6`, `bottom 29.4->16.8`) → `Confirm Rollback` (distinct inode, SHA-256 match, `(restored)`), clean `WM_DELETE_WINDOW` exit (`rc=0` in `32 ms`, `0` stdout / `0` stderr).
+- **Targeted Slice 3 Live Probe (`WM_CLASS` + Cross-FS Hard-Linked Move Preview Refusal, `rc=0`):**
+  - `XGetClassHint` confirmed `res_name=b'clot-desktop'`, `res_class=b'Clot-desktop'`.
+  - Cross-FS `/tmp/.../hl_a.gguf` (`nlink=2`) → `/dev/shm/.../moved_hl.gguf` preview showed the red `ERROR` banner visually: `Move preview failed: refused unsafe operation on '.../hl_a.gguf': source is hard-linked (nlink > 1) and moving across devices requires enabling the "Break hard-link" toggle (or running \`clot move --break-hardlink\` in the CLI)` directly above the `Break hard-link` switch, with `DST_EXISTS=False` and clean `WM_DELETE_WINDOW` `rc=0` (`0` stdout / `0` stderr).
+- **Cleanup:** `target/` removed inside `clot-review` (`git status` spotless at `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5`); temporary screenshot dirs and Xvfb log removed.
+
+### 43.4 CI Run `53264796849` (`feature/v0.5.0` @ `73bddb8`) — **`4/4` `success`**
+
+| Job ID | Platform | Duration | Status | Verified Output |
+|---|---|---|---|---|
+| `164951701871` | Linux `arm64` (`ubuntu-24.04-arm`) | `1m 12s` | **`success`** | `91/91`, VM `3/3`, `phase0` `19/19` |
+| `164951701840` | Linux `x86_64` (`ubuntu-24.04`) | `2m 3s` | **`success`** | `91/91`, VM `3/3`, `phase0` `19/19`, `clot-desktop` built (headless `rc=2`) |
+| `164951701528` | Windows `x86_64` (`windows-latest`) | `2m 24s` | **`success`** | `QA-050 D:\a\_temp\mv-win-smoke available_bytes=235766685696`, `Windows CLI smoke battery passed`, root **`65/91`** (`allowlisted_symlink_enosys=26`), `phase0` **`17/19`** (`allowlisted_symlink_enosys=2`) |
+| `164951701901` | macOS `arm64` (`macos-15 APFS`) | `2m 37s` | **`success`** | `91/91`, VM `3/3`, `phase0` `19/19` |
+
+### 43.5 Non-Blocking Informational Notes & Untested Coverage
+
+- **Defects Opened:** **None** (`QA-069`–`QA-091` remain `CLOSED`).
+- **Informational (non-blocking):**
+  1. `README.md:19` says `(ADR-010 Accepted, Slice 2 d6b35ab, both QA §42 PASS)` — Slice 1 `c60f792` was QA **§41** `PASS` and Slice 2 `d6b35ab` was QA **§42** `PASS` (tiny doc reference typo).
+  2. `format_move_error_gui` includes literal Markdown backticks around `` `clot move --break-hardlink` `` in the plain-text GUI error banner (renders cleanly and accurately as ASCII backticks).
+  3. `desktop-file-validate` is not installed on this host (strict Python v1.5 spec validator used instead); installing `clot-desktop.desktop` and `clot.svg` into a live KDE/GNOME launcher was not tested here.
+- **Untested Coverage at `73bddb8`:** Live KDE/GNOME launcher icon/entry integration (`.desktop` + `clot.svg` rendering in a real DE menu/taskbar), `desktop-file-validate` CLI, bare-metal Linux Wayland/GPU (`0.0.30`), live Linux `arm64` / macOS `arm64` / Windows `x86_64` GUI runs on `0.0.30`, `x86_64-apple-darwin`, and live `EXDEV` `ApplyMove` hard-link refusal banner (only `PreviewMove` refusal was probed live; `ApplyMove` path covered by unit test + code audit).

@@ -2,13 +2,30 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/v0.5.0` @ `d6b35ab422173461d707fa9cacca8fe69d451ac9` (parent merge `f692e9b` over `c60f792` + `82c1595`) (`v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 shim)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–42)  
+**Reviewed Target:** `feature/v0.5.0` @ `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5` (parent `d6b35ab422173461d707fa9cacca8fe69d451ac9`) (`v0.5.0` Slice 3 `#1`: Linux Freedesktop packaging & polish)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–43)  
 **Date:** 2027-01-02  
 
 ---
 
-## 0. `v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 Shim (`d6b35ab`) — **`PASS` (CI `53263989944` `4/4` Green)**
+## 0. `v0.5.0` Slice 3 (`#1`): Linux Freedesktop Packaging & Polish (`73bddb8`) — **`PASS` (CI `53264796849` `4/4` Green)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict:** **`PASS`** — zero Critical, High, Medium, or blocking Low defects; ready for merge / next `v0.5.0` slice.
+- **Diff Audit (`d6b35ab..73bddb8`):**
+  - `packaging/linux/clot-desktop.desktop`: strict Python Freedesktop v1.5 spec check `PASS` (`11` keys, `Categories=Utility;System;`, `Keywords=9`, `StartupWMClass=clot-desktop` matches live X11 `res_name=clot-desktop` / `res_class=Clot-desktop`; `desktop-file-validate` unavailable on host).
+  - `packaging/linux/clot.svg`: standalone XML SVG (`128x128`, `viewBox="0 0 128 128"`), zero external refs/scripts/data URIs, `url(#bg)`/`url(#drop)` valid.
+  - `format_move_error_gui` (`desktop/src/{state,worker}.blood`, `desktop/tests/desktop_tests.blood`): rewrites only the two `src/migrate.blood` hard-link refusal phrases (`:2571`, `:2649`) to reference the real `"Break hard-link"` toggle (`desktop/src/views.blood:520`), keeps CLI strings and `WorkerOutcome.tech_detail` untouched, and passes unrelated errors through unchanged.
+  - `README.md` / `SKILL.md` / `EMLINK_ERRNO` / `clot_fs_space.c`: zero `Zero-Bill` phrasing in `README.md`; live `feature/v0.5.0` text accurately reflects Blood `0.0.30` + `ADR-010` shim; install snippet paths match; `.agents/skills/blood/SKILL.md` intentionally left at vendored `v0.0.25` snapshot; `EMLINK_ERRNO = 31` and UTF-8→UTF-16 comments accurate.
+- **Local Verification (`blood 0.0.30`, `BLOOD_DB="$HOME/.cache/blood-qa-030"`):** `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion` (`rc=0`), `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `11` advice), `blood lint clot_desktop` (`rc=0`, `2` advice), `blood test --timeout 120` (`rc=0`, **`91/91`**), `blood test --engine vm -k "(VM)"` (`rc=0`, **`3/3`**), `phase0` (`rc=0`, `0 lint findings`, **`19/19`**), `clot-desktop` (`0.4.0`, `3,618,608` B, headless `rc=2`).
+- **Live `Xvfb :99` + Vulkan `llvmpipe` Verification:** `qa/x11_interactive_r6.py` **`rc=0`** (`0` stdout/stderr, `[hard-linked]`, Move invalidation `banner_diff=0.0545`, `QA-090` scrim, `(restored)`, `WM_DELETE_WINDOW` `rc=0` in `32 ms`), plus targeted cross-FS hard-linked Move preview refusal + `XGetClassHint` probe **`rc=0`** (visually verified `"Break hard-link"` toggle banner directly above the switch; `DST_EXISTS=False`).
+- **CI Run `53264796849` (`feature/v0.5.0` @ `73bddb8`) — `4/4` `success`:** Linux `arm64` (`164951701871`, `1m 12s`, `91/91`), Linux `x86_64` (`164951701840`, `2m 3s`, `91/91`, headless desktop `rc=2`), Windows `x86_64` (`164951701528`, `2m 24s`, `QA-050` `available_bytes=235766685696`, root **`65/91`** w/ `26` symlink allowlist, `phase0` **`17/19`** w/ `2`), macOS `arm64` (`164951701901`, `2m 37s`, `91/91`).
+- **Findings / Informational:** Zero new defects (`QA-069`–`QA-091` remain `CLOSED`). Non-blocking notes: `README.md:19` typo (`"both QA §42 PASS"` vs. Slice 1 §41 / Slice 2 §42); literal backticks around `` `clot move --break-hardlink` `` in plain-text GUI banner; `desktop-file-validate` & live KDE/GNOME launcher menu integration `NOT TESTED`.
+
+---
+
+### 0.0j Prior Verdict (Superseded by Section 0 Above): `v0.5.0` Slice 2: `ADR-010` / Issue `#3` `clot_disk_space` C11 Shim (`d6b35ab`) — **`PASS` (CI `53263989944` `4/4` Green)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

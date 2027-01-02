@@ -326,3 +326,28 @@ All builds were executed on `phase0.main` from `/workspace/clot/phase0`:
   2. **X11 legacy `WM_NAME(STRING)` mojibake:** `linux/x11_linux.c:1203,1692` writes raw UTF-8 bytes into Latin-1 `XCB_ATOM_WM_NAME` (`XCB_ATOM_STRING`). Modern WMs display `—` properly via `_NET_WM_NAME`.
   3. **Generic `W`/`X` window icon:** No `.desktop` entry / app icon packaged in `v0.4.0`.
 
+### 5.6 Blood `v0.0.30` Migration & Upstream Audit (`2027-01-02`, `feature/v0.5.0`)
+
+- **Toolchain Installed Side-by-Side:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` at `$HOME/.blood-0.0.30` (SHA-256 `634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab` verified; `0.0.25` kept intact at `$HOME/.blood`).
+- **Locked Deps (`package.lock`, ZERO `.Git` overrides):** All `12` deps locked cleanly to `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`):
+  - `ui`: `blake3:c34e02f4634a8549b322a9b78ea69443089e67f3179f0afd1a7b05e53458feb2`
+  - `ui.app`: `blake3:5611d5683b675b9d852eef67b7c073dbe9d0b7192db7c93cefd9fc70b743ee60`
+  - `ui.desktop`: `blake3:860c53fcf1c6d9332ecdb584763234eeeaf6b59433b9febf2c7c9cd6fe4ead40`
+- **Read-Only Audit of `v0.0.30` `pkg/ui`, `ui.app`, `ui.desktop`, and `std.sig`:**
+
+| Item | Status in `v0.0.30` | Exact Evidence |
+|---|---|---|
+| `ui.desktop` PR `#13413` (`<wchar.h>`) | **Included** | `win/desktop_win.c:36` & `desktop_url.h:5` omit `<wchar.h>` (explicit MSVC x86 `<intrin.h>` `__asm__` comment) |
+| Linux CJK fallback (`#2861`) | **Not fixed** | `linux/text_linux.c:203-205` still hardcodes `"DejaVu Sans"` / `"Noto Sans"` / `faces[0]`; no `FcFontSort`/`FC_CHARSET` fallback *(color emoji atlas `EMOJI_SLOT` added at lines `49, 207-208`)* |
+| X11 legacy `WM_NAME(STRING)` | **Not fixed** | `linux/x11_linux.c:1427, 2092` still writes raw UTF-8 into `XCB_ATOM_WM_NAME` (`XCB_ATOM_STRING`) *(X11 peer clipboard `x11_clip_copy_peer` + XKB `XkbStateNotifyWire` added)* |
+| `FieldSpec` Enter submit | **Not added** | `view.blood:2699-2715` has no `on_submit` field |
+| Text clipboard API (`ui.app`) | **Not exposed** | `ui.WindowHost.clipboard_{read,write}` exists in `pkg/ui`, but `ui.app/runner.blood` only calls `sync_field_clipboard_out` internally; `ui.desktop` remains file/PNG only (`Unsupported` on Linux) |
+| Linux folder picker (`ui.desktop`) | **Not added** | `ui.desktop/package.blood` still compiles `desktop_stub.c` on Linux (`BLOOD_DESKTOP_ERR_UNSUPPORTED`) |
+| macOS `initial_size` | **Unchanged** | `mac/shell_mac.m:3249, 3264` unchanged (`initWithContentRect:rect` + `[win setContentSize:rect.size]` under `unified_toolbar`; diff vs `0.0.25` only adjusts traffic-light clamping) |
+| `std.sys` disk-space (`statvfs` / `GetDiskFreeSpaceExW`) | **Not present** | Zero matches in `std.sig` (`ADR-010` / Issue `#3` still requires approval or upstream `std`) |
+| `std.sys` CoW / `st_blocks` / `FIEMAP` (`QA-024`) | **Not in zero-FFI `std.sys.Fs`** | `std.sys.Stat` still lacks `blocks`; `std.os.StatxBuf` (`blocks: u64`, `STATX_BLOCKS`) + `DirFd.statx_{self,in}` + `Libc.ioctl` require `std.os.Libc` (FFI); `fclonefileat` is macOS clone only; zero `FIEMAP` helpers |
+| `std.os.EMLINK` | **Now exported** | `const std.os.EMLINK: i32 = os_errno(52)` in `std.sig` (Clot `src/fs.blood:419` left untouched for minimal migration diff) |
+| `WGPU_NATIVE_DIR` on Linux | **Still insufficient** | `WGPU_NATIVE_DIR="$HOME/.local/wgpu-native" blood build clot_desktop.main` exits `0` (`0.4.0`) with **no `libwgpu_native.so` linked**; `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang"` remains required (`3,688,240` B, links `libwgpu_native.so`, headless exits `2`) |
+- **API / Rewrite Notes (`0.0.25` → `0.0.30`):**
+  - `blood rewrite --to 0.0.30 --from 0.0.25` flagged `ui.app.Size.new` → `ui.Size.new` (`desktop/src/main.blood:297-298`) and `workspace.blood` `toolchain: "0.0.30"`.
+  - `blood check` rejected `.to_owned()` on `u64` values from `Map.get_view` (`src/discover.blood:433,442`, `src/ops.blood:936`).

@@ -1,14 +1,14 @@
 # Clot Roadmap (`docs/ROADMAP.md`)
 
-Clot follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.25`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
+Clot follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.30`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
 
 ---
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.4.0` — "Native Desktop GUI — Blood UI" (`feature/desktop-gui`, QA §39 `PASS` on `2c99959` @ `62f113c`; CI `53133852302`/`53133857545` `4/4` green; Draft PR #5 ready to merge into `agent/dev` — NOT yet merged/tagged)**  
-> **Shipped Baseline:** **`v0.3.2`** (`f33d291`, `origin/agent/qa @ 65fcaea` §30 **`PASS`** across all 4 CI platforms; `v0.3.0` @ `a238f7c`, `v0.3.1` @ `b27d13b`, `v0.3.2` @ `f33d291`).  
-> **`v0.4.0` Rationale:** `v0.4.0` is unreleased (highest tag is `v0.3.2`) and supersedes planning-only GUI notes. Unfinished workstreams (resumable downloads, user-facing inference benchmarks, `QA-024` CoW extent accounting, Issue #3 subprocess replacement / `ADR-010`, and Blood `v0.0.29+` migration) are **deferred to `v0.5.0+`** with all requirements and acceptance criteria preserved below.
+> **Active Milestone:** **`v0.5.0` (`feature/v0.5.0`) — Slice 1 Complete: Blood `v0.0.30` Toolchain Migration & Dependency Cleanup (`ADR-012`)**  
+> **Shipped Baseline:** **`v0.4.0`** (`5da310d`, published; includes `v0.3.2` @ `f33d291`, `v0.3.1` @ `b27d13b`, `v0.3.0` @ `a238f7c`).  
+> **`v0.5.0` Slice 1 Scope:** Migrated `workspace.blood`, `phase0/package.blood`, `package.lock` (all `12` deps @ `c28f09053cb2`, `refs/tags/v0.0.30`, **zero `.Git` overrides**), and `.github/workflows/ci.yml` from Blood `0.0.25` → `0.0.30`. Remaining backlog items (`ADR-010` / Issue #3 disk-space FFI, resumable downloads, inference benchmarks, `QA-024` CoW extent accounting) await dedicated ADRs/slices.
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.
@@ -230,5 +230,5 @@ Preserved intact with original requirements, findings, dependencies, and accepta
 2. **Resumable verified model downloads (`ADR-009` Phase 3 #3):** `.clot-part` staging, `write_durable`, mandatory streaming SHA-256/BLAKE3, `StorageInfo` pre-flight check (blocked on HTTP/TLS + audited crypto ADR).
 3. **Optional user-facing inference benchmarking (`ADR-009` Phase 3 #4):** Opt-in local `llama.cpp`/Ollama runner adapter reporting tok/s, TTFT, peak RSS (`--json` + human).
 4. **CoW / reflink extent accounting (`QA-024`, `ADR-008`):** Exact APFS `getattrlist` / Linux `FIEMAP` savings vs `recoverable_bytes_mode: "logical_upper_bound"`.
-5. **Unrelated performance optimizations, refactors, & Blood `v0.0.29+` migration:** Keep `v0.4.0` focused; migrate to Blood `v0.0.29+` once upstream releases PR `#13413` to drop the `.Git` override on `ui.desktop`.
+5. [x] **Blood `v0.0.30` migration & dependency cleanup (`v0.5.0` Slice 1, `ADR-012`):** Migrated `workspace.blood`, `phase0/package.blood`, `package.lock` (12 verified deps @ `refs/tags/v0.0.30`, zero `.Git` overrides; PR `#13413` included), and `.github/workflows/ci.yml`. Unrelated performance optimizations/refactors remain deferred.
 

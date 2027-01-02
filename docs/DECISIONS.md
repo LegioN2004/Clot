@@ -342,4 +342,32 @@ If approved, replace subprocess execution inside `StorageInfo.Host` with a singl
 - **Positive:** 100% Blood application and GUI code; shared safety/guardrail/WAL core; `clot` CLI stays strictly zero-FFI and headless-buildable; exact reproducible dependency lock (`package.lock`).
 - **Negative:** Root `workspace.blood` requires `toolchain` moved out of root `package.blood`, and Linux native GUI builds require `clang-19`, `wgpu-native` v29, and X11/Wayland/text dev packages (macOS/Windows interactive verification remains external).
 
+---
 
+## ADR-012: Controlled Blood `0.0.25` → `0.0.30` Toolchain Migration & Dependency Cleanup (`v0.5.0` Slice 1)
+
+**Status:** Accepted (`feature/v0.5.0`, Slice 1)  
+**Date:** `2027-01-02`  
+**Target Milestone:** `v0.5.0`
+
+### Context
+- On `v0.4.0` (`5da310d`), `workspace.blood` and `phase0/package.blood` pinned Blood `0.0.25` (`store vintage #e480e909`), requiring a `.Git` override solely on `ui.desktop` (`e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3`) to pull upstream PR `#13413` (dropping `<wchar.h>` in `win/desktop_win.c`).
+- Upstream `anomalyco/blood` released `v0.0.30` (`#b47e811c`, `store vintage #0a10e4f8`), which includes PR `#13413` (166 commits behind `v0.0.30`), raises `OLDEST_CHECKOUT_PIN` to `0.0.30`, enforces Clang 18+ / Apple Clang 17+ on non-Windows AArch64, and tightens lent-local / `view_escapes` checks.
+
+### Decision
+1. **Migrate workspace & CI to Blood `0.0.30`:**
+   - Update `workspace.blood` and `phase0/package.blood` `toolchain: "0.0.25"` → `"0.0.30"`.
+   - Update `.github/workflows/ci.yml` `BLOOD_VERSION: "0.0.30"`, pin all 4 verified `SHA256SUMS.txt` digests, and add an explicit Clang major-version floor check (`>= 18` on `linux-arm64`, `>= 17` Apple Clang / `>= 18` upstream Clang on `macos-arm64`).
+2. **Drop `ui.desktop` `.Git` override:**
+   - Change `desktop/package.blood` `ui.desktop` dependency back to `Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }`.
+   - Regenerate `package.lock` with `blood pkg update` so all `12` first-party dependencies lock uniformly to `commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"` (`refs/tags/v0.0.30`) with zero `.Git` overrides.
+3. **Minimal source compatibility fixes:**
+   - `desktop/src/main.blood`: migrate `ui.app.Size.new` → `ui.Size.new` (per `blood rewrite --to 0.0.30 --from 0.0.25`).
+   - `src/discover.blood` & `src/ops.blood`: drop obsolete `.to_owned()` calls on `u64` scalars returned by `Map.get_view`.
+4. **Strict scope boundaries preserved:**
+   - Root `package.blood` remains strictly zero-`pkg/*` and zero-FFI (`ADR-010` / Issue `#3` still awaits explicit approval).
+   - Release versions (`0.3.2` CLI / `0.4.0` desktop) remain unchanged until the `v0.5.0` release decision.
+
+### Consequences
+- **Positive:** Eliminates the last `.Git` dependency override, moves onto the supported `OLDEST_CHECKOUT_PIN` (`0.0.30`), gains `ui` color-emoji fallback and XKB `StateNotify` fixes, and preserves full test/VM/Phase-0/CLI-isolation green status.
+- **Negative:** Raises non-Windows AArch64 build requirements to Clang 18+ / Apple Clang 17+. Key `v0.0.25` UI gaps (Linux CJK fallback, X11 legacy `WM_NAME(STRING)`, Linux folder picker, `ui.app` text clipboard, `FieldSpec` Enter submit, macOS `initial_size`) and `std.sys` disk-space / `FIEMAP` gaps remain unchanged in `v0.0.30` (see `docs/BLOOD-RESEARCH.md` §5.6).

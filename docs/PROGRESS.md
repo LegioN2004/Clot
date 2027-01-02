@@ -1,8 +1,8 @@
 # Clot Progress & Baseline Benchmark Log (`docs/PROGRESS.md`)
 
-**Branch:** `feature/desktop-gui` (merged `origin/agent/dev` @ `ec43416eaecf5ec09db688a1e77420adb8f59c55` via `522e366adf106d59221e92ed7428581ad1f9a8b2`)  
-**Pinned Toolchain:** `blood 0.0.25 (store vintage #e480e909)`  
-**Scope:** Read-Only Core `v0.1.0` (M0–M4) through `v0.3.2` (shipped) + `v0.4.0` Native Desktop GUI (`feature/desktop-gui`: QA §39 **`PASS`** on `2c99959` @ `62f113c`; CI `53133852302`/`53133857545` **`4/4` green**; bare-metal Linux `x86_64` AMD Vega 8 Wayland+XWayland **`BUILD/LAUNCH PASS`**; Draft PR #5 ready to merge into `agent/dev`, not yet merged/tagged)
+**Branch:** `feature/v0.5.0` (branched from `agent/dev` after published `v0.4.0` @ `5da310d`)  
+**Pinned Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`  
+**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration & Dependency Cleanup (`ADR-012`)
 
 ---
 
@@ -504,3 +504,23 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
 - **Final Pre-Merge Milestone Status:** Ready to merge PR #5 into `agent/dev` (as directed by user) — **NOT yet merged inside this commit**, no release tag created (latest release remains `v0.3.2`).
 - **Remaining `NOT TESTED`:** Live Linux `arm64` GUI, `x86_64-apple-darwin`, manual macOS `800x540` resize, interactive KDE Wayland clicks.
 
+---
+
+## `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration & Dependency Cleanup (`feature/v0.5.0`, 2027-01-02)
+- **Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` installed side-by-side at `$HOME/.blood-0.0.30` (SHA-256 `634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab` verified; `0.0.25` retained at `$HOME/.blood`).
+- **Dependency Cleanup (`ADR-012`):** Dropped `ui.desktop` `.Git` override in `desktop/package.blood`; regenerated `package.lock` so all `12` verified deps lock uniformly to `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`).
+- **Minimal Fixes:** `desktop/src/main.blood` (`ui.app.Size.new` → `ui.Size.new`), `src/discover.blood` & `src/ops.blood` (removed `.to_owned()` on `u64` from `Map.get_view`), `src/ops.blood` & `desktop/src/state.blood` (runtime string `Blood 0.0.25` → `Blood 0.0.30`).
+- **CI Update (`.github/workflows/ci.yml`):** Bumped `BLOOD_VERSION` to `"0.0.30"` with all 4 verified `SHA256SUMS.txt` digests, added `feature/v0.5.0` trigger, and enforced Clang >= 18 (or Apple Clang >= 17) on non-Windows AArch64.
+- **Verification Gates (`BLOOD_DB="$HOME/.cache/blood-builder-030"`):**
+  - `blood pkg fetch` -> **`rc=0`**, `12 verified dependencies` (zero `.Git` overrides)
+  - `blood load .` -> **`rc=0`**, `ok: load`
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` / `blood lint clot_desktop` -> **`rc=0`**, `0` err/warn (`11` / `2` advice)
+  - `blood test --timeout 120` -> **`rc=0`**, `ok listed=0 picked=89 executed=80 passed=89 failed=0 skipped=0 refused=0 cached=9` (initial cold run: `executed=89 passed=89`)
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-030-p0" blood load . && blood check && blood lint && blood test)` -> **`rc=0`**, `0 lint findings`, `19/19` passed
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `0.3.2`, `ldd` `libc.so.6` only, `doctor` reports `Blood 0.0.30`
+  - Standalone CLI build without `desktop/` -> **`rc=0`**, `0.3.2`, `ldd` `libc.so.6` only
+  - `WGPU_NATIVE_DIR="$HOME/.local/wgpu-native" blood build clot_desktop.main` -> **`rc=0`** (`0.4.0`), **no `libwgpu_native.so` linked** (`0.0.30` still requires `BLOOD_CC` wrapper)
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,688,240` B, `0.4.0`, links `libwgpu_native.so`, headless `DISPLAY="" WAYLAND_DISPLAY=""` exits **`rc=2`**
+- **Audit Summary:** See `docs/BLOOD-RESEARCH.md` §5.6.

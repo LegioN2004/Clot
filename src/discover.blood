@@ -430,7 +430,7 @@ priv fn add_consolidated_entry(
     // hard-linked regular files (and symlinks to distinct hard links) remain separate.
     if entry.is_symlink {
         if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
-            let cidx: u64 = cidx_v.to_owned()
+            let cidx: u64 = cidx_v
             merge_entry(mut reg.entries[cidx], entry)
             reg.by_path.insert(norm_path, cidx)
             return false
@@ -439,7 +439,7 @@ priv fn add_consolidated_entry(
         // Consolidate a regular file against an earlier symlink or another canonical
         // alias reaching the same real file.
         if reg.by_canon.get_view(norm_canon) is .Some(cidx_v) {
-            let cidx: u64 = cidx_v.to_owned()
+            let cidx: u64 = cidx_v
             if reg.entries[cidx].is_symlink {
                 promote_regular_over_symlink(mut reg.entries[cidx], entry)
             } else {

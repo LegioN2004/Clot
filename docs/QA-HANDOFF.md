@@ -2,13 +2,27 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/v0.5.0` @ `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5` (parent `d6b35ab422173461d707fa9cacca8fe69d451ac9`) (`v0.5.0` Slice 3 `#1`: Linux Freedesktop packaging & polish)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–43)  
+**Reviewed Target:** `feature/v0.5.0` @ `8a35d56f8d1d39dd95e208dfcd79ea5dbd9619fb` (parent `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5`) (`v0.5.0` Slice 4 `ADR-013`: `clot download`, `clot bench-model`, `QA-024` docs, QA §43 nits)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–44)  
 **Date:** 2027-01-02  
 
 ---
 
-## 0. `v0.5.0` Slice 3 (`#1`): Linux Freedesktop Packaging & Polish (`73bddb8`) — **`PASS` (CI `53264796849` `4/4` Green)**
+## 0. `v0.5.0` Slice 4 (`ADR-013`): `clot download`, `clot bench-model`, `QA-024` & QA §43 Nits (`8a35d56`) — **`FAIL` (`QA-092`–`QA-094`; CI `53268264708` `4/4` Green)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict:** **`FAIL`** — **do NOT merge `feature/v0.5.0` into `agent/dev` until `QA-092` + `QA-093` (+ `QA-094` doc/warn) are fixed in `src/bench_model.blood`.** Everything in `src/download.blood`, `ADR-013`, `QA-024`, QA §43 nits, standalone offline CLI build, `clot-desktop` build, and 4-platform CI (`53268264708` `4/4` `success`) **passed**.
+- **Builder's Next Actionable Task (`src/bench_model.blood` + `tests/v050_tests.blood`):**
+  1. **`QA-092` (`Medium`):** Reject non-finite (`x - x != 0.0`) and negative values (`< 0.0`, and `<= 0.0` for `eval_tps`) in `parse_leading_f64` / `parse_llama_cpp_output` / `parse_ollama_output`. Today negative llama timings exit `rc=0` (`eval_tps: -40.0`, `ttft_ms: -12.5`) and `9`*400 overflow exits `rc=0` with `"eval_tps": null`.
+  2. **`QA-093` (`Medium`):** Reject leading-`-` `opts.model` (and guard/reject leading-`-` `opts.prompt`) for `ollama` (`run <model> <prompt> --verbose` currently allows `--model=-h` option injection).
+  3. **`QA-094` (`Low`):** Document `--tokens` as `llama-cpp`-only in `--help`/`README.md` and warn on stderr (or reject non-default `--tokens`) when `--runtime ollama`.
+- **Verified Passing (`8a35d56`):** Zero diffs in `package.blood`, `workspace.blood`, `package.lock`, `native/clot_fs_space.c`; `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `40` advice) / `clot_desktop` (`rc=0`, `2` advice), `blood test --timeout 120` (**`99/99`**), VM (**`3/3`**), `phase0` (**`19/19`**), release `clot` (`0.3.2`, `2,718,160` B, `libc.so.6` only), offline standalone CLI build w/o `desktop/` (`rc=0`, `libc.so.6` only), `clot-desktop` (`0.4.0`, `3,618,608` B, headless `rc=2`), full `download` smoke & tamper probes (incl. symlink `.clot-part`/`.meta.json`, forged sidecar, corrupt JSON meta, nested parent, `HTTPS`/`HTTP` refusal, Ollama/HF guardrails, `--keep-part`, `--reserve-bytes`), `QA §43` nits fixed (`README.md:19`, `format_move_error_gui` zero backticks).
+- **CI Run `53268264708` (`8a35d56`) — `4/4` `success`:** Linux `arm64` (`164962655183`, `57s`, `99/99`), Linux `x86_64` (`164962655146`, `1m 50s`, `99/99`, headless desktop `rc=2`), Windows `x86_64` (`164962655174`, `2m 4s`, `QA-050` `available_bytes=235766321152`, root **`73/99`** w/ `26` symlink allowlist, `phase0` **`17/19`** w/ `2`), macOS `arm64` (`164962654865`, `2m 16s`, `99/99`).
+
+---
+
+### 0.0k Prior Verdict (Superseded by Section 0 Above): `v0.5.0` Slice 3 (`#1`): Linux Freedesktop Packaging & Polish (`73bddb8`) — **`PASS` (CI `53264796849` `4/4` Green)**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

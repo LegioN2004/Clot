@@ -3102,3 +3102,85 @@ All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging li
   2. `format_move_error_gui` includes literal Markdown backticks around `` `clot move --break-hardlink` `` in the plain-text GUI error banner (renders cleanly and accurately as ASCII backticks).
   3. `desktop-file-validate` is not installed on this host (strict Python v1.5 spec validator used instead); installing `clot-desktop.desktop` and `clot.svg` into a live KDE/GNOME launcher was not tested here.
 - **Untested Coverage at `73bddb8`:** Live KDE/GNOME launcher icon/entry integration (`.desktop` + `clot.svg` rendering in a real DE menu/taskbar), `desktop-file-validate` CLI, bare-metal Linux Wayland/GPU (`0.0.30`), live Linux `arm64` / macOS `arm64` / Windows `x86_64` GUI runs on `0.0.30`, `x86_64-apple-darwin`, and live `EXDEV` `ApplyMove` hard-link refusal banner (only `PreviewMove` refusal was probed live; `ApplyMove` path covered by unit test + code audit).
+
+---
+
+## 44. `v0.5.0` Slice 4 (`ADR-013`): `clot download`, `clot bench-model`, `QA-024` Docs & QA §43 Nits (`8a35d56`) — **`FAIL` (`QA-092`–`QA-094`; CI `53268264708` `4/4` Green)**
+
+**Reviewed Candidate (frozen):** `8a35d56f8d1d39dd95e208dfcd79ea5dbd9619fb` (parent `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5`)  
+**Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` (`$HOME/.blood-0.0.30/bin/blood`, `BLOOD_DB="$HOME/.cache/blood-qa-030"`, `phase0` at `$HOME/.cache/blood-qa-030-p0`)  
+**Review Worktree:** `/home/antigravity/LegioN2004/clot-review` (detached HEAD, `target/` cleaned, spotless)  
+**Verdict:** **`FAIL`** — **do NOT merge `feature/v0.5.0` into `agent/dev` yet.** `src/download.blood`, `ADR-013`, `QA-024` docs, QA §43 nits, standalone offline CLI build, `clot-desktop` build, and 4-platform CI (`53268264708` `4/4` `success`) all pass cleanly; however, adversarial probes uncovered **2 Medium** (`QA-092`, `QA-093`) and **1 Low** (`QA-094`) defects in `src/bench_model.blood` that should be fixed (~20 lines + tests) before merge.
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` and `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity checksums, not production cryptographic guarantees.
+
+### 44.1 Security & Correctness Diff Audit (`73bddb8..8a35d56`)
+
+- **Protected Manifests & C11 Shim (`ZERO_DIFF` verified):** `package.blood`, `workspace.blood`, `package.lock`, and `native/clot_fs_space.c` all have **zero diff** — zero new `pkg/*` dependencies, zero new FFI symbols (strictly `["clot_disk_space"]`), zero new `caps` (reuses existing `.Process`).
+- **`src/download.blood` (926 lines) — `PASS`:**
+  - **Path validation:** Rejects empty, NUL, trailing `/` or `\`, `..` segments, protected Ollama/HF cache roots (reusing `clot.migrate.{collect_protected_ollama_roots, is_protected_engine_path}`), symlink/dir destinations, symlink/dir `.clot-part` staging paths (`OpenHow.ReadWriteCreateNoFollow`), and existing destinations without `--force`.
+  - **Sidecar & corrupt/tampered recovery:** Invalid JSON or wrong `schema_version` resets `resume_from` to `0` and truncates `.clot-part`. Forged sidecar matching `source`/`etag`/`total_bytes`/`bytes_written` is caught by mandatory full streaming `compute_full_hashes(part_path, want_sha256)` **before** atomic `rename_os` commit (deletes `.clot-part` + `.meta.json` unless `--keep-part`). Symlinked `.clot-part.meta.json` is safely replaced atomically by `write_durable` without modifying the symlink target (verified live).
+  - **Resume math & transport:** Correctly handles `206` partial resume (`resumed_from`), `200` full restart (`restarted = true`, `resumed_from = 0`), `416` already-complete, mid-stream ETag/`total_bytes` change reset, and `file://` URL parsing (POSIX, `localhost`, Windows drive letters; rejects `%00`, invalid hex/UTF-8, non-localhost authorities). `http://`/`https://` (case-insensitive) honestly refused (`rc=1`, `SafetyRefused`, cites `ADR-013`, `pkg/http`, `pkg/tls`).
+  - **Pre-flight space check:** `StorageInfo.disk_space(parent_dir)` checks `remaining_bytes + reserve_bytes` with `saturating_add_u64` and walks up to an existing ancestor when parent dirs do not exist yet (verified live).
+  - **JSON output:** RFC 8259 valid (`schema_version`, `source`, `destination`, `bytes_written`, `resumed_from`, `blake3`, `sha256`, `verified`, `dry_run`, `status`).
+- **`src/bench_model.blood` (597 lines) — `FAIL` (`QA-092`, `QA-093`, `QA-094`):**
+  - **Process safety:** Uses strict argv `Vec<str>` via `std.sys.Process.run` with **zero shell interpolation** (verified live: `--model "tiny;touch PWNED"` and `--prompt "hi $(touch PWNED)"` passed verbatim, `PWNED` absent).
+  - **No fabricated metrics:** `peak_rss_bytes` is strictly `null` (`None`); `ttft_ms` is `null` when prompt eval line is absent.
+  - **`--tokens` bounds:** Validates `1..=4096` (verified `0` and `4097` return `rc=1`).
+  - **Defects found:** See §44.4 (`QA-092`, `QA-093`, `QA-094`).
+- **QA §43 Nits & `ADR-013` / `QA-024` Docs — `PASS`:**
+  - `README.md:19`: fixed to `Slice 1 QA §41 / Slice 2 QA §42 PASS` (verified).
+  - `desktop/src/state.blood:599-609`: `format_move_error_gui` contains **zero** literal ASCII backticks (verified; unit test asserts `!contains("`")`).
+  - `docs/DECISIONS.md` (`ADR-013`): accurately documents zero-dep `file://` staging, honest HTTP/HTTPS refusal, strict-argv opt-in `bench-model`, and `QA-024` retaining `logical_upper_bound` because Blood `0.0.30` `std.sys.Stat` still lacks `st_blocks`.
+
+### 44.2 Local Verification & Smoke Probes (`8a35d56`)
+
+| Command / Probe | Exit Code | Result |
+|---|---|---|
+| `blood load .` / `blood check` | `0` / `0` | `ok: load`, `ok: check` |
+| `blood lint clot` / `blood lint clot_desktop` | `0` / `0` | `40` `clot` advice (up from `11`: `+20 needless_clone` in `tests/v050_tests.blood`, `+4 default_boilerplate` + `+1 banned_knob_name` in `src/bench_model.blood`, `+3 lex_stutter_type` + `+1 banned_knob_name` in `src/download.blood`) / `2` `clot_desktop` advice |
+| `blood test --timeout 120` | `0` | `ok listed=0 picked=99 executed=90 passed=99 failed=0 skipped=0 refused=0 cached=9` |
+| `blood test --engine vm -k "(VM)"` | `0` | `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `phase0`: `blood check && blood lint && blood test --timeout 120` | `0` | `ok: 0 lint findings`, `ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| `blood build clot.main --release --opt 3 -o target/clot` | `0` | `2,718,160` B; `--version` → `0.3.2`; `ldd`: `linux-vdso.so.1`, `libc.so.6`, `ld-linux-x86-64.so.2` only |
+| Standalone offline CLI build w/o `desktop/` (`BLOOD_OFFLINE=1 --offline`) | `0` | `2,718,160` B; `--version` → `0.3.2`; `ldd`: `libc.so.6` only |
+| `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `0` | `3,618,608` B; `--version` → `0.4.0`; `env -u DISPLAY -u WAYLAND_DISPLAY timeout 10 ./target/clot-desktop` → `rc=2` (**not** counted as GUI launch pass) |
+| `clot download --help` / `clot bench-model --help` | `0` / `0` | Clean usage output |
+| `clot download https://example.com/m.gguf <dst> --allow-unverified` | `1` | Honest `ADR-013` / `pkg/http` / `pkg/tls` refusal; no file written (`HTTP://` uppercase also `rc=1`) |
+| `clot download file://<synth> <dst> --sha256 <valid> --json` | `0` | Valid RFC 8259 JSON, byte-exact 4096 B copy, `verified: true`, staging cleaned up |
+| `clot download file://<synth> <dst2> --sha256 <0*64> --json` | `1` | `HashMismatch`, `<dst2>` absent, `.clot-part` & `.meta.json` removed (`--keep-part` retains both) |
+| Corrupt `.clot-part` + invalid JSON meta / forged valid meta | `0` / `1` | Invalid JSON resets `resumed_from: 0` & commits valid copy; forged meta caught by SHA-256 (`HashMismatch`), zero corrupt output committed |
+| Nested missing parent / empty file / dir src / symlink dst / symlink `.clot-part` / symlink `.meta.json` / `--dry-run` / huge `--reserve-bytes` / protected Ollama & HF paths | expected | All passed (`DL_NESTED_PARENT rc=0`, `DL_EMPTY rc=0`, `DL_DIR_SRC rc=1`, `DL_SYM_DST rc=1`, `DL_SYM_PART rc=1`, `DL_SYM_META rc=0` victim untouched, `DL_DRY_RUN rc=0` no writes, `DL_RESERVE_HUGE rc=1`, `DL_HF_PROTECTED rc=1`, `DL_OLLAMA_PROTECTED rc=1`) |
+| `clot bench-model --runtime ollama --model test --bin /nonexistent/ollama --json` | `1` | Clean `not found` error |
+| `clot bench-model` fake scripts: shell metachars, `--runtime foo`, `--tokens 0`/`4097` | `0` / `1` / `1` | Strict argv verified (`PWNED` absent, `peak_rss_bytes: null`, valid JSON); bounds enforced |
+| `clot bench-model` adversarial probes: negative llama timings, `9`*400 overflow, `--model=-h` on `ollama` | `0` / `0` / `0` | **Exposed `QA-092` & `QA-093`** (see §44.4) |
+
+### 44.3 CI Run `53268264708` (`feature/v0.5.0` @ `8a35d56`) — **`4/4` `success`**
+
+| Job ID | Platform | Duration | Status | Verified Output |
+|---|---|---|---|---|
+| `164962655183` | Linux `arm64` (`ubuntu-24.04-arm`) | `57s` | **`success`** | `99/99`, VM `3/3`, `phase0` `19/19` |
+| `164962655146` | Linux `x86_64` (`ubuntu-24.04`) | `1m 50s` | **`success`** | `99/99`, VM `3/3`, `phase0` `19/19`, `clot-desktop` built (headless `rc=2`) |
+| `164962655174` | Windows `x86_64` (`windows-latest`) | `2m 4s` | **`success`** | VM `3/3`, `QA-050` `1/1`, `D:\a\_temp\mv-win-smoke available_bytes=235766321152`, `Windows CLI smoke battery passed`, root **`73/99`** (`allowlisted_symlink_enosys=26`), `phase0` **`17/19`** (`allowlisted_symlink_enosys=2`) |
+| `164962654865` | macOS `arm64` (`macos-15 APFS`) | `2m 16s` | **`success`** | `99/99`, VM `3/3`, `phase0` `19/19` |
+
+### 44.4 New Findings Opened (`QA-092`–`QA-094`)
+
+- **`QA-092` (`Medium`, `OPEN` — `src/bench_model.blood:190-204,329-337,409-417`):** `bench-model` parsers accept negative timings/rates and silently emit `"eval_tps": null` with `rc=0` on `f64` overflow (`+inf`).
+  - *Repro 1 (negative):* Fake `llama-cli` emitting `prompt eval time = -12.5 ms / 10 tokens ( -1.25 ms per token, -800.0 tokens per second)` and `eval time = 500.0 ms / 20 runs ( 25.0 ms per token, -40.0 tokens per second)` exits `rc=0` with `"prompt_eval_tps": -800.0`, `"eval_tps": -40.0`, `"ttft_ms": -12.5`, `"total_ms": 487.5`.
+  - *Repro 2 (overflow → schema violation):* Fake `ollama` emitting `eval rate: <400×'9'> tokens/s` exits `rc=0` with `"eval_tps": null` (Blood's `std.json.encode_pretty` encodes non-finite `f64` as `null` despite `BenchModelResult.eval_tps: f64`).
+  - *Fix:* Reject non-finite values (`x - x != 0.0`) and negative values (`< 0.0`, and `<= 0.0` for `eval_tps`) in `parse_leading_f64` / `parse_llama_cpp_output` / `parse_ollama_output`, failing with `ClotError.InvalidConfig` (`rc=1`). Add unit tests for negative and overflowing values.
+- **`QA-093` (`Medium`, `OPEN` — `src/bench_model.blood:481-485,529-536`):** Leading-`-` option injection for `ollama` positional `--model` (and `--prompt`).
+  - *Repro:* `clot bench-model --runtime ollama --model=-h --bin <fake_ollama> --json` invokes `['run', '-h', 'Write a single short sentence about local AI models.', '--verbose']` (`rc=0`).
+  - *Fix:* Reject `opts.model.starts_with("-")` for `ollama` (and reject or guard leading-`-` `opts.prompt` since `--verbose` follows positional arguments). Add unit test coverage.
+- **`QA-094` (`Low`, `OPEN` — `src/bench_model.blood:491-495,529-536`, `src/cli.blood:221`):** `--tokens` is validated (`1..=4096`) for `ollama` but silently ignored (never passed to `ollama run` and undocumented as `llama-cpp`-only).
+  - *Fix:* Document `--tokens` as `llama-cpp`-only in `--help` / `README.md` and emit an explicit stderr warning (or reject non-default `--tokens`) when `--runtime ollama`.
+
+### 44.5 Non-Blocking Informational Notes & Untested Coverage
+
+- **Informational:**
+  1. `clot` lint advice rose from `11` (`73bddb8`) to `40` (`8a35d56`), mostly `20` `needless_clone` items in `tests/v050_tests.blood` (all non-blocking `advice lint[...]`).
+  2. `src/download.blood:586-591`: `can_resume_meta` permits resume when `head.total_bytes` is `.Some(rt)` and `meta.total_bytes` is `.None` (if `meta.bytes_written <= rt`); full pre-commit digest verification still prevents corrupt commits.
+  3. `src/download.blood:872-875`: POSIX `rename_os` remains theoretically subject to TOCTOU with `check_dest_clobber` without `RENAME_NOREPLACE` (consistent with existing Clot modules).
+- **Untested Coverage at `8a35d56`:** Live `clot-desktop` GUI on `8a35d56` (`desktop/src/state.blood` had only a 2-line backtick removal, verified by code audit + unit test + build), live real `llama-cli` / `ollama` binary execution (not installed on host; tested via fake argv scripts + `BenchRunner.Fake`), real LAN/Windows `file://` download, and cross-platform live GUI runs (`Linux arm64`, `macOS arm64`, `Windows x86_64`, `x86_64-apple-darwin`).
+

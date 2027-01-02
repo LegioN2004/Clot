@@ -48,12 +48,12 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
     - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Native Desktop GUI (`v0.4.0`: `clot-desktop`, Blood UI):**
     - Separate first-party Blood UI app (`desktop/`, `ADR-011`) sharing the `clot` core with 6 tabs (`Models`, `Details`, `Duplicates`, `Storage & Health`, `Share / Move`, `Settings`), virtualized scrolling, Dark/Light themes, macOS unified toolbar chrome, preview-by-default dry runs with invalidation and full-window rollback confirmation scrim, cooperative read-only cancel, and close-during-mutation guard.
-- **Zero-Bill 4-Platform CI (`.github/workflows/ci.yml`):**
-    - Public-repo GitHub Actions matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` APFS, `windows-latest` NTFS; `actions/checkout@v7`) running SHA-256-verified Blood `0.0.25` builds, checks, lint, tests, strict Windows symlink `ENOSYS` allowlist, and isolated CLI/NTFS smoke probes (green on `v0.4.0`: run `53155551301`).
 
 ---
 
 ## Fast Build & Run Times (Verified CI Benchmarks)
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) builds, checks, lints, and tests Clot on every push and pull request across Linux (`x86_64` and `arm64`), macOS (`arm64`), and Windows (`x86_64`).
 
 Zero caches. Fresh runners. Toolchain downloaded from scratch. Clot still builds, lints, tests, and smoke-checks across **4 platforms** faster than most projects finish `npm install`.
 

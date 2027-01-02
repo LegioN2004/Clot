@@ -416,7 +416,8 @@ pub enum FaultOp {
     Link
 }
 
-/// POSIX `EMLINK` errno value (31 on both Linux and Darwin; not exported by Blood 0.0.25 `std.os`).
+/// POSIX `EMLINK` errno value (31 on Linux and Darwin).
+/// Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)`, kept at `31` here pending Windows raw-errno verification.
 pub const EMLINK_ERRNO: i32 = 31
 
 @derive(Eq, Show)

@@ -86,7 +86,8 @@ int32_t clot_disk_space(
 
 #if defined(_WIN32)
     // Bounded stack UTF-16 buffer (8 KiB) avoids heap allocation and supports long/UNC/`\\?\` paths.
-    // Worst-case valid UTF-8 -> UTF-16 expansion is 3 UTF-8 bytes per UTF-16 code unit (BMP).
+    // Max 3 UTF-8 bytes per BMP UTF-16 code unit (4-byte supplementary planes emit 2 UTF-16 code
+    // units = 2:1); MultiByteToWideChar enforces the exact CLOT_WPATH_BUF_CAP - 1 output bound.
     enum { CLOT_WPATH_BUF_CAP = 4096 };
     if (path_len > (size_t)(CLOT_WPATH_BUF_CAP - 1) * 3u) {
         return (int32_t)ERROR_FILENAME_EXCED_RANGE;

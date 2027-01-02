@@ -1,32 +1,32 @@
 # Builder State (`docs/coordination/BUILDER-STATE.md`)
 
-- **Role:** BUILDER (`Clot v0.5.0` — Slice 2: `ADR-010` / Issue `#3` C11 Disk-Space Shim)
-- **Active Milestone:** `v0.5.0` (`feature/v0.5.0`, branched from `agent/dev` after published `v0.4.0` @ `5da310d`; merged `origin/agent/dev` `82c1595` @ `f692e9b`)
+- **Role:** BUILDER (`Clot v0.5.0` — Slice 3: Linux Freedesktop Packaging & Polish)
+- **Active Milestone:** `v0.5.0` (`feature/v0.5.0`, branched from `agent/dev` after published `v0.4.0` @ `5da310d`; Slice 1 `c60f792` & Slice 2 `d6b35ab` both QA §42 `PASS` @ `7d0f931`, CI `53245144314` & `53263989944` `4/4` green)
 - **Worktree:** `/home/antigravity/LegioN2004/clot-builder`
 - **Branch:** `feature/v0.5.0` (remote: `origin/feature/v0.5.0`)
-- **State:** **`SLICE_2_VERIFIED`** (pushing & monitoring 4-platform CI on `feature/v0.5.0`)
+- **State:** **`SLICE_3_VERIFIED`** (committing, pushing & checking 4-platform CI on `feature/v0.5.0`)
 - **Toolchain & Lock Revisions:**
   - Pinned compiler: `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` (`workspace.blood`, `phase0/package.blood`, `.github/workflows/ci.yml`)
   - `package.lock`: **all `12` verified deps @ `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`), ZERO `.Git` overrides**
   - Isolated caches: `BLOOD_DB="$HOME/.cache/blood-builder-030"` (workspace) and `$HOME/.cache/blood-builder-030-p0` (`phase0`)
   - Rootless `wgpu-native v29.0.1.1`: `$HOME/.local/wgpu-native/bin/wgpu-clang`
 - **Release Versions (unchanged):** CLI `0.3.2`, Desktop `0.4.0` (unchanged until `v0.5.0` release decision).
-- **Slice 2 Changes (`ADR-010` / Issue `#3`):**
-  - Added single-symbol C11 shim `native/clot_fs_space.c` (`clot_disk_space`) wrapping `statvfs` (POSIX) and `GetDiskFreeSpaceExW` (Windows; `WIN32_LEAN_AND_MEAN`, omits `<wchar.h>`), zero heap allocation, zero global mutable state, zero process execution, strict NULL/length/embedded-NUL rejection, overflow-checked multiply.
-  - Root `package.blood`: added scoped `ffi: Ffi { symbols: ["clot_disk_space"], common: Link { c_sources: ["native/clot_fs_space.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument"] } }`. (`-Wno-unused-command-line-argument` preserves strict `-Werror` on C code while tolerating compiler wrappers like `wgpu-clang` that inject `-L`/`-Wl,-rpath` during `-c` compiles.)
-  - `desktop/package.blood`: added `allow_ffi: true` on `Dep { name: "clot", ... }`.
-  - **`.Process` capability finding (`0.0.30`):** Zero `std.sys.Process` calls remain anywhere in `src/`, `desktop/`, or `tests/`. Both `package.blood` and `desktop/package.blood` retain `.Process` **solely** because Blood `0.0.30`'s `std.sys.Signals.Live` (used by `scan --watch` / `verify --watch`) carries `needs { std.sys.Process }` while `Cap` has no `.Signals` variant yet.
-  - `src/fs.blood`: declared `pub shareable extern service DiskSpaceSys`, switched `StorageInfo.Host` to `clot_disk_space`, hardened `find_existing_ancestor` (verbatim fast path for existing paths / `\\?\` / UNC, embedded-NUL guard, Windows drive root `C:/` & UNC handling), removed dead `run_powershell_driveinfo` / `parse_df_pk_line` / `parse_win_driveinfo_line` / `split_ws_tokens` / `is_capacity_pct_token`.
-  - Tests & CI: updated `tests/hash_dedup_tests.blood` (added symlink-free `ADR-010` shim edge-case test including direct `DiskSpaceSys` empty/NUL rejection; renamed `QA M1 ... and df -Pk parser` → `... and clot_disk_space shim`), updated `tests/formats_tests.blood` (`QA-050` live check, preserving `QA-057` `win_drive_letter`), updated 1:1 renamed test name in `.github/workflows/ci.yml` `rootAllow` (zero broadening).
-  - Docs: `ADR-010` marked `Accepted` (user-approved `2027-01-02`), `ADR-001` marked superseded in part, `AGENTS.md` §1.3, `docs/ROADMAP.md`, `docs/PROGRESS.md`, `docs/coordination/BUILDER-STATE.md`.
-  - `phase0/` left strictly zero-FFI.
+- **Slice 3 Changes:**
+  - `packaging/linux/clot-desktop.desktop`: valid Freedesktop Desktop Entry spec v1.5 (all 11 required/recommended keys verified).
+  - `packaging/linux/clot.svg`: standalone `128x128` geometric crimson/charcoal droplet SVG icon (zero external assets/scripts, XML validated).
+  - `desktop/src/state.blood`, `desktop/src/worker.blood`, `desktop/tests/desktop_tests.blood`: added `format_move_error_gui` so GUI `PreviewMove`/`ApplyMove` hard-link refusals point users to the `"Break hard-link"` toggle (with CLI alternative noted) while keeping `src/migrate.blood` CLI messages and `tech_detail` untouched; added pure unit test.
+  - `README.md`: synced live `feature/v0.5.0` state to Blood `0.0.30` + `ADR-010` `clot_disk_space` shim (zero runtime subprocesses), added Linux `.desktop`/icon install snippet, preserved historical `v0.4.0`/`v0.3.2` facts.
+  - `.agents/skills/blood/SKILL.md`: intentionally left unchanged (lines 16 & 158 describe the vendored `v0.0.25` skill snapshot, not Clot's active pin).
+  - `native/clot_fs_space.c`: clarified BMP 3:1 vs. supplementary-plane 2:1 UTF-8 → UTF-16 buffer comment.
+  - `src/fs.blood`: updated `EMLINK_ERRNO` doc comment; kept value `31` because Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)` and Windows raw-errno parity could not be confirmed from compiled Linux `k2-std`.
+  - Docs: updated `docs/ROADMAP.md`, `docs/PROGRESS.md`, `docs/coordination/BUILDER-STATE.md`.
 - **Verification Summary (Linux `x86_64`, Blood `0.0.30`):**
-  - `blood load .` (`rc=0`), `blood check` (`rc=0`), `blood lint clot` (`rc=0`), `blood lint clot_desktop` (`rc=0`)
-  - `blood test --timeout 120`: `90/90` passed (`failed=0 skipped=0 refused=0`, `rc=0`)
+  - `.desktop` + `.svg` Python validation: `rc=0` (`desktop-file-validate` unavailable on host)
+  - `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null`: `rc=0`
+  - `blood check` (`rc=0`), `blood lint clot` (`rc=0`, 11 advice), `blood lint clot_desktop` (`rc=0`, 2 advice)
+  - `blood test --timeout 120`: `91/91` passed (`failed=0 skipped=0 refused=0`, `rc=0`)
   - `blood test --engine vm -k "(VM)"`: `3/3` passed (`rc=0`)
   - `phase0`: `check` (`rc=0`), `lint` (`0` findings, `rc=0`), `19/19` passed (`rc=0`)
-  - `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null`: `rc=0`
-  - Release CLI: `0.3.2`, `ldd` `libc.so.6` only, `storage --json` exact byte match with `df -Pk`, `4.78 ms` full CLI latency
-  - Standalone offline CLI build (`mktemp -d`, no `desktop/`): `0.3.2`, `ldd` `libc.so.6` only (`rc=0`)
-  - `clot-desktop` (`wgpu-clang`): `0.4.0`, headless `rc=2`
-- **Next Action:** Push to `origin feature/v0.5.0`, report CI run ID for 4-platform verification (especially Windows Clang `<windows.h>` + `GetDiskFreeSpaceExW` and macOS APFS `statvfs`), then proceed to Slice 3 (`#1`).
+  - Release CLI: `0.3.2`, `2.5M`, `ldd` `libc.so.6` only (`rc=0`)
+  - `clot-desktop` (`wgpu-clang`): `0.4.0`, `3.5M`, headless `rc=2` (`target/` cleaned)
+- **Next Action:** Commit & push to `origin feature/v0.5.0`, report exact SHA, outputs, `EMLINK` decision, and CI run ID.

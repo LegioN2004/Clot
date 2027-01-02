@@ -2,7 +2,7 @@
 
 **Branch:** `feature/v0.5.0` (branched from `agent/dev` after published `v0.4.0` @ `5da310d`)  
 **Pinned Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`  
-**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1 (`ADR-012` Blood `v0.0.30` migration) + Slice 2 (`ADR-010` / Issue `#3` `clot_disk_space` C11 shim)
+**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1 (`ADR-012` Blood `v0.0.30` migration) + Slice 2 (`ADR-010` / Issue `#3` `clot_disk_space` C11 shim) + Slice 3 (Linux Freedesktop packaging & polish)
 
 ---
 
@@ -524,3 +524,32 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - `WGPU_NATIVE_DIR="$HOME/.local/wgpu-native" blood build clot_desktop.main` -> **`rc=0`** (`0.4.0`), **no `libwgpu_native.so` linked** (`0.0.30` still requires `BLOOD_CC` wrapper)
   - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3,688,240` B, `0.4.0`, links `libwgpu_native.so`, headless `DISPLAY="" WAYLAND_DISPLAY=""` exits **`rc=2`**
 - **Audit Summary:** See `docs/BLOOD-RESEARCH.md` §5.6.
+
+---
+
+## `v0.5.0` Slice 3: Linux Freedesktop Packaging & Polish (`feature/v0.5.0`, 2027-01-02)
+- **Prior Slices:** Slice 1 (`c60f792`) & Slice 2 (`d6b35ab`) both QA §42 **`PASS`** (`origin/agent/qa @ 7d0f931`), 4/4 CI green (`53245144314`, `53263989944`).
+- **Linux Freedesktop Packaging (`packaging/linux/`):**
+  - Added `packaging/linux/clot-desktop.desktop` (Desktop Entry spec v1.5, 11 required/recommended keys verified) and `packaging/linux/clot.svg` (standalone `128x128` geometric crimson droplet/dedup motif, zero external assets/scripts).
+  - Added concise user install snippet (`~/.local/share/applications/` and `~/.local/share/icons/hicolor/scalable/apps/`) in `README.md`.
+- **GUI Move Hard-Link Refusal Copy Polish (`desktop/src/{state,worker}.blood`, `desktop/tests/desktop_tests.blood`):**
+  - Added `format_move_error_gui` to rewrite CLI `--break-hardlink` refusal hints in `PreviewMove` and `ApplyMove` user-facing error banners to point to the existing `"Break hard-link"` toggle (with CLI command noted as alternative), while preserving raw `ClotError.message(e)` in `tech_detail` and leaving `src/migrate.blood` CLI strings intact.
+  - Added pure unit test `v0.5.0 Slice 3: GUI Move hard-link refusal copy points to Break hard-link toggle`.
+- **Docs & Small Cleanups:**
+  - Synced `README.md` live `feature/v0.5.0` notes to Blood `0.0.30` + `clot_disk_space` C11 shim (`ADR-010` `Accepted`, zero runtime subprocesses) while keeping historical `v0.4.0` / `v0.3.2` release rows accurate.
+  - Left `.agents/skills/blood/SKILL.md` unchanged (lines 16 and 158 describe the vendored `v0.0.25` skill snapshot, not Clot's active pin).
+  - Clarified `native/clot_fs_space.c:89-90` UTF-8 → UTF-16 BMP vs. supplementary-plane comment.
+  - Updated `src/fs.blood:419-420` `EMLINK_ERRNO` doc comment (kept at `31`; Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)`, kept pending Windows raw-errno verification).
+  - Updated `docs/ROADMAP.md`, `docs/PROGRESS.md`, `docs/coordination/BUILDER-STATE.md`.
+- **Verification Gates (`x86_64-unknown-linux-gnu`, `blood 0.0.30 #b47e811c`, `BLOOD_DB="$HOME/.cache/blood-builder-030"`):**
+  - Python Desktop Entry v1.5 + SVG XML validation -> **`rc=0`** (`desktop: OK (11 keys verified)`, `svg: OK (standalone XML SVG, 128x128)`; `desktop-file-validate` not installed)
+  - `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null` -> **`rc=0`**
+  - `blood check` -> **`rc=0`**, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`11` pre-existing advice)
+  - `blood lint clot_desktop` -> **`rc=0`**, `0` err/warn (`2` pre-existing advice)
+  - `blood test --timeout 120` -> **`rc=0`**, `ok listed=0 picked=91 executed=91 passed=91 failed=0 skipped=0 refused=0`
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-030-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, `19/19` passed (`cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.5M`, `0.3.2`, `ldd` `libc.so.6` only
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.5M`, `0.4.0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`** (`target/` cleaned)
+

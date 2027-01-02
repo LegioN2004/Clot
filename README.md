@@ -8,15 +8,15 @@ Somewhere on your SSD right now, Ollama, LM Studio, and Hugging Face are quietly
 
 ### The Serious Part
 
-**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.25`) using only Blood's standard library (`std`) and zero FFI. _(Runtime note: zero FFI does not mean zero OS tools — Clot invokes `df -Pk --` on Unix or PowerShell `[System.IO.DriveInfo]` on Windows solely for disk-space queries; see [ADR-001](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3).)_
+**Clot** is an open-source, single-binary universal local AI model management CLI written 100% in the [Blood](https://blood-lang.org/) programming language (`blood 0.0.30` on `feature/v0.5.0`; historical `v0.4.0` and earlier shipped on `blood 0.0.25`) using only Blood's standard library (`std`), zero external `pkg/*` dependencies, and one narrowly scoped single-symbol C11 filesystem-capacity shim (`clot_disk_space` in `native/clot_fs_space.c`, wrapping `statvfs` / `GetDiskFreeSpaceExW` per [`ADR-010`](docs/DECISIONS.md) / [Issue #3](https://github.com/LegioN2004/Clot/issues/3) — **zero runtime subprocesses**). _(Historical note: `v0.4.0` and earlier releases shipped zero-FFI and invoked `df -Pk --` on Unix or PowerShell `[System.IO.DriveInfo]` on Windows for disk-space queries.)_
 
 Clot discovers, inventories, deduplicates, inspects, and verifies local AI model weights across **Ollama**, **LM Studio**, **Hugging Face Hub caches**, **llama.cpp caches**, and **custom directories** without running background daemons or servers.
 
 > **Pre-Alpha Language & Integrity Disclaimer:**
 >
-> - Clot is built with **Blood `0.0.25`**, an experimental pre-alpha systems programming language.
+> - On `feature/v0.5.0`, Clot is built with **Blood `0.0.30`** (historical `v0.4.0` / `v0.3.2` releases used `0.0.25`), an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest release: [`v0.4.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.4.0)** (`5da310d`, [PR #5](https://github.com/LegioN2004/Clot/pull/5) merged into `agent/dev`; `clot-desktop` `0.4.0` + standalone `clot` CLI `0.3.2`; tag CI [`53155551301`](https://github.com/LegioN2004/Clot/actions/runs/53155551301) **`4/4` green**; independent QA `origin/agent/qa @ f53fac3` §39/§40 **`PASS`**, `QA-069`–`QA-091` all `CLOSED`). Earlier tags: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2) (`f33d291`), [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`), and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); [ADR-010](docs/DECISIONS.md) (`Proposed`) evaluates replacing disk-space subprocesses ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest published release: [`v0.4.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.4.0)** (`5da310d`, [PR #5](https://github.com/LegioN2004/Clot/pull/5) merged into `agent/dev`; `clot-desktop` `0.4.0` + standalone `clot` CLI `0.3.2` on Blood `0.0.25`; tag CI [`53155551301`](https://github.com/LegioN2004/Clot/actions/runs/53155551301) **`4/4` green**; independent QA `origin/agent/qa @ f53fac3` §39/§40 **`PASS`**, `QA-069`–`QA-091` all `CLOSED`). Earlier tags: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2) (`f33d291`), [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`), and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). **`feature/v0.5.0` (unreleased)** migrates to Blood `0.0.30` ([`ADR-012`](docs/DECISIONS.md), Slice 1 `c60f792`), replaces disk-space subprocesses with `native/clot_fs_space.c` ([`ADR-010`](docs/DECISIONS.md) `Accepted`, Slice 2 `d6b35ab`, both QA §42 **`PASS`**), and adds Linux Freedesktop `.desktop`/SVG packaging & GUI Move copy polish (Slice 3). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
 
 ---
 
@@ -70,7 +70,7 @@ _Push CI run [`52785099378`](https://github.com/LegioN2004/Clot/actions/runs/527
 
 **Binary Footprint & Runtime Highlights** (see [`docs/PROGRESS.md`](docs/PROGRESS.md) for full methodology and `tmpfs` caveats):
 
-- **Release CLI binary (`target/clot` `0.3.2`, Linux `x86_64`):** **`2.60 MiB`** (`2,726,304` B) — links `libc.so.6` only (zero GUI deps, zero external `pkg/*` deps, zero FFI).
+- **Release CLI binary (`target/clot` `0.3.2` shipped in `v0.4.0`, Linux `x86_64`, Blood `0.0.25`):** **`2.60 MiB`** (`2,726,304` B) — links `libc.so.6` only (zero GUI deps, zero external `pkg/*` deps; `v0.4.0` zero-FFI, `feature/v0.5.0` adds only single-symbol `clot_disk_space` in `native/clot_fs_space.c`).
 - **Startup latency (`v0.1.x` WSL2 Ryzen 5 3500U, `tmpfs`, 20 runs):** `--version` median **`1.48 ms`**, `list --json` (`10` entries) median **`1.88 ms`**.
 - **Large-file & memory behavior (`v0.1.x` WSL2, `tmpfs`):** sparse `2 GiB` GGUF `inspect --json` in **`3.49 ms`** / **`3.69 MiB`** peak RSS (`1,120 B` parsed); streaming `512 MiB` hash in **`4.52 MiB`** peak RSS (`1 MiB` constant buffer).
 - **Throughput (`blood bench -O3`, `v0.3.0` WSL2, `tmpfs`):** `XXH64` **`12,559.8 MB/s`**, `BLAKE3` **`1,835.1 MB/s`**, `SHA-256` **`1,711.7 MB/s`**, `GGUF parse` **`503.3 MB/s`**.
@@ -81,13 +81,13 @@ _Push CI run [`52785099378`](https://github.com/LegioN2004/Clot/actions/runs/527
 
 ## Prerequisites & Build Instructions
 
-Clot pins **Blood `0.0.25`** (`toolchain: "0.0.25"` in `workspace.blood` and `phase0/package.blood`) and requires **Clang 16+** (for Blood native linking). No external `blood pkg` dependencies or internet access are required for the CLI.
+On `feature/v0.5.0`, Clot pins **Blood `0.0.30`** (`toolchain: "0.0.30"` in `workspace.blood` and `phase0/package.blood`) and requires **Clang 16+** (for Blood native linking and compiling the single-symbol `native/clot_fs_space.c` C11 shim; Clang 18+ or Apple Clang 17+ on non-Windows `aarch64`). No external `blood pkg` dependencies or internet access are required for the CLI. _(Published `v0.4.0` / `v0.3.2` releases used Blood `0.0.25`.)_
 
 ```sh
-# Ensure Blood 0.0.25 is on PATH
+# Ensure Blood 0.0.30 is on PATH
 export PATH="$HOME/.blood/bin:$PATH"
 blood --version
-# Expected: blood 0.0.25 (store vintage #e480e909)
+# Expected: blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)
 
 # Bind/verify the package, run static checks, and run the test suite
 blood load .
@@ -105,9 +105,9 @@ blood build clot.main --release --opt 3 -o target/clot
 
 _(Optionally place `./target/clot` on your `PATH`, e.g. `~/.local/bin/clot`.)_
 
-### Native Desktop GUI (`v0.4.0` — Shipped on `agent/dev`, Blood UI)
+### Native Desktop GUI (`v0.4.0` Published; `feature/v0.5.0` on Blood `0.0.30` + Freedesktop Packaging)
 
-`desktop/` (`clot_desktop` `0.4.0` -> `clot-desktop`) uses Blood's first-party UI library (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`, locked in `package.lock` under `ADR-011`) and shares the exact same Blood core (`clot` `0.3.2`) via root `workspace.blood`. The `clot` CLI stays **100% zero-FFI and zero-GUI** (`ldd target/clot` links only `libc.so.6` / `libSystem.B.dylib`).
+`desktop/` (`clot_desktop` `0.4.0` -> `clot-desktop`) uses Blood's first-party UI library (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`, locked in `package.lock` uniformly at `refs/tags/v0.0.30` with **zero `.Git` overrides** under `ADR-011`/`ADR-012`) and shares the exact same Blood core (`clot` `0.3.2`, `allow_ffi: true` solely for `clot_disk_space`) via root `workspace.blood`. The `clot` CLI stays **100% zero-GUI** and zero-external-`pkg/*` (`ldd target/clot` links only `libc.so.6` / `libSystem.B.dylib`).
 
 Features include 6 tabs (`Models`, `Details`, `Duplicates`, `Storage & Health`, `Share / Move`, `Settings`), virtualized scrolling (`>250` rows), search/filter/sort, Dark/Light themes, macOS unified toolbar chrome (`Toolbar.Unified` + `52pt` flush header / `84pt` left clearance), preview-by-default dry runs with source+destination fingerprinting and invalidation (clearing stale ready banners), non-double-counted `[hard-linked]` duplicate display, atomic locked config merge, rollback WAL restore with full-window confirmation scrim, cooperative read-only cancel, and close-during-mutation guard.
 
@@ -116,8 +116,8 @@ Features include 6 tabs (`Models`, `Details`, `Duplicates`, `Storage & Health`, 
 blood pkg fetch
 
 # Build the native desktop binary (requires platform GUI deps below)
-# Linux rootless wgpu-native v29.0.1.1 (no /usr/local write required; Blood 0.0.25 trusts $prefix/include
-# when the clang wrapper sits inside $prefix/bin/ — WGPU_NATIVE_DIR alone is insufficient on 0.0.25):
+# Linux rootless wgpu-native v29.0.1.1 (no /usr/local write required; Blood 0.0.25 & 0.0.30 trust $prefix/include
+# when the clang wrapper sits inside $prefix/bin/ — WGPU_NATIVE_DIR alone is insufficient):
 #   Download wgpu-linux-x86_64-release.zip (v29.0.1.1, SHA-256:
 #   95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a) into $HOME/.local/wgpu-native
 #   Create $HOME/.local/wgpu-native/bin/wgpu-clang (no .sh suffix; use clang-19 or clang 18+):
@@ -137,6 +137,18 @@ BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood check
 BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood lint clot_desktop
 BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood test --timeout 120
 ```
+
+#### Linux Desktop Entry & Icon (Freedesktop)
+
+After placing `clot-desktop` on your `PATH` (for example `~/.local/bin/clot-desktop`), install the desktop entry and scalable icon for your user session:
+
+```sh
+install -Dm755 target/clot-desktop "$HOME/.local/bin/clot-desktop"
+install -Dm644 packaging/linux/clot-desktop.desktop "$HOME/.local/share/applications/clot-desktop.desktop"
+install -Dm644 packaging/linux/clot.svg "$HOME/.local/share/icons/hicolor/scalable/apps/clot.svg"
+```
+
+_(Run `update-desktop-database "$HOME/.local/share/applications"` or `gtk-update-icon-cache` if available and your launcher caches entries.)_
 
 | Platform | Runtime / Build Deps | Status (`v0.4.0` @ `5da310d`, tag CI [`53155551301`](https://github.com/LegioN2004/Clot/actions/runs/53155551301) **`4/4` green**, QA `f53fac3` §39/§40 **`PASS`**) |
 | --- | --- | --- |
@@ -385,12 +397,12 @@ Example `config.json` (`schema_version: 1`):
 
 | Document                                           | Purpose                                                                                                                                                                            |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`AGENTS.md`](AGENTS.md)                           | Contributor/agent workflow, pinned Blood `0.0.25` rules, safety boundaries, and module map                                                                                         |
+| [`AGENTS.md`](AGENTS.md)                           | Contributor/agent workflow, pinned Blood `0.0.30` rules, safety boundaries, and module map                                                                                         |
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)     | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests                                                                 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)     | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8)                                   |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & backlog: `v0.1.0`–`v0.4.0` shipped (`5da310d`), and `v0.5.0+` backlog items                                                                                 |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-011`, incl. proposed `ADR-010` for Issue #3 and `ADR-011` Blood UI exception)                                               |
-| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A Blood UI findings (§5)                                                                      |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & backlog: `v0.1.0`–`v0.4.0` shipped (`5da310d`), `feature/v0.5.0` Slices 1–3, and `v0.5.0+` backlog items                                                     |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-012`, incl. accepted `ADR-010` for Issue #3, `ADR-011` Blood UI exception, and `ADR-012` Blood `0.0.30` migration)          |
+| [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A–`0.0.30` Blood UI findings (§5)                                                             |
 | [`docs/LEARNING.md`](docs/LEARNING.md)             | Educational Blood & systems-programming guide grounded in Clot's implementation                                                                                                    |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md)             | Milestone & baseline benchmark log                                                                                                                                                 |
 | [`docs/HANDOFF.md`](docs/HANDOFF.md)               | External QA & security handoff checklist (released `v0.4.0` `5da310d`, `origin/agent/qa @ f53fac3` §39/§40 **`PASS`**, `QA-069`–`QA-091` all `CLOSED`)                             |

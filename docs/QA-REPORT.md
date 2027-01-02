@@ -2895,3 +2895,77 @@ All three observations below are upstream Blood `pkg/ui` `0.0.25` / packaging li
   - Manual macOS `800x540` resize
   - Interactive KDE Wayland synthetic clicks (blocked by KDE Remote Control permission dialog; not bypassed)
 - **Overall Merge Recommendation:** **`PASS` — Ready to merge PR #5 into `agent/dev`; NOT ready for release tag until separately decided.**
+
+---
+
+## 41. `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration (`c60f792`) — **`PASS` (Windows CI `164889306988` In Progress)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Candidate Reviewed (frozen, detached HEAD in `/home/antigravity/LegioN2004/clot-review`):** `feature/v0.5.0` @ `c60f792f0bcb899ab378bf64f1e11748cc71d423` (base: `02d8ab8ac0f1096f3c314bb19c7c66d6cdc61b94`)
+- **Toolchain Used:** Side-by-side `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` at `$HOME/.blood-0.0.30/bin/blood` (`BLOOD_DB="$HOME/.cache/blood-qa-030"`, `phase0` at `$HOME/.cache/blood-qa-030-p0`); `$HOME/.blood` (`blood 0.0.25 (store vintage #e480e909)`) verified untouched.
+- **Reviewer Verdict:** **`PASS`** — zero regressions from `0.0.25` → `0.0.30`, zero `.Git` overrides, all 4 CI SHA-256 checksums match official `anomalyco/blood` `v0.0.30` `SHA256SUMS.txt`. Confirm Windows CI job `164889306988` completes green before merging or opening Slice 2.
+
+### 41.1 Diff Audit (`02d8ab8..c60f792`, 15 files, `+176 / -103`)
+
+| Check | Status | Details |
+|---|---|---|
+| `workspace.blood` & `phase0/package.blood` | **PASS** | Both pin `toolchain: "0.0.30"` |
+| `desktop/package.blood` | **PASS** | Dropped `ui.desktop` `.Git` override cleanly → `Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }` |
+| `package.lock` | **PASS** | `12` `LockedDep` entries uniformly pinned to `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`), **0** `.Git` overrides |
+| Root `package.blood` | **PASS** | Untouched (`version: "0.3.2"`, zero `pkg/*`, zero FFI; `ADR-010` / Issue `#3` respected) |
+| Release versions | **PASS** | Unchanged: CLI `0.3.2` (`CLOT_VERSION`), Desktop `0.4.0` (`desktop/package.blood`) |
+| `.github/workflows/ci.yml` SHA-256s | **PASS** | All 4 digests match official `anomalyco/blood` `v0.0.30` `SHA256SUMS.txt` byte-for-byte (`linux-x86_64`: `634709a5...1ab`, `linux-arm64`: `db755c91...387`, `macos-arm64`: `302e8fa1...7ed`, `windows-x86_64`: `cd2afe5a...bec`) |
+| `.github/workflows/ci.yml` Clang floor | **PASS** | Strict fail-closed check on `linux-arm64` (`>= 18`) and `macos-arm64` (`>= 17` Apple clang / `>= 18` upstream Clang); exits `1` if unparseable or below minimum |
+| Minimal code diffs | **PASS** | `desktop/src/main.blood:297-298` (`ui.app.Size.new` → `ui.Size.new`), `src/discover.blood:433,442` & `src/ops.blood:936` (dropped obsolete `.to_owned()` on `u64` from `Map.get_view`), `src/ops.blood:2623` & `desktop/src/state.blood:856` (`Blood 0.0.25` → `Blood 0.0.30`) |
+| `ADR-012` & `docs/BLOOD-RESEARCH.md` §5.6 | **PASS** | Accurate and aligned with observed `0.0.30` toolchain behavior and preserved boundaries |
+
+### 41.2 Local Verification (`clot-review`, exact exit codes)
+
+| Command | Exit | Result |
+|---|---|---|
+| `blood --version` | `0` | `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` |
+| `blood pkg fetch` | `0` | `pkg: 12 verified dependencies` (`ui`, `ui.app`, `ui.desktop` FFI) |
+| `blood load .` | `0` | `ok: load` |
+| `blood check` | `0` | `ok: check` |
+| `blood lint clot` | `0` | `0` errors/warnings (`11` advice diagnostics) |
+| `blood lint clot_desktop` | `0` | `0` errors/warnings (`2` advice diagnostics) |
+| `blood test --timeout 120` | `0` | `ok listed=0 picked=89 executed=89 passed=89 failed=0 skipped=0 refused=0` (cold run) |
+| `blood test --engine vm -k "(VM)"` | `0` | `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0` |
+| `phase0`: `blood load . && blood check && blood lint && blood test` | `0` | `0 lint findings`, `executed=19 passed=19 failed=0 skipped=0 refused=0` |
+| `blood build clot.main --release --opt 3 -o target/clot` | `0` | `2,574,752` B; `--version` `0.3.2`; `ldd` `libc.so.6` only; `doctor --json` `runtime_capabilities` reports `clot 0.3.2 (Blood 0.0.30)` |
+| `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` | `0` | `3,688,240` B; `--version` `0.4.0`; `ldd` includes `libwgpu_native.so`, Wayland, XCB, xkbcommon, HarfBuzz, Fontconfig, FreeType |
+| `DISPLAY="" WAYLAND_DISPLAY="" timeout 10 ./target/clot-desktop` | `2` | Clean missing-display exit (`ui linux: no Wayland ... or X11 ... display`) — **not** counted as a GUI launch pass |
+
+### 41.3 Live `Xvfb :99` + Vulkan `llvmpipe` Smoke Test (`qa/x11_interactive_r6.py`)
+
+- **Command:** `python3 qa/x11_interactive_r6.py --binary /home/antigravity/LegioN2004/clot-review/target/clot-desktop --out-dir .../scratch/qa-r7-030 --display :99`
+- **Status:** **`BUILD PASS` / `LAUNCH PASS` / `INTERACTIVE TEST PASS` (`rc=0`)**
+- **Verified Visual & Behavioral Parity (`0.0.25` → `0.0.30`):**
+  - Clean `1140x760` dark layout, `v0.4.0 · core v0.3.2` badge, zero clipping/overlap.
+  - `Duplicates` (`qa-r6-duplicates.png`): `[canonical (proposed)]`, `[duplicate copy]`, and `[hard-linked]` labels rendered with POSIX separators.
+  - `Move` invalidation (`qa-r6-move-invalidated.png`): `INFO Move inputs changed — dry-run preview cleared. Run Preview Move again.`, `apply_disabled_after_edit=true`, `banner_diff=0.0545`.
+  - `QA-090` scrim (`qa-r6-rb-dialog.png`): full-window dim (`header 27.8->15.6`, `top 26.3->14.6`, `bottom 29.4->16.8`).
+  - `Rollback` (`qa-r6-rb-restored.png`): `rolled_back` badge + `(restored)` label rendered cleanly.
+  - Clean `WM_DELETE_WINDOW` exit: `rc=0` in `32 ms`, `0` stdout, `0` stderr.
+- **Cleanup:** `target/` removed inside `clot-review` (`git status` clean at `c60f792f0bcb899ab378bf64f1e11748cc71d423`).
+
+### 41.4 CI Run `53245144314` (`feature/v0.5.0` @ `c60f792`)
+
+| Job ID | Platform | Duration | Status | Notes |
+|---|---|---|---|---|
+| `164889306780` | macOS `arm64` (`macos-15 APFS`) | `2m 11s` | **`success`** | Logs unavailable until overall run completes |
+| `164889306966` | Linux `x86_64` (`ubuntu-24.04`) | `2m 4s` | **`success`** | Logs unavailable until overall run completes |
+| `164889306990` | Linux `arm64` (`ubuntu-24.04-arm`) | `1m 22s` | **`success`** | Logs unavailable until overall run completes |
+| `164889306988` | Windows `x86_64` (`windows-latest`) | `~3m+` | **`in_progress`** | Still executing at review close (no polling loop) |
+
+### 41.5 Non-Blocking Informational Notes & Untested Coverage
+
+- **Defects Opened:** **None** (`QA-069`–`QA-091` remain `CLOSED`).
+- **Informational (non-blocking follow-ups):**
+  1. `README.md` still references `Blood 0.0.25` (lines 11, 17, 52, 62, 84, 87, 90, 119, 120, 143, 388) — refresh in a docs/release slice.
+  2. `.agents/skills/blood/SKILL.md` (lines 16, 158) still cites `0.0.25` — refresh in a follow-up slice.
+  3. `src/fs.blood:419` doc comment still says `not exported by Blood 0.0.25 std.os` (intentionally untouched for minimal diff; noted in `docs/BLOOD-RESEARCH.md` §5.6).
+  4. Blood `0.0.30` `blood lint` emits `11` advice items on `clot` and `2` on `clot_desktop` (`rc=0`, non-blocking).
+  5. QA session hygiene note: the `clot doctor --json` probe omitted `HOME="$HOME_TMP"`, so `root:*` checks stat'd absent default dirs under `/home/antigravity` (zero files read/created).
+- **Untested on `0.0.30`:** Windows `x86_64` CI completion (`164889306988` still `in_progress`), live macOS `arm64` GUI (`0.0.30` build), live Windows `x86_64` GUI (`0.0.30` build), live bare-metal Linux Wayland/GPU GUI (`0.0.30` build), live Linux `arm64` GUI, `x86_64-apple-darwin`.

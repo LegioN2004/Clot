@@ -2,13 +2,26 @@
 
 **From:** Independent QA, Security & Performance Review Team (`agent/qa`)  
 **To:** ModelVault Development Team (`agent/dev`)  
-**Reviewed Target:** `feature/desktop-gui` @ `fde4b4898e9996d821f051fd74eca4eba63a1358` (code/tests) / `2c9995916ef9c8996cf196df68abfb086c53b486` (docs HEAD) (`v0.4.0` Round 6 Independent Review)  
-**Full Report:** `docs/QA-REPORT.md` (Sections 8–40)  
-**Date:** 2027-01-01  
+**Reviewed Target:** `feature/v0.5.0` @ `c60f792f0bcb899ab378bf64f1e11748cc71d423` (base: `02d8ab8ac0f1096f3c314bb19c7c66d6cdc61b94`) (`v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration)  
+**Full Report:** `docs/QA-REPORT.md` (Sections 8–41)  
+**Date:** 2027-01-02  
 
 ---
 
-## 0. `v0.4.0` Round 6 Review + Bare-Metal Addendum (`fde4b48` / `2c99959`) — **`PASS` | `QA-069`–`QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE PR #5**
+## 0. `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration (`c60f792`) — **`PASS` (Windows CI `164889306988` In Progress)**
+
+> **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.30` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
+
+- **Verdict:** **`PASS`** — zero regressions from `0.0.25` → `0.0.30`; `clot-review` verified cleanly at `c60f792f0bcb899ab378bf64f1e11748cc71d423`. Verify Windows CI job `164889306988` completes green before merging or starting Slice 2.
+- **Diff Audit (`02d8ab8..c60f792`):** `workspace.blood` & `phase0/package.blood` pin `0.0.30`; `desktop/package.blood` dropped `ui.desktop` `.Git` override; `package.lock` pins all `12` deps uniformly to `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`, **0** `.Git` overrides); root `package.blood` untouched (zero `pkg/*`, zero FFI); release versions unchanged (`0.3.2` / `0.4.0`); `.github/workflows/ci.yml` SHA-256 digests match official `anomalyco/blood` `v0.0.30` `SHA256SUMS.txt` byte-for-byte with strict Clang floor (`>= 18` Linux arm64, `>= 17` Apple clang / `>= 18` upstream macOS arm64); minimal code diffs and `ADR-012` / `docs/BLOOD-RESEARCH.md` §5.6 verified.
+- **Local Verification (`blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`, `BLOOD_DB="$HOME/.cache/blood-qa-030"`):** `blood pkg fetch` (`rc=0`, `12` deps), `blood load .` (`rc=0`), `blood check` (`rc=0`), `blood lint clot` (`rc=0`, `11` advice), `blood lint clot_desktop` (`rc=0`, `2` advice), `blood test --timeout 120` (`rc=0`, **`89/89`** cold), `blood test --engine vm -k "(VM)"` (`rc=0`, **`3/3`**), `phase0` (`rc=0`, `0 lint findings`, **`19/19`**), `clot` release (`0.3.2`, `2,574,752` B, `libc.so.6` only, `doctor --json` reports `Blood 0.0.30`), `clot-desktop` (`0.4.0`, `3,688,240` B, links `libwgpu_native.so`, headless `rc=2`). `$HOME/.blood` (`0.0.25`) untouched.
+- **Live `Xvfb :99` + Vulkan `llvmpipe` Smoke (`qa/x11_interactive_r6.py`):** **`rc=0`** (`BUILD PASS`, `LAUNCH PASS`, `INTERACTIVE TEST PASS`). Visually verified `[hard-linked]`, Move invalidation (`banner_diff=0.0545`, `apply_disabled_after_edit=true`), `QA-090` scrim (`header 27.8->15.6`, `top 26.3->14.6`, `bottom 29.4->16.8`), `(restored)`, and `WM_DELETE_WINDOW` (`rc=0` in `32 ms`, `0` stdout / `0` stderr).
+- **CI Run `53245144314` (`feature/v0.5.0` @ `c60f792`):** `macOS arm64` (`164889306780`, `2m 11s`) **`success`**, `Linux x86_64` (`164889306966`, `2m 4s`) **`success`**, `Linux arm64` (`164889306990`, `1m 22s`) **`success`**, `Windows x86_64` (`164889306988`) **`in_progress`** at review close.
+- **Findings / Informational:** Zero new defects (`QA-069`–`QA-091` remain `CLOSED`). Non-blocking follow-ups: `README.md` and `.agents/skills/blood/SKILL.md` still mention `0.0.25`; `src/fs.blood:419` comment intentionally unchanged; Blood `0.0.30` emits `11`/`2` lint advice items.
+
+---
+
+### 0.0h Prior Verdict (Superseded by Section 0 Above): `v0.4.0` Round 6 Review + Bare-Metal Addendum (`fde4b48` / `2c99959`) — **`PASS` | `QA-069`–`QA-091` `CLOSED` | CI `4/4` GREEN | READY TO MERGE PR #5**
 
 > **Pre-Alpha & Non-Cryptographic Disclaimer:** Blood `0.0.25` is pre-alpha software; `std.hash.Blake3` / `std.crypto.Sha256` remain unaudited stdlib implementations used strictly for content identification and integrity verification, not production cryptographic guarantees.
 

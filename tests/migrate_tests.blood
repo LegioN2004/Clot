@@ -101,6 +101,8 @@ priv fn mig_run_cli(args: Vec<str>, space: clot.model.DiskSpace) -> (u8, str, st
         std.sys.Stdio.Capture,
         clot.fs.StorageInfo.Fixed(space),
         std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
     } {
         let code = clot.cli.run_args(args)
         let out_s = std.sys.Stdio.Capture.stdout_text()?

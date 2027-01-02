@@ -372,3 +372,42 @@ Replace subprocess execution inside `StorageInfo.Host` with a single-symbol C11 
 ### Consequences
 - **Positive:** Eliminates the last `.Git` dependency override, moves onto the supported `OLDEST_CHECKOUT_PIN` (`0.0.30`), gains `ui` color-emoji fallback and XKB `StateNotify` fixes, and preserves full test/VM/Phase-0/CLI-isolation green status.
 - **Negative:** Raises non-Windows AArch64 build requirements to Clang 18+ / Apple Clang 17+. Key `v0.0.25` UI gaps (Linux CJK fallback, X11 legacy `WM_NAME(STRING)`, Linux folder picker, `ui.app` text clipboard, `FieldSpec` Enter submit, macOS `initial_size`) and `std.sys` disk-space / `FIEMAP` gaps remain unchanged in `v0.0.30` (see `docs/BLOOD-RESEARCH.md` §5.6).
+
+---
+
+## ADR-013: Resumable Verified Downloads (`clot download`), Opt-In Inference Benchmarking Adapter (`clot bench-model`), and `QA-024` CoW Status (`v0.5.0` Slice 4)
+
+**Status:** Accepted (`feature/v0.5.0`, Slice 4)  
+**Date:** `2027-01-02`  
+**Target Milestone:** `v0.5.0`
+
+### Context
+- Root `clot` (`package.blood`) deliberately ships **zero external `pkg/*` dependencies** and exactly **one scoped C11 FFI symbol** (`clot_disk_space` in `native/clot_fs_space.c` per `ADR-010`).
+- Blood's `pkg/http` and `pkg/tls` packages are explicitly marked **unaudited / pre-alpha** in Blood's skill documentation, and bundling them directly into root `clot` would expand root's supply-chain/security surface and break offline standalone builds.
+- Clot retains `.Process` in root `package.blood` `caps` because Blood `0.0.30`'s `std.sys.Signals.Live` requires `needs { std.sys.Process }`.
+- Re-checking `std.sys.Stat` on Blood `0.0.30` (`blood show std.sys.Stat`) confirms fields remain `{ kind, len, modified, inode, inode_hi, mode, dev, changed, nlink }` with **no `st_blocks`**, and Linux `FIEMAP`/`statx` or macOS `getattrlist` still require `std.os.Libc` / C FFI outside `ADR-010`.
+
+### Decision
+1. **`clot download <SOURCE> <DEST>` (`src/download.blood`):**
+   - Implement a crash-consistent staging, resume, capacity-gate, and mandatory pre-commit verification engine behind replaceable service `DownloadTransport`:
+     - Staging file `<dest>.clot-part` + durable sidecar `<dest>.clot-part.meta.json` (`source`, `expected_sha256`, `expected_blake3`, `total_bytes`, `etag`, `bytes_written`).
+     - Automatic `.clot-part` reset on ETag, `total_bytes`, or expected-digest mismatch, plus `200` mid-resume restart and `416` already-complete handling.
+     - Pre-flight capacity gate via `StorageInfo.disk_space` (`remaining_bytes + reserve_bytes`).
+     - Mandatory full streaming BLAKE3/SHA-256 check (reusing `clot.hash.compute_full_hashes`, `1 MiB` constant memory) **before** non-clobbering atomic `rename_os` commit (refuses overwrite unless `--force`; refuses missing digest unless `--allow-unverified`; removes staging files on mismatch unless `--keep-part`).
+     - Reuses `clot.migrate.{collect_protected_ollama_roots, is_protected_engine_path}` to refuse writes into protected Ollama/HF cache roots, and rejects empty, NUL, `..` traversal, symlink, and directory destinations.
+     - `DownloadTransport.Local` supports `file://` URLs directly (airgapped, LAN, mounted storage) and **honestly refuses `http://` / `https://` URLs** (`SafetyRefused`, `rc=1`) explaining root `clot` ships zero unaudited `pkg/http`/`pkg/tls` dependencies — users may fetch `.part` via `curl`/`wget` or wait for a future opt-in TLS adapter ADR.
+     - `DownloadTransport.Fake` enables deterministic unit/E2E testing of interruptions, `206` resume, `200` restart, `416` complete, and errors without network access.
+   - Zero new `pkg/*` dependencies and zero raw-socket HTTP/TLS implementations.
+2. **`clot bench-model` (`src/bench_model.blood`):**
+   - Implement an **opt-in external inference benchmarking adapter** (explicitly distinct from developer `blood bench` / `scripts/bench.sh`) behind replaceable service `BenchRunner`:
+     - `BenchRunner.Host` executes external `llama-cli` or `ollama` via `std.sys.Process.run` using strict argv `Vec<str>` — **zero shell string interpolation**.
+     - `BenchRunner.Fake` (plus `BenchRunner.Disabled` for non-process test harnesses) enables deterministic tests without invoking real runtimes.
+     - Pure parsers for `llama.cpp` (`llama_perf_context_print` / `llama_print_timings` / `common_perf_print`) and `ollama run --verbose` emit structured JSON + human text (`runtime`, `runtime_version`, `model`, `prompt_tokens`, `eval_tokens`, `prompt_eval_tps`, `eval_tps`, `ttft_ms`, `total_ms`, `peak_rss_bytes`, `os`, `arch`). `peak_rss_bytes` is strictly `null` (`None`) when not emitted by the runner — never fabricated.
+   - Requires zero new `caps` (reuses existing `.Process`) and zero new FFI symbols.
+3. **`QA-024` CoW Extent Accounting Status (Retained `logical_upper_bound`):**
+   - Re-verified on Blood `0.0.30`: `std.sys.Stat` still lacks `st_blocks`, and `statx`/`FIEMAP`/`getattrlist` require `std.os.Libc` or new C FFI symbols not authorized by `ADR-010`.
+   - `native/clot_fs_space.c` and `package.blood` `ffi.symbols` stay strictly `["clot_disk_space"]`. Clot continues reporting `recoverable_bytes_mode: "logical_upper_bound"` until upstream Blood `std` adds block/extent APIs or a dedicated CoW FFI ADR is approved.
+
+### Consequences
+- **Positive:** Users gain real crash-consistent, resumable, digest-verified `file://` staging and an opt-in, shell-injection-free `llama-cpp`/`ollama` benchmarking adapter with zero new `pkg/*` deps, zero new FFI symbols, zero new `caps`, and honest zero-fabrication behavior.
+- **Negative:** Direct `http://`/`https://` model fetching awaits a future opt-in TLS/HTTP adapter ADR (after `pkg/http`/`pkg/tls` audit or explicit user opt-in); `peak_rss_bytes` stays `null` unless a future runtime reports it; `QA-024` remains `logical_upper_bound` on Blood `0.0.30`.

@@ -2,7 +2,7 @@
 
 **Branch:** `feature/v0.5.0` (branched from `agent/dev` after published `v0.4.0` @ `5da310d`)  
 **Pinned Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`  
-**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1 (`ADR-012` Blood `v0.0.30` migration) + Slice 2 (`ADR-010` / Issue `#3` `clot_disk_space` C11 shim) + Slice 3 (Linux Freedesktop packaging & polish)
+**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1 (`ADR-012` Blood `v0.0.30` migration) + Slice 2 (`ADR-010` / Issue `#3` `clot_disk_space` C11 shim) + Slice 3 (Linux Freedesktop packaging & polish) + Slice 4 (`ADR-013` `clot download`, `clot bench-model`, `QA-024` CoW status)
 
 ---
 
@@ -551,5 +551,30 @@ Executed over isolated `tmpfs` fixtures (`/tmp/clot-bench.oz8ORA`, duration `55s
   - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`
   - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-030-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, `19/19` passed (`cached=3`)
   - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.5M`, `0.3.2`, `ldd` `libc.so.6` only
+  - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.5M`, `0.4.0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`** (`target/` cleaned)
+
+---
+
+## `v0.5.0` Slice 4: Resumable Verified Staging (`clot download`), Opt-In Inference Benchmarking (`clot bench-model`), `QA-024` CoW Status & QA §43 Nits (`feature/v0.5.0`, 2027-01-02)
+- **Prior HEAD:** `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5` (Slice 3).
+- **`clot download` (`src/download.blood`, `ADR-013`):**
+  - Added replaceable `DownloadTransport` (`Local` + test `Fake`), `.clot-part` + `.clot-part.meta.json` sidecar metadata, ETag/`total_bytes`/digest-change reset, `200` mid-resume restart, `416` already-complete handling, `StorageInfo.disk_space` pre-flight capacity gate, mandatory streaming BLAKE3/SHA-256 verification (reusing `clot.hash.compute_full_hashes`) prior to non-clobbering atomic `rename_os` commit, `--keep-part` / `--force` / `--dry-run` / `--allow-unverified` / `--reserve-bytes`, and protected Ollama/HF root refusal (reusing `clot.migrate.{collect_protected_ollama_roots, is_protected_engine_path}`).
+  - `DownloadTransport.Local` supports `file://` URLs directly and honestly refuses `http://`/`https://` (`rc=1`, mentions `ADR-013` and zero unaudited `pkg/http`/`pkg/tls` deps). Zero new `pkg/*` deps, zero new FFI symbols.
+- **`clot bench-model` (`src/bench_model.blood`, `ADR-013`):**
+  - Added opt-in external inference benchmark adapter (distinct from dev `blood bench` / `scripts/bench.sh`) behind replaceable `BenchRunner` (`Host` using strict argv `std.sys.Process.run` with zero shell interpolation, plus test `Fake` and `Disabled`), pure `llama-cpp` and `ollama --verbose` timing parsers, `--runtime`, `--model`, `--bin`, `--prompt`, `--tokens` (`1..=4096`), and RFC 8259 JSON/human output with `peak_rss_bytes: null` when unavailable. Reuses existing `.Process` cap.
+- **QA §43 Nits & `QA-024` Status:**
+  - `README.md:19`: fixed `"both QA §42 PASS"` → `"Slice 1 QA §41 / Slice 2 QA §42 PASS"` and documented `clot download`, `clot bench-model`, and `ADR-013`.
+  - `desktop/src/state.blood`: removed literal ASCII backticks around `clot move --break-hardlink` / `--break-hardlink` in `format_move_error_gui` (updated Slice 3 unit test to assert `!contains("`")`).
+  - Verified Blood `0.0.30` `std.sys.Stat` still lacks `st_blocks`; documented `QA-024` CoW extent accounting status in `ADR-013` (retains `logical_upper_bound`; `package.blood` `ffi.symbols` stays `["clot_disk_space"]`).
+- **Tests (`tests/v050_tests.blood`):** `8` new tests (zero `Fs.symlink` calls; 100% Windows-safe without allowlist expansion).
+- **Verification Gates (`x86_64-unknown-linux-gnu`, `blood 0.0.30 #b47e811c`, `BLOOD_DB="$HOME/.cache/blood-builder-030"`):**
+  - `blood load . && blood check` -> **`rc=0`**, `ok: load`, `ok: check`
+  - `blood lint clot` -> **`rc=0`**, `0` err/warn (`40` advice: `11` pre-existing + `29` new `needless_clone` etc.)
+  - `blood lint clot_desktop` -> **`rc=0`**, `0` err/warn (`2` pre-existing advice)
+  - `blood test --timeout 120` -> **`rc=0`**, `ok listed=0 picked=99 executed=88 passed=99 failed=0 skipped=0 refused=0 cached=11`
+  - `blood test --engine vm -k "(VM)"` -> **`rc=0`**, `ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0`
+  - `(cd phase0 && BLOOD_DB="$HOME/.cache/blood-builder-030-p0" blood check && blood lint && blood test)` -> **`rc=0`**, `ok: 0 lint findings`, `19/19` passed (`executed=16 cached=3`)
+  - `blood build clot.main --release --opt 3 -o target/clot` -> **`rc=0`**, `2.6M`, `0.3.2`, `ldd` `libc.so.6` only; `download --help` & `bench-model --help` `rc=0`; `download https://example.com/m.gguf /tmp/clot-smoke-never-written --allow-unverified` honest refusal `rc=1`
+  - Standalone offline CLI build without `desktop/` (`BLOOD_OFFLINE=1`) -> **`rc=0`**, `0.3.2`, `ldd` `libc.so.6` only
   - `BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" blood build clot_desktop.main -o target/clot-desktop` -> **`rc=0`**, `3.5M`, `0.4.0`, headless `DISPLAY="" WAYLAND_DISPLAY=""` **`rc=2`** (`target/` cleaned)
 

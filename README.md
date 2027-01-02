@@ -16,7 +16,7 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
 >
 > - On `feature/v0.5.0`, Clot is built with **Blood `0.0.30`** (historical `v0.4.0` / `v0.3.2` releases used `0.0.25`), an experimental pre-alpha systems programming language.
 > - Blood's `std.hash.Blake3` and `std.crypto.Sha256` implementations are **unaudited pre-alpha standard library modules**. Clot uses them strictly for **content identification and integrity checksums**, not for production cryptographic security guarantees.
-> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest published release: [`v0.4.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.4.0)** (`5da310d`, [PR #5](https://github.com/LegioN2004/Clot/pull/5) merged into `agent/dev`; `clot-desktop` `0.4.0` + standalone `clot` CLI `0.3.2` on Blood `0.0.25`; tag CI [`53155551301`](https://github.com/LegioN2004/Clot/actions/runs/53155551301) **`4/4` green**; independent QA `origin/agent/qa @ f53fac3` §39/§40 **`PASS`**, `QA-069`–`QA-091` all `CLOSED`). Earlier tags: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2) (`f33d291`), [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`), and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). **`feature/v0.5.0` (unreleased)** migrates to Blood `0.0.30` ([`ADR-012`](docs/DECISIONS.md), Slice 1 `c60f792`), replaces disk-space subprocesses with `native/clot_fs_space.c` ([`ADR-010`](docs/DECISIONS.md) `Accepted`, Slice 2 `d6b35ab`, both QA §42 **`PASS`**), and adds Linux Freedesktop `.desktop`/SVG packaging & GUI Move copy polish (Slice 3). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
+> - **Mutation Safety & Release Status:** Read-only commands (`scan`, `list`, `duplicates`, `inspect`, `storage`, `verify`, `doctor`) never alter or delete model files. Mutating commands (`share`, `move`) default to `--dry-run` and require explicit `--apply`/`--yes`, with Ollama/HF guardrails (including Windows `\`, drive-letter, UNC, `\\?\` extended-length, and trailing dot/space NTFS paths) and pre-mutation rollback WALs (`rollback`). **Latest published release: [`v0.4.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.4.0)** (`5da310d`, [PR #5](https://github.com/LegioN2004/Clot/pull/5) merged into `agent/dev`; `clot-desktop` `0.4.0` + standalone `clot` CLI `0.3.2` on Blood `0.0.25`; tag CI [`53155551301`](https://github.com/LegioN2004/Clot/actions/runs/53155551301) **`4/4` green**; independent QA `origin/agent/qa @ f53fac3` §39/§40 **`PASS`**, `QA-069`–`QA-091` all `CLOSED`). Earlier tags: [`v0.3.2`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.2) (`f33d291`), [`v0.3.1`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.1) (`b27d13b`), and pre-rename [`v0.3.0`](https://github.com/LegioN2004/Clot/releases/tag/v0.3.0) (`a238f7c`). **`feature/v0.5.0` (unreleased)** migrates to Blood `0.0.30` ([`ADR-012`](docs/DECISIONS.md), Slice 1 `c60f792`), replaces disk-space subprocesses with `native/clot_fs_space.c` ([`ADR-010`](docs/DECISIONS.md) `Accepted`, Slice 2 `d6b35ab`, Slice 1 QA §41 / Slice 2 QA §42 **`PASS`**), adds Linux Freedesktop `.desktop`/SVG packaging & GUI Move copy polish (Slice 3 `73bddb8`), and adds `clot download` (`file://` staging + honest HTTP/HTTPS refusal), opt-in `clot bench-model`, and `QA-024` CoW status ([`ADR-013`](docs/DECISIONS.md), Slice 4). `QA-048` (Safetensors trailing binary bytes past `data_offsets` end) is formally documented as accepted/ignored in [ADR-009](docs/DECISIONS.md); Windows Win32 symlink `ENOSYS` / Dev Mode limits remain enforced by CI allowlist.
 
 ---
 
@@ -48,6 +48,9 @@ Clot discovers, inventories, deduplicates, inspects, and verifies local AI model
     - Bounded read-only inspection for `.safetensors`, `.onnx`, MLX/Safetensors package directories, and split-shard GGUF groups; atomic `config <init|show|add-dir|validate>` management; signal-safe `scan --watch` and `verify --watch`.
 - **Native Desktop GUI (`v0.4.0`: `clot-desktop`, Blood UI):**
     - Separate first-party Blood UI app (`desktop/`, `ADR-011`) sharing the `clot` core with 6 tabs (`Models`, `Details`, `Duplicates`, `Storage & Health`, `Share / Move`, `Settings`), virtualized scrolling, Dark/Light themes, macOS unified toolbar chrome, preview-by-default dry runs with invalidation and full-window rollback confirmation scrim, cooperative read-only cancel, and close-during-mutation guard.
+- **Resumable Verified Staging & Opt-In Inference Benchmarking (`v0.5.0` Slice 4, `ADR-013`):**
+    - `clot download` provides `.clot-part` crash-consistent staging, sidecar resume metadata (auto-reset on ETag/size change), `StorageInfo` pre-flight capacity checks, mandatory streaming BLAKE3/SHA-256 verification before atomic commit, and `file://` transport (honestly refusing `http://`/`https://` so root `clot` ships zero unaudited `pkg/http`/`pkg/tls` dependencies).
+    - `clot bench-model` is an opt-in external adapter (`llama-cli` / `ollama --verbose`) using strict argv execution (zero shell interpolation) and pure timing parsers (distinct from dev `blood bench` / `scripts/bench.sh`).
 
 ---
 
@@ -370,6 +373,35 @@ Flags: `--dry-run`, `--apply`, `--yes`, `--force`, `--break-hardlink`, `--allow-
 
 ---
 
+### `clot download <SOURCE> <DEST>` (`ADR-013`)
+
+Stage, resume, verify, and atomically commit a model file into `DEST` via `<DEST>.clot-part` + `<DEST>.clot-part.meta.json`. Requires `--sha256` or `--blake3` unless `--allow-unverified` is explicitly set. `file://` URLs are supported directly; `http://` and `https://` URLs are **honestly refused** because root `clot` ships zero unaudited `pkg/http` / `pkg/tls` dependencies (fetch a `.part` file with `curl`/`wget` or wait for an opt-in TLS adapter).
+
+```sh
+# Dry-run validate path, digest syntax, source metadata, and free space
+clot download file:///mnt/staging/model.gguf /models/model.gguf --sha256 <64-hex> --dry-run --json
+
+# Stage, verify streaming BLAKE3/SHA-256, and commit atomically
+clot download file:///mnt/staging/model.gguf /models/model.gguf --blake3 <64-hex> --json
+```
+
+Flags: `--sha256 HEX64`, `--blake3 HEX64`, `--allow-unverified`, `--dry-run`, `--force`, `--keep-part`, `--reserve-bytes BYTES`.
+
+---
+
+### `clot bench-model` (`ADR-013`)
+
+Opt-in external inference benchmarking adapter (distinct from developer `blood bench` / `scripts/bench.sh`). Invokes a user-installed `llama-cli` or `ollama` binary via strict argv arrays (**zero shell string interpolation**) and reports parsed `tok/s`, `ttft_ms`, `total_ms`, and `peak_rss_bytes` (`null` when unavailable).
+
+```sh
+clot bench-model --runtime llama-cpp --model /models/tiny.gguf --tokens 64 --json
+clot bench-model --runtime ollama --model tiny --bin /usr/local/bin/ollama --json
+```
+
+Flags: `--runtime llama-cpp|ollama` (required), `--model PATH_OR_NAME` (required), `--bin PATH`, `--prompt TEXT`, `--tokens N` (`1..=4096`, default `64`).
+
+---
+
 ## Configuration & Index Paths
 
 Precedence order:
@@ -401,7 +433,7 @@ Example `config.json` (`schema_version: 1`):
 | [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)     | Traceability matrix mapping requirements (`R1`–`R5`, incl. `v0.4.0` GUI) and acceptance criteria to code and tests                                                                 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)     | Typed effects, replaceable FS layers, GGUF streaming parser, index durability, `share`/`rollback`/`move`, and Blood UI desktop architecture (§8)                                   |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md)               | Phased release plan & backlog: `v0.1.0`–`v0.4.0` shipped (`5da310d`), `feature/v0.5.0` Slices 1–3, and `v0.5.0+` backlog items                                                     |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-012`, incl. accepted `ADR-010` for Issue #3, `ADR-011` Blood UI exception, and `ADR-012` Blood `0.0.30` migration)          |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md)           | Architectural Decision Records (`ADR-001` through `ADR-013`, incl. accepted `ADR-010`, `ADR-011` Blood UI, `ADR-012` Blood `0.0.30`, and `ADR-013` download/bench-model/`QA-024`) |
 | [`docs/BLOOD-RESEARCH.md`](docs/BLOOD-RESEARCH.md) | Phase 0 feasibility experiments (Topics 1–19), cross-arch target findings, and Phase A–`0.0.30` Blood UI findings (§5)                                                             |
 | [`docs/LEARNING.md`](docs/LEARNING.md)             | Educational Blood & systems-programming guide grounded in Clot's implementation                                                                                                    |
 | [`docs/PROGRESS.md`](docs/PROGRESS.md)             | Milestone & baseline benchmark log                                                                                                                                                 |

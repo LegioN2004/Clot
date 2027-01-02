@@ -1,0 +1,925 @@
+namespace clot.download
+
+// Safe, resumable, verified model download staging engine (`ADR-013`).
+// Root `clot` ships zero unaudited `pkg/http` / `pkg/tls` dependencies:
+// `DownloadTransport.Local` supports `file://` URLs directly for airgapped, LAN,
+// and mounted staging, and honestly refuses `http://`/`https://` URLs.
+// Tests swap in `DownloadTransport.Fake` for deterministic interruption, 206 resume,
+// 200 ETag/size-change restart, 416 already-complete, and error simulation.
+
+pub const DOWNLOAD_CHUNK_SIZE: u64 = 1_048_576
+
+/// Remote source metadata returned by `DownloadTransport.fetch_head`.
+@derive(Eq, Show)
+pub struct RemoteMeta {
+    pub total_bytes: Option<u64>
+    pub etag: Option<str>
+    pub accepts_ranges: bool
+    pub status_code: u32
+}
+
+/// Chunk response returned by `DownloadTransport.fetch_range`.
+/// `status_code`: `200` full/restarted from offset 0, `206` partial from requested offset,
+/// `416` already complete (offset equals remote length).
+@derive(Eq, Show)
+pub struct RangeResponse {
+    pub status_code: u32
+    pub data: Vec<u8>
+    pub total_bytes: Option<u64>
+    pub etag: Option<str>
+}
+
+/// Replaceable transport service for `clot download`.
+pub shareable service DownloadTransport default DownloadTransport.Local {
+    fn fetch_head(source: str) -> RemoteMeta fails { clot.model.ClotError };
+    fn fetch_range(source: str, offset: u64, max_bytes: u64) -> RangeResponse fails { clot.model.ClotError };
+}
+
+/// Persisted sidecar metadata for `<dest>.clot-part`.
+@derive(Eq, Show, std.Json)
+pub struct DownloadPartMeta {
+    pub schema_version: u32 = 1
+    pub source: str
+    pub expected_sha256: Option<str> = .None
+    pub expected_blake3: Option<str> = .None
+    pub total_bytes: Option<u64> = .None
+    pub etag: Option<str> = .None
+    pub bytes_written: u64 = 0
+}
+
+/// Input options for `run_download`.
+@derive(Eq, Show)
+pub struct DownloadOptions {
+    pub source: str
+    pub destination: str
+    pub sha256: Option<str> = .None
+    pub blake3: Option<str> = .None
+    pub allow_unverified: bool = false
+    pub dry_run: bool = false
+    pub force: bool = false
+    pub keep_part: bool = false
+    pub reserve_bytes: u64 = 0
+}
+
+/// Structured RFC 8259 JSON result emitted by `clot download`.
+@derive(Eq, Show, std.Json)
+pub struct DownloadResult {
+    pub schema_version: u32 = 1
+    pub source: str
+    pub destination: str
+    pub bytes_written: u64
+    pub resumed_from: u64
+    pub blake3: str
+    pub sha256: Option<str>
+    pub verified: bool
+    pub dry_run: bool
+    pub status: str
+}
+
+/// Deterministic script state used by `DownloadTransport.Fake` in tests.
+pub struct FakeDownloadState {
+    pub head_calls: u64 = 0
+    pub range_calls: u64 = 0
+    pub total_bytes: u64 = 0
+    pub etag: Option<str> = .None
+    pub accepts_ranges: bool = true
+    pub payload: Vec<u8> = []
+    pub chunk_limit: u64 = 1_048_576
+    pub fail_after_calls: Option<u64> = .None
+    pub fail_error: Option<clot.model.ClotError> = .None
+    pub force_full_200_once: bool = false
+    pub force_416_on_resume: bool = false
+    pub head_error: Option<clot.model.ClotError> = .None
+    pub requested_offsets: Vec<u64> = []
+}
+
+/// Check if a string contains a NUL byte.
+priv fn has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some((b - 'a') + 10)
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some((b - 'A') + 10)
+    }
+    .None
+}
+
+priv fn percent_decode(raw: str) -> Result<str, clot.model.ClotError> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == '%' {
+            if i + 2 >= raw.len() {
+                return .Err(clot.model.ClotError.InvalidConfig {
+                    message: "malformed percent-encoding in file:// URL: '$raw'",
+                })
+            }
+            let hi = hex_nibble(raw.byte(i + 1))
+            let lo = hex_nibble(raw.byte(i + 2))
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => {
+                    let val: u8 = (h << 4) | l
+                    if val == 0 {
+                        return .Err(clot.model.ClotError.SafetyRefused {
+                            path: raw.clone(),
+                            reason: "NUL byte (%00) is forbidden in file:// URL",
+                        })
+                    }
+                    out.push_byte(val)
+                    i += 3
+                }
+                _ => return .Err(clot.model.ClotError.InvalidConfig {
+                    message: "invalid hex escape in file:// URL: '$raw'",
+                }),
+            }
+        } else {
+            if c == 0 {
+                return .Err(clot.model.ClotError.SafetyRefused {
+                    path: raw.clone(),
+                    reason: "NUL byte is forbidden in file:// URL",
+                })
+            }
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    let s = std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) catch {
+        std.Malformed { .. } => return .Err(clot.model.ClotError.InvalidConfig {
+            message: "file:// URL did not decode to valid UTF-8: '$raw'",
+        }),
+    }
+    .Ok(s)
+}
+
+/// Parse a `file://` URL into a local filesystem path.
+/// Supports `file:///abs/path`, `file://localhost/abs/path`, and `file:///C:/...` on Windows.
+pub fn parse_file_url(source: str) -> Result<str, clot.model.ClotError> {
+    if source.is_empty() || has_nul(source) {
+        return .Err(clot.model.ClotError.InvalidConfig {
+            message: "download source URL must be non-empty and contain no NUL bytes",
+        })
+    }
+    let lower = clot.model.to_lower_ascii(source)
+    if !lower.starts_with("file://") {
+        return .Err(clot.model.ClotError.InvalidConfig {
+            message: "expected file:// URL, got '$source'",
+        })
+    }
+    let after: view str = source[7..source.len()]
+    let path_raw: str = if after.starts_with("localhost/") || after.starts_with("LOCALHOST/") {
+        let rest: view str = after[9..after.len()]
+        rest.to_owned()
+    } else if after.starts_with("/") {
+        after.to_owned()
+    } else {
+        return .Err(clot.model.ClotError.InvalidConfig {
+            message: "file:// URL must use an empty or localhost authority and an absolute path: '$source'",
+        })
+    }
+    let decoded = percent_decode(path_raw)?
+    // Strip leading slash before Windows drive letters (`file:///C:/models/a.gguf` -> `C:/models/a.gguf`).
+    if decoded.len() >= 4 && decoded.byte(0) == '/' && decoded.byte(2) == ':' {
+        let d = decoded.byte(1)
+        if ((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')) && (decoded.byte(3) == '/' || decoded.byte(3) == '\\') {
+            let win_tail: view str = decoded[1..decoded.len()]
+            return .Ok(win_tail.to_owned())
+        }
+    }
+    .Ok(decoded)
+}
+
+priv fn unsupported_network_err(source: str) -> clot.model.ClotError {
+    clot.model.ClotError.SafetyRefused {
+        path: source.clone(),
+        reason: "direct HTTP/HTTPS downloads are not bundled in zero-dependency root clot (ADR-013): root clot ships zero unaudited pkg/http or pkg/tls dependencies. Fetch the file into a .part path using curl or wget, or wait for an opt-in TLS adapter.",
+    }
+}
+
+priv fn resolve_local_source_path(source: str) -> Result<str, clot.model.ClotError> {
+    if source.is_empty() || has_nul(source) {
+        return .Err(clot.model.ClotError.InvalidConfig {
+            message: "download source must be non-empty and contain no NUL bytes",
+        })
+    }
+    let lower = clot.model.to_lower_ascii(source)
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return .Err(unsupported_network_err(source))
+    }
+    if lower.starts_with("file://") {
+        return parse_file_url(source)
+    }
+    .Err(clot.model.ClotError.InvalidConfig {
+        message: "unsupported download scheme in '$source' (supported locally: file://; HTTP/HTTPS refused per ADR-013)",
+    })
+}
+
+priv fn local_etag_for_stat(st: std.sys.Stat) -> str {
+    "${st.len}:${st.modified.ns}:${st.inode}"
+}
+
+/// Production transport: serves `file://` URLs via `std.sys.Fs` and honestly refuses `http://`/`https://`.
+pub layer DownloadTransport.Local: DownloadTransport needs { std.sys.Fs } {
+    fn fetch_head(source: str) -> RemoteMeta fails { clot.model.ClotError } {
+        let local_path = resolve_local_source_path(source)?
+        let fd = std.sys.Fs.open(local_path, std.sys.OpenHow.ReadNonBlock) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, local_path)
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, local_path)
+        }
+        if !(st.kind is .File) {
+            fail clot.model.ClotError.SafetyRefused {
+                path: local_path,
+                reason: "download source is not a regular file",
+            }
+        }
+        RemoteMeta {
+            total_bytes: .Some(st.len),
+            etag: .Some(local_etag_for_stat(st)),
+            accepts_ranges: true,
+            status_code: 200,
+        }
+    }
+
+    fn fetch_range(source: str, offset: u64, max_bytes: u64) -> RangeResponse fails { clot.model.ClotError } {
+        let local_path = resolve_local_source_path(source)?
+        let fd = std.sys.Fs.open(local_path, std.sys.OpenHow.ReadNonBlock) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, local_path)
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, local_path)
+        }
+        if !(st.kind is .File) {
+            fail clot.model.ClotError.SafetyRefused {
+                path: local_path,
+                reason: "download source is not a regular file",
+            }
+        }
+        let etag = local_etag_for_stat(st)
+        if offset > 0 && offset == st.len {
+            return RangeResponse {
+                status_code: 416,
+                data: [],
+                total_bytes: .Some(st.len),
+                etag: .Some(etag),
+            }
+        }
+        let read_off: u64 = if offset > st.len { 0 } else { offset }
+        let status: u32 = if offset > st.len {
+            200
+        } else if offset > 0 {
+            206
+        } else {
+            200
+        }
+        let remaining = st.len - read_off
+        let want = if max_bytes == 0 || max_bytes > remaining { remaining } else { max_bytes }
+        let buf = std.bytes.Bytes.with_capacity(if want < 64 { 64 } else { want })
+        let got_total: u64 = 0
+        while got_total < want {
+            let need = want - got_total
+            let got = std.sys.Fs.read_at(fd, read_off + got_total, need, mut buf) catch {
+                std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, local_path)
+            }
+            if got == 0 { break }
+            got_total += got
+        }
+        RangeResponse {
+            status_code: status,
+            data: std.bytes.Bytes.into_vec(move buf),
+            total_bytes: .Some(st.len),
+            etag: .Some(etag),
+        }
+    }
+}
+
+/// Deterministic test layer simulating resumable HTTP transfers, interruptions, ETag changes, and errors.
+pub layer DownloadTransport.Fake(state: std.sync.Shared<std.sync.Mutex<FakeDownloadState>>): DownloadTransport {
+    fn fetch_head(_source: str) -> RemoteMeta fails { clot.model.ClotError } {
+        let res: Result<RemoteMeta, clot.model.ClotError> = state.with_mutex { mut s =>
+            s.head_calls += 1
+            match s.head_error.clone() {
+                .Some(err) => .Err(err)
+                .None => .Ok(RemoteMeta {
+                    total_bytes: .Some(s.total_bytes),
+                    etag: s.etag.clone(),
+                    accepts_ranges: s.accepts_ranges,
+                    status_code: 200,
+                })
+            }
+        }
+        match res {
+            .Ok(m) => m
+            .Err(e) => fail e
+        }
+    }
+
+    fn fetch_range(_source: str, offset: u64, max_bytes: u64) -> RangeResponse fails { clot.model.ClotError } {
+        let res: Result<RangeResponse, clot.model.ClotError> = state.with_mutex { mut s =>
+            s.range_calls += 1
+            s.requested_offsets.push(offset)
+            if s.fail_after_calls is .Some(limit) {
+                if s.range_calls > limit {
+                    let err = s.fail_error.clone() ?? clot.model.ClotError.Io {
+                        kind: "UnexpectedEof",
+                        path: _source.clone(),
+                        message: "simulated mid-stream transport failure",
+                    }
+                    return .Err(err)
+                }
+            }
+            let len = s.payload.len()
+            if s.force_416_on_resume && offset > 0 {
+                return .Ok(RangeResponse {
+                    status_code: 416,
+                    data: [],
+                    total_bytes: .Some(len),
+                    etag: s.etag.clone(),
+                })
+            }
+            let force_full = s.force_full_200_once && offset > 0
+            if force_full {
+                s.force_full_200_once = false
+            }
+            if !force_full && offset > 0 && offset == len {
+                return .Ok(RangeResponse {
+                    status_code: 416,
+                    data: [],
+                    total_bytes: .Some(len),
+                    etag: s.etag.clone(),
+                })
+            }
+            let start: u64 = if force_full || offset > len { 0 } else { offset }
+            let status: u32 = if force_full || start == 0 { 200 } else { 206 }
+            let avail = if start < len { len - start } else { 0 }
+            let cap = if max_bytes == 0 { s.chunk_limit } else { std.num.min(max_bytes, s.chunk_limit) }
+            let take = std.num.min(avail, cap)
+            let chunk = s.payload.slice(start, start + take)
+            .Ok(RangeResponse {
+                status_code: status,
+                data: chunk,
+                total_bytes: .Some(len),
+                etag: s.etag.clone(),
+            })
+        }
+        match res {
+            .Ok(r) => r
+            .Err(e) => fail e
+        }
+    }
+}
+
+priv fn has_parent_traversal(path: str) -> bool {
+    let norm = clot.model.normalize_slashes(path)
+    let parts = norm.split("/")
+    for i in 0..parts.len() {
+        if parts[i] == ".." {
+            return true
+        }
+    }
+    false
+}
+
+priv fn validate_destination_path(
+    dest: str,
+    ollama_roots: [str],
+) -> Result<(), clot.model.ClotError> needs { std.sys.Fs } {
+    if dest.is_empty() || has_nul(dest) {
+        return .Err(clot.model.ClotError.SafetyRefused {
+            path: dest.clone(),
+            reason: "destination path must be non-empty and contain no NUL bytes",
+        })
+    }
+    if dest.ends_with("/") || dest.ends_with("\\") {
+        return .Err(clot.model.ClotError.SafetyRefused {
+            path: dest.clone(),
+            reason: "destination path must name a file, not a directory",
+        })
+    }
+    if has_parent_traversal(dest) {
+        return .Err(clot.model.ClotError.SafetyRefused {
+            path: dest.clone(),
+            reason: "destination path must not contain '..' traversal segments",
+        })
+    }
+    if clot.migrate.is_protected_engine_path(dest, ollama_roots) {
+        return .Err(clot.model.ClotError.SafetyRefused {
+            path: dest.clone(),
+            reason: "refusing to download into a protected Ollama or Hugging Face cache directory",
+        })
+    }
+    let st_res = try std.sys.Fs.stat_os(std.path.OsPath.from_str(dest))
+    match st_res {
+        .Ok(st) => {
+            if st.kind is .Symlink {
+                return .Err(clot.model.ClotError.SafetyRefused {
+                    path: dest.clone(),
+                    reason: "destination path is a symlink",
+                })
+            }
+            if st.kind is .Dir {
+                return .Err(clot.model.ClotError.SafetyRefused {
+                    path: dest.clone(),
+                    reason: "destination path is an existing directory",
+                })
+            }
+        }
+        .Err(e) => {
+            if !(e.kind is .NotFound) {
+                return .Err(clot.model.ClotError.from_io(e, dest))
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn validate_optional_digest(opt: Option<str>, label: str) -> Result<Option<str>, clot.model.ClotError> {
+    match opt {
+        .None => .Ok(.None)
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            match clot.model.normalize_hex_64(trimmed) {
+                .Some(hex) => .Ok(.Some(hex))
+                .None => .Err(clot.model.ClotError.InvalidConfig {
+                    message: "invalid --$label digest '$raw' (expected 64 ASCII hexadecimal characters)",
+                }),
+            }
+        }
+    }
+}
+
+priv fn parent_dir_of(path: str) -> str {
+    let norm = std.path.normalize(path)
+    match try std.path.parent(norm) {
+        .Ok(p) => if p.is_empty() { "." } else { p }
+        .Err(std.NotFound { .. }) => "."
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let res = try std.sys.Fs.remove_os(std.path.OsPath.from_str(path))
+    match res {
+        .Ok(()) => ()
+        .Err(std.sys.IoError { .. }) => ()
+    }
+}
+
+priv fn write_part_meta(meta_path: str, meta: DownloadPartMeta) needs { std.sys.Fs } fails { clot.model.ClotError } {
+    let encoded = std.json.encode_pretty(meta)
+    let buf = std.bytes.Bytes.with_capacity(encoded.len() + 1)
+    buf.push_str(encoded)
+    buf.push_byte('\n')
+    std.sys.Fs.write_durable(meta_path, buf.view_of(), std.os.SyncMode.Ordered) catch {
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, meta_path)
+    }
+}
+
+priv fn load_part_meta(meta_path: str) -> Option<DownloadPartMeta> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(meta_path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let decoded = try std.json.decode<DownloadPartMeta>(text)
+    match decoded {
+        .Ok(m) => {
+            if m.schema_version != 1 { return .None }
+            .Some(m)
+        }
+        .Err(std.json.Bad { .. }) => .None
+    }
+}
+
+priv fn write_all_at(
+    fd: std.os.Fd,
+    offset: u64,
+    data: [u8],
+    path: str,
+) needs { std.sys.Fs } fails { clot.model.ClotError } {
+    let written: u64 = 0
+    while written < data.len() {
+        let slice = data[written..data.len()]
+        let n = std.sys.Fs.write_at(fd, offset + written, slice) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, path)
+        }
+        if n == 0 {
+            fail clot.model.ClotError.Io {
+                kind: "Other",
+                path: path.clone(),
+                message: "zero-byte write_at progress",
+            }
+        }
+        written += n
+    }
+}
+
+priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b {
+        std.u64.MAX
+    } else {
+        a + b
+    }
+}
+
+priv fn check_part_destination_safe(part_path: str) -> Result<Option<u64>, clot.model.ClotError> needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.stat_os(std.path.OsPath.from_str(part_path))
+    match st_res {
+        .Ok(st) => {
+            if st.kind is .Symlink {
+                return .Err(clot.model.ClotError.SafetyRefused {
+                    path: part_path.clone(),
+                    reason: "staging .clot-part path is a symlink",
+                })
+            }
+            if st.kind is .Dir {
+                return .Err(clot.model.ClotError.SafetyRefused {
+                    path: part_path.clone(),
+                    reason: "staging .clot-part path is a directory",
+                })
+            }
+            .Ok(.Some(st.len))
+        }
+        .Err(e) => {
+            if e.kind is .NotFound {
+                .Ok(.None)
+            } else {
+                .Err(clot.model.ClotError.from_io(e, part_path))
+            }
+        }
+    }
+}
+
+priv fn can_resume_meta(
+    meta: DownloadPartMeta,
+    source: str,
+    expected_sha256: Option<str>,
+    expected_blake3: Option<str>,
+    head: RemoteMeta,
+    part_size: u64,
+) -> bool {
+    if !head.accepts_ranges { return false }
+    if meta.source != source { return false }
+    if meta.expected_sha256 != expected_sha256 { return false }
+    if meta.expected_blake3 != expected_blake3 { return false }
+    if meta.bytes_written == 0 || meta.bytes_written > part_size { return false }
+    if head.etag is .Some(re) {
+        if meta.etag is .Some(me) {
+            if re != me { return false }
+        } else {
+            return false
+        }
+    }
+    if head.total_bytes is .Some(rt) {
+        if meta.total_bytes is .Some(mt) {
+            if rt != mt { return false }
+        }
+        if meta.bytes_written > rt { return false }
+    }
+    true
+}
+
+priv fn check_dest_clobber(dest: str, force: bool) -> Result<(), clot.model.ClotError> needs { std.sys.Fs } {
+    if force { return .Ok(()) }
+    let ex = std.sys.Fs.exists_os(std.path.OsPath.from_str(dest)) catch {
+        std.sys.IoError { kind, path: ep } => return .Err(clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, dest)),
+    }
+    if ex {
+        return .Err(clot.model.ClotError.SafetyRefused {
+            path: dest.clone(),
+            reason: "destination already exists (pass --force to overwrite)",
+        })
+    }
+    .Ok(())
+}
+
+/// Execute a safe, resumable, digest-verified download into `opts.destination`.
+pub fn run_download(
+    opts: DownloadOptions,
+    global: clot.ops.GlobalOptions,
+) -> DownloadResult needs {
+    std.sys.Fs,
+    std.sys.Env,
+    clot.fs.StorageInfo,
+    DownloadTransport,
+} fails { clot.model.ClotError } {
+    if opts.source.is_empty() || has_nul(opts.source) {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "download source must be non-empty and contain no NUL bytes",
+        }
+    }
+    let expected_sha256 = validate_optional_digest(opts.sha256, "sha256")?
+    let expected_blake3 = validate_optional_digest(opts.blake3, "blake3")?
+    if expected_sha256.is_none() && expected_blake3.is_none() && !opts.allow_unverified {
+        fail clot.model.ClotError.SafetyRefused {
+            path: opts.destination.clone(),
+            reason: "download requires at least one verification digest (--sha256 or --blake3); pass --allow-unverified to bypass explicitly",
+        }
+    }
+
+    let ollama_roots = clot.migrate.collect_protected_ollama_roots(global.config)
+    validate_destination_path(opts.destination, ollama_roots.view_of())?
+    check_dest_clobber(opts.destination, opts.force)?
+
+    let part_path = "${opts.destination}.clot-part"
+    let meta_path = "${opts.destination}.clot-part.meta.json"
+    let part_size_opt = check_part_destination_safe(part_path)?
+
+    let head = DownloadTransport.fetch_head(opts.source)?
+    let existing_meta: Option<DownloadPartMeta> = if part_size_opt.is_some() { load_part_meta(meta_path) } else { .None }
+
+    let resume_from: u64 = match (part_size_opt, existing_meta) {
+        (.Some(ps), .Some(m)) => {
+            if can_resume_meta(m, opts.source, expected_sha256, expected_blake3, head, ps) {
+                m.bytes_written
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+
+    // Pre-flight capacity gate via StorageInfo (ADR-010 C11 shim).
+    let parent_dir = parent_dir_of(opts.destination)
+    let remaining_bytes: u64 = match head.total_bytes {
+        .Some(total) => if total > resume_from { total - resume_from } else { 0 }
+        .None => 0
+    }
+    let required_bytes = saturating_add_u64(remaining_bytes, opts.reserve_bytes)
+    let space = clot.fs.StorageInfo.disk_space(parent_dir) catch {
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, parent_dir)
+    }
+    if space.available && space.available_bytes < required_bytes {
+        fail clot.model.ClotError.InsufficientSpace {
+            path: opts.destination.clone(),
+            required_bytes,
+            available_bytes: space.available_bytes,
+        }
+    }
+
+    if opts.dry_run {
+        return DownloadResult {
+            source: opts.source.clone(),
+            destination: opts.destination.clone(),
+            bytes_written: 0,
+            resumed_from: resume_from,
+            blake3: "",
+            sha256: .None,
+            verified: false,
+            dry_run: true,
+            status: "dry-run",
+        }
+    }
+
+    // Ensure destination parent exists before opening staging file.
+    if !parent_dir.is_empty() && parent_dir != "." {
+        std.sys.Fs.make_dir_all(parent_dir) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, parent_dir)
+        }
+    }
+
+    let cur_off: u64 = resume_from
+    let initial_resumed: u64 = resume_from
+    let known_total: Option<u64> = head.total_bytes
+    let known_etag: Option<str> = head.etag.clone()
+    let restarted = false
+
+    let (final_off, final_resumed, restarted) = {
+        let fd = std.sys.Fs.open(part_path, std.sys.OpenHow.ReadWriteCreateNoFollow) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+
+        if cur_off == 0 {
+            std.sys.Fs.truncate(fd, 0) catch {
+                std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+            }
+            write_part_meta(meta_path, DownloadPartMeta {
+                source: opts.source.clone(),
+                expected_sha256: expected_sha256.clone(),
+                expected_blake3: expected_blake3.clone(),
+                total_bytes: known_total,
+                etag: known_etag.clone(),
+                bytes_written: 0,
+            })?
+        } else if part_size_opt is .Some(ps) {
+            if ps > cur_off {
+                std.sys.Fs.truncate(fd, cur_off) catch {
+                    std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+                }
+            }
+        }
+
+        // Stream chunks into `.clot-part` with constant memory.
+        let loop_guard: u64 = 0
+        while loop_guard < 1_000_000 {
+            if known_total is .Some(t) {
+                if cur_off >= t && cur_off > 0 {
+                    break
+                }
+            }
+            loop_guard += 1
+            let resp = DownloadTransport.fetch_range(opts.source, cur_off, DOWNLOAD_CHUNK_SIZE)?
+
+            if resp.total_bytes is .Some(rt) {
+                if known_total is .Some(kt) {
+                    if rt != kt && cur_off > 0 && resp.status_code != 200 {
+                        // Remote total changed mid-download; restart cleanly from 0.
+                        std.sys.Fs.truncate(fd, 0) catch {
+                            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+                        }
+                        cur_off = 0
+                        initial_resumed = 0
+                        restarted = true
+                        known_total = .Some(rt)
+                        known_etag = resp.etag.clone()
+                        write_part_meta(meta_path, DownloadPartMeta {
+                            source: opts.source.clone(),
+                            expected_sha256: expected_sha256.clone(),
+                            expected_blake3: expected_blake3.clone(),
+                            total_bytes: known_total,
+                            etag: known_etag.clone(),
+                            bytes_written: 0,
+                        })?
+                        continue
+                    }
+                }
+                known_total = .Some(rt)
+            }
+            if resp.etag is .Some(re) {
+                if known_etag is .Some(ke) {
+                    if re != ke && cur_off > 0 && resp.status_code != 200 {
+                        std.sys.Fs.truncate(fd, 0) catch {
+                            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+                        }
+                        cur_off = 0
+                        initial_resumed = 0
+                        restarted = true
+                        known_etag = .Some(re)
+                        write_part_meta(meta_path, DownloadPartMeta {
+                            source: opts.source.clone(),
+                            expected_sha256: expected_sha256.clone(),
+                            expected_blake3: expected_blake3.clone(),
+                            total_bytes: known_total,
+                            etag: known_etag.clone(),
+                            bytes_written: 0,
+                        })?
+                        continue
+                    }
+                }
+                known_etag = .Some(re)
+            }
+
+            if resp.status_code == 416 {
+                break
+            }
+            if resp.status_code == 200 && cur_off > 0 {
+                // Server ignored Range or restarted transfer from byte 0.
+                std.sys.Fs.truncate(fd, 0) catch {
+                    std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+                }
+                cur_off = 0
+                initial_resumed = 0
+                restarted = true
+            } else if resp.status_code != 200 && resp.status_code != 206 {
+                fail clot.model.ClotError.Io {
+                    kind: "Other",
+                    path: opts.source.clone(),
+                    message: "unexpected transport status code ${resp.status_code}",
+                }
+            }
+
+            if resp.data.is_empty() {
+                break
+            }
+
+            write_all_at(fd, cur_off, resp.data.view_of(), part_path)?
+            cur_off += resp.data.len()
+            write_part_meta(meta_path, DownloadPartMeta {
+                source: opts.source.clone(),
+                expected_sha256: expected_sha256.clone(),
+                expected_blake3: expected_blake3.clone(),
+                total_bytes: known_total,
+                etag: known_etag.clone(),
+                bytes_written: cur_off,
+            })?
+        }
+
+        if known_total is .Some(t) {
+            if cur_off < t {
+                fail clot.model.ClotError.Io {
+                    kind: "UnexpectedEof",
+                    path: opts.source.clone(),
+                    message: "incomplete download (received $cur_off of $t bytes); .clot-part retained for resume",
+                }
+            }
+        }
+
+        std.sys.Fs.sync(fd, std.os.SyncMode.Ordered) catch {
+            std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, part_path)
+        }
+        (cur_off, initial_resumed, restarted)
+    }
+    cur_off = final_off
+    initial_resumed = final_resumed
+
+    // Mandatory full streaming digest verification BEFORE commit (1 MiB constant buffer).
+    let want_sha256 = expected_sha256.is_some()
+    let digest = clot.hash.compute_full_hashes(part_path, want_sha256)?
+
+    if expected_blake3 is .Some(exp_b3) {
+        if digest.blake3 != exp_b3 {
+            if !opts.keep_part {
+                remove_quiet(part_path)
+                remove_quiet(meta_path)
+            }
+            fail clot.model.ClotError.HashMismatch {
+                path: opts.destination.clone(),
+                expected: "blake3:$exp_b3",
+                actual: "blake3:${digest.blake3}",
+            }
+        }
+    }
+    if expected_sha256 is .Some(exp_sha) {
+        let actual_sha = digest.sha256.clone() ?? ""
+        if actual_sha != exp_sha {
+            if !opts.keep_part {
+                remove_quiet(part_path)
+                remove_quiet(meta_path)
+            }
+            fail clot.model.ClotError.HashMismatch {
+                path: opts.destination.clone(),
+                expected: "sha256:$exp_sha",
+                actual: "sha256:$actual_sha",
+            }
+        }
+    }
+
+    // Re-check destination right before non-clobbering atomic rename commit.
+    check_dest_clobber(opts.destination, opts.force)?
+    std.sys.Fs.rename_os(std.path.OsPath.from_str(part_path), std.path.OsPath.from_str(opts.destination)) catch {
+        std.sys.IoError { kind, path: ep } => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path: ep }, opts.destination)
+    }
+    let sync_res = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent_dir))
+    match sync_res {
+        .Ok(()) => ()
+        .Err(std.sys.IoError { .. }) => ()
+    }
+    remove_quiet(meta_path)
+
+    let verified = expected_sha256.is_some() || expected_blake3.is_some()
+    let status = if restarted {
+        "restarted"
+    } else if initial_resumed > 0 {
+        "resumed"
+    } else {
+        "downloaded"
+    }
+    DownloadResult {
+        source: opts.source.clone(),
+        destination: opts.destination.clone(),
+        bytes_written: cur_off,
+        resumed_from: initial_resumed,
+        blake3: digest.blake3,
+        sha256: digest.sha256,
+        verified,
+        dry_run: false,
+        status,
+    }
+}
+
+/// Format a human-readable summary for `clot download`.
+pub fn format_download_human(res: DownloadResult) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    if res.dry_run {
+        out.push_str("clot download (dry-run): ${res.source} -> ${res.destination}\n")
+        out.push_str("  would resume from: ${res.resumed_from} B\n")
+        out.push_str("  status: ${res.status}\n")
+        return out.into_str_lossy()
+    }
+    out.push_str("clot download: ${res.status} -> ${res.destination}\n")
+    out.push_str("  source: ${res.source}\n")
+    out.push_str("  bytes: ${clot.model.format_bytes_human(res.bytes_written)} (${res.bytes_written} B)\n")
+    if res.resumed_from > 0 {
+        out.push_str("  resumed from: ${res.resumed_from} B\n")
+    }
+    out.push_str("  blake3: ${res.blake3}\n")
+    if res.sha256 is .Some(s) {
+        out.push_str("  sha256: $s\n")
+    }
+    out.push_str("  verified: ${res.verified}\n")
+    out.into_str_lossy()
+}

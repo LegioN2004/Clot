@@ -599,11 +599,11 @@ pub fn format_share_reason_gui(reason: str) -> str {
 pub fn format_move_error_gui(msg: str) -> str {
     let out = msg.replace(
         "requires --break-hardlink",
-        "requires enabling the \"Break hard-link\" toggle (or running `clot move --break-hardlink` in the CLI)",
+        "requires enabling the \"Break hard-link\" toggle (or running clot move --break-hardlink in the CLI)",
     )
     out.replace(
         "pass --break-hardlink to copy and unlink this link",
-        "enable the \"Break hard-link\" toggle (or pass `--break-hardlink` in the CLI) to copy and unlink this link",
+        "enable the \"Break hard-link\" toggle (or pass --break-hardlink in the CLI) to copy and unlink this link",
     )
 }
 

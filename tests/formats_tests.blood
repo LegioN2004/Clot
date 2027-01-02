@@ -153,7 +153,12 @@ priv fn fmt_run_cli(args: Vec<str>) -> (u8, str, str) needs {
         free_bytes: 5_000_000_000,
         available_bytes: 5_000_000_000,
     }
-    provide { std.sys.Stdio.Capture, clot.fs.StorageInfo.Fixed(sp) } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(sp),
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
+    } {
         let code = clot.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?

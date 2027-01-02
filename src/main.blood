@@ -4,7 +4,13 @@ namespace clot.main
 // and StorageInfo.Host disk capacity queries.
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Host } {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        clot.fs.StorageInfo.Host,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Host,
+    } {
         let args = std.os.args()
         clot.cli.run_args(args)
     }

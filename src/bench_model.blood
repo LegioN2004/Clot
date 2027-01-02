@@ -1,0 +1,596 @@
+namespace clot.bench_model
+
+// Opt-in external inference benchmarking adapter (`clot bench-model`, `ADR-013`).
+// Distinct from developer microbenchmarks (`blood bench` / `scripts/bench.sh`).
+// Uses strict argv `Vec<str>` execution via `std.sys.Process.run` with ZERO shell interpolation.
+// Requires the user to have `llama-cli` or `ollama` installed externally.
+
+pub const DEFAULT_PROMPT: str = "Write a single short sentence about local AI models."
+pub const DEFAULT_TOKENS: u64 = 64
+pub const MIN_TOKENS: u64 = 1
+pub const MAX_TOKENS: u64 = 4096
+pub const DEFAULT_VERSION_TIMEOUT_NS: u64 = 10_000_000_000
+pub const DEFAULT_BENCH_TIMEOUT_NS: u64 = 300_000_000_000
+
+/// Captured output from running an external benchmark runtime binary.
+@derive(Eq, Show)
+pub struct BenchExecOutput {
+    pub exit_code: u8
+    pub stdout: str
+    pub stderr: str
+    pub elapsed_ms: u64
+}
+
+/// Replaceable external runtime execution service for `clot bench-model`.
+pub shareable service BenchRunner default BenchRunner.Host {
+    fn run_version(program: str, args: Vec<str>, timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError };
+    fn run_bench(program: str, args: Vec<str>, timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError };
+}
+
+/// Input options for `run_bench_model`.
+@derive(Eq, Show)
+pub struct BenchModelOptions {
+    pub runtime: str
+    pub model: str
+    pub bin: Option<str> = .None
+    pub prompt: str = DEFAULT_PROMPT
+    pub tokens: u64 = DEFAULT_TOKENS
+}
+
+/// Parsed metrics returned by pure runtime output parsers.
+@derive(Show)
+pub struct ParsedBenchMetrics {
+    pub prompt_tokens: Option<u64>
+    pub eval_tokens: Option<u64>
+    pub prompt_eval_tps: Option<f64>
+    pub eval_tps: f64
+    pub ttft_ms: Option<f64>
+    pub total_ms: Option<f64>
+}
+
+/// Structured RFC 8259 JSON result emitted by `clot bench-model`.
+@derive(Show, std.Json)
+pub struct BenchModelResult {
+    pub schema_version: u32 = 1
+    pub adapter: str = "opt-in external runtime adapter (distinct from dev `blood bench` / `scripts/bench.sh`)"
+    pub runtime: str
+    pub runtime_version: str
+    pub model: str
+    pub prompt_tokens: Option<u64>
+    pub eval_tokens: Option<u64>
+    pub prompt_eval_tps: Option<f64>
+    pub eval_tps: f64
+    pub ttft_ms: Option<f64>
+    pub total_ms: Option<f64>
+    pub peak_rss_bytes: Option<u64>
+    pub os: str
+    pub arch: str
+}
+
+/// Recorded state for `BenchRunner.Fake` in automated tests.
+pub struct FakeBenchState {
+    pub version_result: Result<BenchExecOutput, clot.model.ClotError>
+    pub bench_result: Result<BenchExecOutput, clot.model.ClotError>
+    pub last_program: str = ""
+    pub last_args: Vec<str> = []
+}
+
+priv fn has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn exec_host_argv(
+    program: str,
+    args: Vec<str>,
+    timeout_ns: u64,
+) -> BenchExecOutput needs { std.sys.Process } fails { clot.model.ClotError } {
+    if program.is_empty() || has_nul(program) {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "runtime binary path must be non-empty and contain no NUL bytes",
+        }
+    }
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: args.clone(),
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns,
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            let code: u8 = match output.status {
+                .Code { code: c } => c
+                .Signal { number: s } => 128u8 + (s & 127u8)
+                .Unknown => 1
+            }
+            return BenchExecOutput {
+                exit_code: code,
+                stdout: output.stdout,
+                stderr: output.stderr,
+                elapsed_ms: output.elapsed_ms,
+            }
+        }
+        std.sys.IoError { kind, path } => {
+            match kind {
+                .NotFound => fail clot.model.ClotError.NotFound {
+                    target: "runtime binary '$program' not found on PATH (install it externally or pass --bin PATH)",
+                }
+                _ => fail clot.model.ClotError.from_io(std.sys.IoError { kind, path }, program)
+            }
+        }
+    }
+    BenchExecOutput {
+        exit_code: 0,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        elapsed_ms: out.elapsed_ms,
+    }
+}
+
+/// Production runner executing strictly constructed argv arrays via `std.sys.Process.run`.
+pub layer BenchRunner.Host: BenchRunner needs { std.sys.Process } {
+    fn run_version(program: str, args: Vec<str>, timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        exec_host_argv(program, args, timeout_ns)?
+    }
+
+    fn run_bench(program: str, args: Vec<str>, timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        exec_host_argv(program, args, timeout_ns)?
+    }
+}
+
+/// Deterministic test runner layer (zero `std.sys.Process` required in tests).
+pub layer BenchRunner.Fake(state: std.sync.Shared<std.sync.Mutex<FakeBenchState>>): BenchRunner {
+    fn run_version(program: str, args: Vec<str>, _timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        let res = state.with_mutex { mut s =>
+            s.last_program = program.clone()
+            s.last_args = args.clone()
+            s.version_result.clone()
+        }
+        match res {
+            .Ok(o) => o
+            .Err(e) => fail e
+        }
+    }
+
+    fn run_bench(program: str, args: Vec<str>, _timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        let res = state.with_mutex { mut s =>
+            s.last_program = program.clone()
+            s.last_args = args.clone()
+            s.bench_result.clone()
+        }
+        match res {
+            .Ok(o) => o
+            .Err(e) => fail e
+        }
+    }
+}
+
+/// Deterministic disabled runner layer for tests that must not spawn external processes.
+pub layer BenchRunner.Disabled: BenchRunner {
+    fn run_version(program: str, _args: Vec<str>, _timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        fail clot.model.ClotError.NotFound {
+            target: "runtime binary '$program' disabled in this test context",
+        }
+    }
+
+    fn run_bench(program: str, _args: Vec<str>, _timeout_ns: u64) -> BenchExecOutput fails { clot.model.ClotError } {
+        fail clot.model.ClotError.NotFound {
+            target: "runtime binary '$program' disabled in this test context",
+        }
+    }
+}
+
+/// Extract leading decimal/float token from `s` after trimming leading whitespace.
+priv fn parse_leading_f64(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let end: u64 = 0
+    while end < s.len() {
+        let c = s.byte(end)
+        let ok = (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+'
+        if !ok { break }
+        end += 1
+    }
+    if end == 0 { return .None }
+    let num_view: view str = s[0..end]
+    let res = try std.num.parse_f64(num_view.to_owned())
+    res.ok()
+}
+
+/// Extract leading unsigned integer token from `s` after trimming leading whitespace.
+priv fn parse_leading_u64(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let end: u64 = 0
+    while end < s.len() {
+        let c = s.byte(end)
+        if c < '0' || c > '9' { break }
+        end += 1
+    }
+    if end == 0 { return .None }
+    let num_view: view str = s[0..end]
+    let res: Option<u64> = try std.num.parse_u64(num_view.to_owned())
+    res
+}
+
+/// Parse a Go-style duration string (`12.3ms`, `1.23s`, `450µs`, `500us`, `1200ns`, `1m2.5s`) into ms.
+priv fn parse_duration_ms(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let i: u64 = 0
+    let total_ms: f64 = 0.0
+    let parsed_any = false
+    while i < s.len() {
+        let num_start = i
+        while i < s.len() {
+            let c = s.byte(i)
+            let is_num = (c >= '0' && c <= '9') || c == '.'
+            if !is_num { break }
+            i += 1
+        }
+        if i == num_start {
+            return .None
+        }
+        let num_v: view str = s[num_start..i]
+        let val = (try std.num.parse_f64(num_v.to_owned())).ok() ?? return .None
+        let unit_start = i
+        while i < s.len() {
+            let c = s.byte(i)
+            if (c >= '0' && c <= '9') || c == '.' { break }
+            i += 1
+        }
+        let unit_v: view str = s[unit_start..i]
+        let unit = unit_v.trim()
+        let mult: f64 = if unit == "ns" {
+            0.000001
+        } else if unit == "us" || unit == "µs" || unit == "μs" {
+            0.001
+        } else if unit == "ms" {
+            1.0
+        } else if unit == "s" {
+            1000.0
+        } else if unit == "m" {
+            60000.0
+        } else if unit == "h" {
+            3600000.0
+        } else {
+            return .None
+        }
+        total_ms = total_ms + (val * mult)
+        parsed_any = true
+    }
+    if parsed_any { .Some(total_ms) } else { .None }
+}
+
+/// Extract text after the first occurrence of `needle`, or `.None` if absent.
+priv fn after_substr(s: str, needle: str) -> Option<str> {
+    let idx = (try s.find(needle)).ok() ?? return .None
+    let start = idx + needle.len()
+    let tail: view str = s[start..s.len()]
+    .Some(tail.to_owned())
+}
+
+/// Parse llama.cpp `llama_perf_context_print` / `llama_print_timings` lines into structured metrics.
+/// Example lines:
+///   `llama_perf_context_print: prompt eval time =    123.45 ms /    12 tokens (   10.29 ms per token,    97.21 tokens per second)`
+///   `llama_perf_context_print:        eval time =   1234.56 ms /    63 runs   (   19.60 ms per token,    51.03 tokens per second)`
+///   `llama_perf_context_print:       total time =   1358.01 ms /    75 tokens`
+pub fn parse_llama_cpp_output(text: str) -> Result<ParsedBenchMetrics, clot.model.ClotError> {
+    let prompt_tokens: Option<u64> = .None
+    let eval_tokens: Option<u64> = .None
+    let prompt_eval_tps: Option<f64> = .None
+    let prompt_eval_ms: Option<f64> = .None
+    let eval_tps: Option<f64> = .None
+    let eval_ms: Option<f64> = .None
+    let total_ms: Option<f64> = .None
+
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let is_perf = line.contains("llama_perf_context_print:")
+            || line.contains("llama_print_timings:")
+            || line.contains("common_perf_print:")
+        if !is_perf {
+            continue
+        }
+        if line.contains("prompt eval time") {
+            if after_substr(line, "=") is .Some(rhs) {
+                prompt_eval_ms = parse_leading_f64(rhs)
+                if after_substr(rhs, "/") is .Some(after_slash) {
+                    prompt_tokens = parse_leading_u64(after_slash)
+                }
+                if after_substr(rhs, "ms per token,") is .Some(after_comma) {
+                    prompt_eval_tps = parse_leading_f64(after_comma)
+                }
+            }
+        } else if line.contains("eval time") && !line.contains("prompt eval") {
+            if after_substr(line, "=") is .Some(rhs) {
+                eval_ms = parse_leading_f64(rhs)
+                if after_substr(rhs, "/") is .Some(after_slash) {
+                    eval_tokens = parse_leading_u64(after_slash)
+                }
+                if after_substr(rhs, "ms per token,") is .Some(after_comma) {
+                    eval_tps = parse_leading_f64(after_comma)
+                }
+            }
+        } else if line.contains("total time") {
+            if after_substr(line, "=") is .Some(rhs) {
+                total_ms = parse_leading_f64(rhs)
+            }
+        }
+    }
+
+    let final_eval_tps = match eval_tps {
+        .Some(v) => v
+        .None => match (eval_tokens, eval_ms) {
+            (.Some(cnt), .Some(ms)) if ms > 0.0 => (cnt.to_f64() * 1000.0) / ms
+            _ => return .Err(clot.model.ClotError.InvalidConfig {
+                message: "could not parse llama.cpp eval timing lines (expected `llama_perf_context_print: eval time = ...`)",
+            }),
+        }
+    }
+    let final_total_ms: Option<f64> = match total_ms {
+        .Some(t) => .Some(t)
+        .None => match (prompt_eval_ms, eval_ms) {
+            (.Some(pm), .Some(em)) => .Some(pm + em)
+            (.None, .Some(em)) => .Some(em)
+            _ => .None,
+        }
+    }
+
+    .Ok(ParsedBenchMetrics {
+        prompt_tokens,
+        eval_tokens,
+        prompt_eval_tps,
+        eval_tps: final_eval_tps,
+        ttft_ms: prompt_eval_ms,
+        total_ms: final_total_ms,
+    })
+}
+
+/// Parse `ollama run <model> --verbose` timing summary lines into structured metrics.
+pub fn parse_ollama_output(text: str) -> Result<ParsedBenchMetrics, clot.model.ClotError> {
+    let prompt_tokens: Option<u64> = .None
+    let eval_tokens: Option<u64> = .None
+    let prompt_eval_tps: Option<f64> = .None
+    let prompt_eval_ms: Option<f64> = .None
+    let eval_tps: Option<f64> = .None
+    let eval_ms: Option<f64> = .None
+    let total_ms: Option<f64> = .None
+
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        let lower = clot.model.to_lower_ascii(line)
+        if lower.starts_with("prompt eval count:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                prompt_tokens = parse_leading_u64(rhs)
+            }
+        } else if lower.starts_with("prompt eval duration:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                prompt_eval_ms = parse_duration_ms(rhs)
+            }
+        } else if lower.starts_with("prompt eval rate:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                prompt_eval_tps = parse_leading_f64(rhs)
+            }
+        } else if lower.starts_with("eval count:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                eval_tokens = parse_leading_u64(rhs)
+            }
+        } else if lower.starts_with("eval duration:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                eval_ms = parse_duration_ms(rhs)
+            }
+        } else if lower.starts_with("eval rate:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                eval_tps = parse_leading_f64(rhs)
+            }
+        } else if lower.starts_with("total duration:") {
+            if after_substr(line, ":") is .Some(rhs) {
+                total_ms = parse_duration_ms(rhs)
+            }
+        }
+    }
+
+    let final_prompt_tps: Option<f64> = match prompt_eval_tps {
+        .Some(v) => .Some(v)
+        .None => match (prompt_tokens, prompt_eval_ms) {
+            (.Some(cnt), .Some(ms)) if ms > 0.0 => .Some((cnt.to_f64() * 1000.0) / ms)
+            _ => .None,
+        }
+    }
+    let final_eval_tps = match eval_tps {
+        .Some(v) => v
+        .None => match (eval_tokens, eval_ms) {
+            (.Some(cnt), .Some(ms)) if ms > 0.0 => (cnt.to_f64() * 1000.0) / ms
+            _ => return .Err(clot.model.ClotError.InvalidConfig {
+                message: "could not parse ollama --verbose timing lines (expected `eval rate:` or `eval count:` + `eval duration:`)",
+            }),
+        }
+    }
+    let final_total_ms: Option<f64> = match total_ms {
+        .Some(t) => .Some(t)
+        .None => match (prompt_eval_ms, eval_ms) {
+            (.Some(pm), .Some(em)) => .Some(pm + em)
+            (.None, .Some(em)) => .Some(em)
+            _ => .None,
+        }
+    }
+
+    .Ok(ParsedBenchMetrics {
+        prompt_tokens,
+        eval_tokens,
+        prompt_eval_tps: final_prompt_tps,
+        eval_tps: final_eval_tps,
+        ttft_ms: prompt_eval_ms,
+        total_ms: final_total_ms,
+    })
+}
+
+priv fn host_os_label() -> str {
+    match std.os.target() {
+        .Linux => "linux"
+        .MacOs => "macos"
+        .Windows => "windows"
+        .Wasm => "wasm"
+    }
+}
+
+priv fn host_arch_label() -> str {
+    match std.os.host_cpu() {
+        .X86_64 => "x86_64"
+        .Aarch64 => "aarch64"
+    }
+}
+
+priv fn first_non_empty_line(a: str, b: str) -> str {
+    let lines_a = a.lines()
+    for i in 0..lines_a.len() {
+        let t = lines_a[i].trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    let lines_b = b.lines()
+    for i in 0..lines_b.len() {
+        let t = lines_b[i].trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    "unknown"
+}
+
+/// Run an opt-in external inference benchmark via `BenchRunner`.
+pub fn run_bench_model(
+    opts: BenchModelOptions,
+) -> BenchModelResult needs { BenchRunner } fails { clot.model.ClotError } {
+    let rt = clot.model.to_lower_ascii(opts.runtime.trim())
+    if rt != "llama-cpp" && rt != "ollama" {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "unsupported --runtime '${opts.runtime}' (expected 'llama-cpp' or 'ollama')",
+        }
+    }
+    if opts.model.is_empty() || has_nul(opts.model) {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "--model must be non-empty and contain no NUL bytes",
+        }
+    }
+    if has_nul(opts.prompt) {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "--prompt must contain no NUL bytes",
+        }
+    }
+    if opts.tokens < MIN_TOKENS || opts.tokens > MAX_TOKENS {
+        fail clot.model.ClotError.InvalidConfig {
+            message: "--tokens must be between $MIN_TOKENS and $MAX_TOKENS (got ${opts.tokens})",
+        }
+    }
+
+    let default_bin = if rt == "llama-cpp" { "llama-cli" } else { "ollama" }
+    let program = match opts.bin {
+        .Some(b) => {
+            if b.trim().is_empty() || has_nul(b) {
+                fail clot.model.ClotError.InvalidConfig {
+                    message: "--bin must be non-empty and contain no NUL bytes",
+                }
+            }
+            b.clone()
+        }
+        .None => default_bin,
+    }
+
+    let ver_args: Vec<str> = ["--version"]
+    let ver_out = BenchRunner.run_version(program, ver_args, DEFAULT_VERSION_TIMEOUT_NS)?
+    let runtime_version = if ver_out.exit_code == 0 {
+        first_non_empty_line(ver_out.stdout, ver_out.stderr)
+    } else {
+        "unknown"
+    }
+
+    let bench_args: Vec<str> = if rt == "llama-cpp" {
+        [
+            "-m",
+            opts.model.clone(),
+            "-p",
+            opts.prompt.clone(),
+            "-n",
+            "${opts.tokens}",
+            "--no-display-prompt",
+            "--simple-io",
+        ]
+    } else {
+        [
+            "run",
+            opts.model.clone(),
+            opts.prompt.clone(),
+            "--verbose",
+        ]
+    }
+
+    let bench_out = BenchRunner.run_bench(program, bench_args, DEFAULT_BENCH_TIMEOUT_NS)?
+    if bench_out.exit_code != 0 {
+        let detail = first_non_empty_line(bench_out.stderr, bench_out.stdout)
+        fail clot.model.ClotError.Io {
+            kind: "Other",
+            path: program,
+            message: "$rt exited with code ${bench_out.exit_code}: $detail",
+        }
+    }
+
+    let combined = "${bench_out.stdout}\n${bench_out.stderr}"
+    let metrics = if rt == "llama-cpp" {
+        parse_llama_cpp_output(combined)?
+    } else {
+        parse_ollama_output(combined)?
+    }
+
+    BenchModelResult {
+        runtime: rt,
+        runtime_version,
+        model: opts.model.clone(),
+        prompt_tokens: metrics.prompt_tokens,
+        eval_tokens: metrics.eval_tokens,
+        prompt_eval_tps: metrics.prompt_eval_tps,
+        eval_tps: metrics.eval_tps,
+        ttft_ms: metrics.ttft_ms,
+        total_ms: metrics.total_ms,
+        peak_rss_bytes: .None,
+        os: host_os_label(),
+        arch: host_arch_label(),
+    }
+}
+
+/// Format a human-readable summary for `clot bench-model`.
+pub fn format_bench_model_human(res: BenchModelResult) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("clot bench-model (opt-in external runtime adapter; distinct from dev `blood bench` / `scripts/bench.sh`)\n")
+    out.push_str("  runtime: ${res.runtime} (${res.runtime_version})\n")
+    out.push_str("  model: ${res.model}\n")
+    if res.prompt_tokens is .Some(pt) {
+        out.push_str("  prompt_tokens: $pt\n")
+    }
+    if res.eval_tokens is .Some(et) {
+        out.push_str("  eval_tokens: $et\n")
+    }
+    if res.prompt_eval_tps is .Some(ptps) {
+        out.push_str("  prompt_eval_tps: $ptps\n")
+    }
+    out.push_str("  eval_tps: ${res.eval_tps}\n")
+    if res.ttft_ms is .Some(ttft) {
+        out.push_str("  ttft_ms: $ttft\n")
+    }
+    if res.total_ms is .Some(tot) {
+        out.push_str("  total_ms: $tot\n")
+    }
+    out.push_str("  peak_rss_bytes: unavailable (null)\n")
+    out.push_str("  platform: ${res.os}/${res.arch}\n")
+    out.into_str_lossy()
+}

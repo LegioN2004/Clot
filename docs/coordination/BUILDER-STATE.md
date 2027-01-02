@@ -1,32 +1,33 @@
 # Builder State (`docs/coordination/BUILDER-STATE.md`)
 
-- **Role:** BUILDER (`Clot v0.5.0` — Slice 3: Linux Freedesktop Packaging & Polish)
-- **Active Milestone:** `v0.5.0` (`feature/v0.5.0`, branched from `agent/dev` after published `v0.4.0` @ `5da310d`; Slice 1 `c60f792` & Slice 2 `d6b35ab` both QA §42 `PASS` @ `7d0f931`, CI `53245144314` & `53263989944` `4/4` green)
+- **Role:** BUILDER (`Clot v0.5.0` — Slice 4: `ADR-013` `clot download`, `clot bench-model`, `QA-024` CoW Status & QA §43 Nits)
+- **Active Milestone:** `v0.5.0` (`feature/v0.5.0`, prior HEAD `73bddb8bafe49c36c1757519c9d8dea7cb96f0f5` Slice 3; Slice 1 `c60f792` QA §41 `PASS`, Slice 2 `d6b35ab` QA §42 `PASS`)
 - **Worktree:** `/home/antigravity/LegioN2004/clot-builder`
 - **Branch:** `feature/v0.5.0` (remote: `origin/feature/v0.5.0`)
-- **State:** **`SLICE_3_VERIFIED`** (committing, pushing & checking 4-platform CI on `feature/v0.5.0`)
+- **State:** **`SLICE_4_VERIFIED`** (committing, pushing & reporting to Coordinator)
 - **Toolchain & Lock Revisions:**
   - Pinned compiler: `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` (`workspace.blood`, `phase0/package.blood`, `.github/workflows/ci.yml`)
   - `package.lock`: **all `12` verified deps @ `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309` (`refs/tags/v0.0.30`), ZERO `.Git` overrides**
+  - Root `package.blood`: **zero external `pkg/*` deps**, `ffi.symbols: ["clot_disk_space"]` unchanged, `caps` unchanged (`.Process` reused by `clot bench-model`)
   - Isolated caches: `BLOOD_DB="$HOME/.cache/blood-builder-030"` (workspace) and `$HOME/.cache/blood-builder-030-p0` (`phase0`)
   - Rootless `wgpu-native v29.0.1.1`: `$HOME/.local/wgpu-native/bin/wgpu-clang`
 - **Release Versions (unchanged):** CLI `0.3.2`, Desktop `0.4.0` (unchanged until `v0.5.0` release decision).
-- **Slice 3 Changes:**
-  - `packaging/linux/clot-desktop.desktop`: valid Freedesktop Desktop Entry spec v1.5 (all 11 required/recommended keys verified).
-  - `packaging/linux/clot.svg`: standalone `128x128` geometric crimson/charcoal droplet SVG icon (zero external assets/scripts, XML validated).
-  - `desktop/src/state.blood`, `desktop/src/worker.blood`, `desktop/tests/desktop_tests.blood`: added `format_move_error_gui` so GUI `PreviewMove`/`ApplyMove` hard-link refusals point users to the `"Break hard-link"` toggle (with CLI alternative noted) while keeping `src/migrate.blood` CLI messages and `tech_detail` untouched; added pure unit test.
-  - `README.md`: synced live `feature/v0.5.0` state to Blood `0.0.30` + `ADR-010` `clot_disk_space` shim (zero runtime subprocesses), added Linux `.desktop`/icon install snippet, preserved historical `v0.4.0`/`v0.3.2` facts.
-  - `.agents/skills/blood/SKILL.md`: intentionally left unchanged (lines 16 & 158 describe the vendored `v0.0.25` skill snapshot, not Clot's active pin).
-  - `native/clot_fs_space.c`: clarified BMP 3:1 vs. supplementary-plane 2:1 UTF-8 → UTF-16 buffer comment.
-  - `src/fs.blood`: updated `EMLINK_ERRNO` doc comment; kept value `31` because Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)` and Windows raw-errno parity could not be confirmed from compiled Linux `k2-std`.
-  - Docs: updated `docs/ROADMAP.md`, `docs/PROGRESS.md`, `docs/coordination/BUILDER-STATE.md`.
+- **Slice 4 Changes:**
+  - `src/migrate.blood`: exposed `collect_protected_ollama_roots` and `is_protected_engine_path` wrappers to reuse existing Ollama/HF guardrails.
+  - `src/download.blood`: implemented `DownloadTransport` (`Local`, `Fake`), `parse_file_url`, crash-consistent `.clot-part` + `.clot-part.meta.json` staging, ETag/`total_bytes`/digest reset, `200` restart / `416` complete, `StorageInfo.disk_space` pre-flight check, mandatory streaming BLAKE3/SHA-256 verification before non-clobbering atomic `rename_os`, honest refusal of `http://`/`https://` (`ADR-013`, zero unaudited `pkg/http`/`pkg/tls`), and `format_download_human`.
+  - `src/bench_model.blood`: implemented opt-in `BenchRunner` (`Host` strict argv `std.sys.Process.run`, `Fake`, `Disabled`), pure `parse_llama_cpp_output` and `parse_ollama_output` parsers, `run_bench_model` (bounded `--tokens 1..=4096`, `peak_rss_bytes: null` when unavailable), and `format_bench_model_human`.
+  - `src/cli.blood` & `src/main.blood`: wired `Download` and `BenchModel` subcommands and default providers.
+  - `desktop/src/state.blood` & `desktop/tests/desktop_tests.blood`: removed literal ASCII backticks around `clot move --break-hardlink` / `--break-hardlink` in `format_move_error_gui` (QA §43 nit).
+  - `tests/v050_tests.blood`: added `8` Windows-safe tests (zero `Fs.symlink`); updated `run_args` providers in `tests/{cli_e2e,migrate,formats}_tests.blood`.
+  - Docs: added `ADR-013` in `docs/DECISIONS.md`; updated `README.md` (fixed line 19 `"Slice 1 QA §41 / Slice 2 QA §42 PASS"` + documented `download`/`bench-model`/`ADR-013`), `docs/ROADMAP.md`, `docs/PROGRESS.md`, `docs/HANDOFF.md`, `AGENTS.md`, and `docs/coordination/BUILDER-STATE.md`.
 - **Verification Summary (Linux `x86_64`, Blood `0.0.30`):**
-  - `.desktop` + `.svg` Python validation: `rc=0` (`desktop-file-validate` unavailable on host)
-  - `clang -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -c native/clot_fs_space.c -o /dev/null`: `rc=0`
-  - `blood check` (`rc=0`), `blood lint clot` (`rc=0`, 11 advice), `blood lint clot_desktop` (`rc=0`, 2 advice)
-  - `blood test --timeout 120`: `91/91` passed (`failed=0 skipped=0 refused=0`, `rc=0`)
+  - `blood load . && blood check`: `rc=0`
+  - `blood lint clot`: `rc=0` (`0` err/warn, `40` advice)
+  - `blood lint clot_desktop`: `rc=0` (`0` err/warn, `2` advice)
+  - `blood test --timeout 120`: `99/99` passed (`executed=88 cached=11 failed=0 skipped=0 refused=0`, `rc=0`)
   - `blood test --engine vm -k "(VM)"`: `3/3` passed (`rc=0`)
-  - `phase0`: `check` (`rc=0`), `lint` (`0` findings, `rc=0`), `19/19` passed (`rc=0`)
-  - Release CLI: `0.3.2`, `2.5M`, `ldd` `libc.so.6` only (`rc=0`)
+  - `phase0`: `check` (`rc=0`), `lint` (`0` findings, `rc=0`), `19/19` passed (`executed=16 cached=3`, `rc=0`)
+  - Release CLI: `0.3.2`, `2.6M`, `ldd` `libc.so.6` only; `download --help` / `bench-model --help` `rc=0`; `https://` refusal `rc=1`
+  - Standalone offline CLI (no `desktop/`): `BLOOD_OFFLINE=1`, `0.3.2`, `libc.so.6` only (`rc=0`)
   - `clot-desktop` (`wgpu-clang`): `0.4.0`, `3.5M`, headless `rc=2` (`target/` cleaned)
-- **Next Action:** Commit & push to `origin feature/v0.5.0`, report exact SHA, outputs, `EMLINK` decision, and CI run ID.
+- **Next Action:** Commit & push to `origin feature/v0.5.0`, report exact SHA, verification summary, and CI run ID (if triggered).

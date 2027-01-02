@@ -1338,6 +1338,7 @@ test "v0.5.0 Slice 3: GUI Move hard-link refusal copy points to Break hard-link 
     assert gui_prev.contains("Break hard-link")
     assert gui_prev.contains("toggle")
     assert !gui_prev.contains("requires --break-hardlink")
+    assert !gui_prev.contains("`")
     assert gui_prev.contains("clot move --break-hardlink")
 
     let exdev_err = "safety refused (/models/a.gguf): EXDEV encountered on hard-linked source (nlink > 1); pass --break-hardlink to copy and unlink this link"
@@ -1345,7 +1346,8 @@ test "v0.5.0 Slice 3: GUI Move hard-link refusal copy points to Break hard-link 
     assert gui_exdev.contains("Break hard-link")
     assert gui_exdev.contains("toggle")
     assert !gui_exdev.contains("pass --break-hardlink to copy")
-    assert gui_exdev.contains("`--break-hardlink` in the CLI")
+    assert !gui_exdev.contains("`")
+    assert gui_exdev.contains("--break-hardlink in the CLI")
 
     let other_err = "destination already exists (pass --force to overwrite)"
     assert clot_desktop.format_move_error_gui(other_err) == other_err

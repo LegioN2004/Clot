@@ -1,9 +1,12 @@
 # Clot External QA & Security Handoff (`docs/HANDOFF.md`)
 
 **Prepared For:** External QA & Security Review Team  
-**Active Branch / Milestone:** **`feature/desktop-gui`** — **`v0.4.0` "Native Desktop GUI — Blood UI"** (Draft PR #5 **`PASS` — ready to merge into `agent/dev`**; **NOT yet merged in this commit, no release tag created**)  
-**Latest Released CLI Tag:** **Clot `v0.3.2`** (`f33d291`, **`PASS`** across all 4 CLI CI platforms — `origin/agent/qa` @ `65fcaea` §30)  
-**Date:** 2027-01-01
+**Active Branch / Milestone:** **`feature/v0.5.0`** — **`v0.5.0` Slice 4 (`ADR-013`)** (`clot download`, `clot bench-model`, `QA-024` CoW status, QA §43 nits; **latest published release: `v0.4.0` @ `5da310d`**)  
+**Pinned Toolchain (`feature/v0.5.0`):** **`blood 0.0.30`** (`#b47e811c`, `store vintage #0a10e4f8`), root `ffi.symbols: ["clot_disk_space"]`, zero external `pkg/*` deps.  
+**Latest Released CLI Tag:** **Clot `v0.3.2`** (`f33d291`, shipped standalone and inside `v0.4.0`)  
+**Date:** 2027-01-02
+
+> **Note (`feature/v0.5.0` Slice 4):** Adds `src/download.blood` (`clot download`: `file://` staging/resume/verify/commit + honest `http://`/`https://` refusal per `ADR-013`), `src/bench_model.blood` (`clot bench-model`: opt-in strict-argv `llama-cli`/`ollama` adapter), `tests/v050_tests.blood` (`8` Windows-safe tests, zero `Fs.symlink`), `QA-024` CoW documentation (`std.sys.Stat` still lacks `st_blocks`), and QA §43 nits (`README.md:19` citation + backtick-free `format_move_error_gui`). Historical `v0.4.0` handoff record is preserved below.
 
 ---
 

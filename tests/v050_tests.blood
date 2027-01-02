@@ -1,0 +1,807 @@
+namespace clot.tests
+
+// v0.5.0 Slice 4 tests (`ADR-013`):
+// - `clot download`: FakeTransport interruption + 206 resume, 200 ETag/size restart,
+//   416 already-complete, digest mismatch cleanup vs `--keep-part`, missing/invalid
+//   digest refusal, `StorageInfo.Fixed` NoSpace pre-flight gate, `FaultFs` EIO mid-write,
+//   destination clobber & Ollama/HF guardrail refusal, `file://` TempDir + `--dry-run` +
+//   CLI E2E `--json`, honest `https://` ADR-013 refusal, `parse_file_url`.
+// - `clot bench-model`: pure llama.cpp & ollama --verbose parsers (valid, partial/no TTFT,
+//   malformed), `BenchRunner.Fake` success/missing/nonzero/bounds + CLI E2E `--json`.
+// Zero `Fs.symlink` calls so 100% of tests pass on Windows without allowlist changes.
+
+priv fn v050_close_td(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    match try std.r#test.TempDir.close(move td) {
+        .Ok(()) => {}
+        .Err(std.sys.IoError { .. }) => {}
+    }
+}
+
+priv fn v050_fixed_space(avail: u64) -> clot.model.DiskSpace {
+    clot.model.DiskSpace {
+        available: true,
+        total_bytes: if avail > 100_000_000 { avail } else { 100_000_000 },
+        free_bytes: avail,
+        available_bytes: avail,
+    }
+}
+
+priv fn v050_pattern_bytes(len: u64, seed: u8) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        let v: u8 = ((i * 31u64 + seed.to_u64() * 17u64) & 255u64).to_u8()
+        b.push_byte(v)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn v050_sha256_hex(data: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(data)
+    clot.model.to_hex_lower(h.finish())
+}
+
+priv fn v050_blake3_hex(data: [u8]) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(data)
+    clot.model.to_hex_lower(h.finish())
+}
+
+priv fn v050_to_file_url(path: str) -> str {
+    let norm = clot.model.normalize_slashes(path)
+    let encoded = norm.replace(" ", "%20")
+    if encoded.starts_with("/") {
+        "file://$encoded"
+    } else {
+        "file:///$encoded"
+    }
+}
+
+priv fn v050_default_global(cfg_path: str) -> clot.ops.GlobalOptions {
+    clot.ops.GlobalOptions {
+        json: false,
+        config: .Some(cfg_path.clone()),
+        index: .None,
+        quiet: true,
+        verbose: false,
+    }
+}
+
+test "v0.5.0 Slice 4: parse_file_url supports POSIX, localhost, Windows drive, and rejects NUL" {
+    let p1 = clot.download.parse_file_url("file:///tmp/models/tiny%20model.gguf")
+    assert p1 is .Ok(v1) && v1 == "/tmp/models/tiny model.gguf"
+
+    let p2 = clot.download.parse_file_url("file://localhost/var/models/a.gguf")
+    assert p2 is .Ok(v2) && v2 == "/var/models/a.gguf"
+
+    let p3 = clot.download.parse_file_url("file:///C:/models/a.gguf")
+    assert p3 is .Ok(v3) && v3 == "C:/models/a.gguf"
+
+    let p_nul = clot.download.parse_file_url("file:///tmp/bad%00.gguf")
+    assert p_nul is .Err(_)
+
+    let p_auth = clot.download.parse_file_url("file://remote-host/share/a.gguf")
+    assert p_auth is .Err(_)
+}
+
+test "v0.5.0 Slice 4: download FakeTransport mid-stream interrupt resumes via 206 and commits verified file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Test } {
+    let td = std.r#test.TempDir.with_prefix("clot-v050-dl-res")?
+    defer v050_close_td(move td)
+    let root = td.path()
+    std.sys.Env.Test.set("HOME", root)
+    let cfg = std.path.join(root, "config.json")
+    let dest = std.path.join(root, "model.gguf")
+    let payload = v050_pattern_bytes(4096, 3)
+    let exp_b3 = v050_blake3_hex(payload.view_of())
+    let exp_sha = v050_sha256_hex(payload.view_of())
+
+    let st = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: payload.len(),
+        etag: .Some("\"v1\""),
+        accepts_ranges: true,
+        payload: payload.clone(),
+        chunk_limit: 1024,
+        fail_after_calls: .Some(2), // interrupt after 2048 bytes
+    })
+    defer std.sync.Shared.release_mutex(move st)
+
+    let opts = clot.download.DownloadOptions {
+        source: "https://example.invalid/model.gguf",
+        destination: dest.clone(),
+        sha256: .Some(exp_sha.clone()),
+        blake3: .Some(exp_b3.clone()),
+    }
+    let global = v050_default_global(cfg)
+
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r1 = try clot.download.run_download(opts.clone(), global.clone())
+        assert r1 is .Err(clot.model.ClotError.Io { .. })
+    }
+    // Staging part + sidecar must exist; final destination must NOT exist yet.
+    assert std.sys.Fs.exists("$dest.clot-part")?
+    assert std.sys.Fs.exists("$dest.clot-part.meta.json")?
+    assert !std.sys.Fs.exists(dest)?
+
+    // Lift fault and resume from exact offset 2048.
+    st.with_mutex { mut s =>
+        s.fail_after_calls = .None
+        s.range_calls = 0
+        s.requested_offsets.clear()
+    }
+
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r2 = clot.download.run_download(opts, global)?
+        assert r2.verified
+        assert r2.resumed_from == 2048
+        assert r2.bytes_written == 4096
+        assert r2.blake3 == exp_b3
+        assert r2.sha256 == .Some(exp_sha)
+        assert r2.status == "resumed"
+        assert !r2.dry_run
+    }
+
+    let first_off = st.with_mutex { s => s.requested_offsets[0] }
+    assert first_off == 2048
+    assert !std.sys.Fs.exists("$dest.clot-part")?
+    assert !std.sys.Fs.exists("$dest.clot-part.meta.json")?
+    assert std.sys.Fs.read(dest)? == payload
+    }
+    }
+}
+
+test "v0.5.0 Slice 4: download resets .clot-part cleanly on ETag change and handles 200 restart / 416 complete" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Test } {
+    let td = std.r#test.TempDir.with_prefix("clot-v050-dl-etag")?
+    defer v050_close_td(move td)
+    let root = td.path()
+    std.sys.Env.Test.set("HOME", root)
+    let cfg = std.path.join(root, "config.json")
+    let dest = std.path.join(root, "etag.gguf")
+    let old_payload = v050_pattern_bytes(2048, 1)
+    let new_payload = v050_pattern_bytes(2048, 9)
+    let new_sha = v050_sha256_hex(new_payload.view_of())
+
+    // Case 1: ETag changed between interrupted run and resume -> resets to offset 0 (no splice!).
+    let st = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: old_payload.len(),
+        etag: .Some("\"etag-old\""),
+        payload: old_payload.clone(),
+        chunk_limit: 1024,
+        fail_after_calls: .Some(1),
+    })
+    defer std.sync.Shared.release_mutex(move st)
+    let opts = clot.download.DownloadOptions {
+        source: "https://example.invalid/etag.gguf",
+        destination: dest.clone(),
+        sha256: .Some(new_sha.clone()),
+    }
+    let global = v050_default_global(cfg)
+
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r1 = try clot.download.run_download(opts.clone(), global.clone())
+        assert r1 is .Err(_)
+    }
+    st.with_mutex { mut s =>
+        s.etag = .Some("\"etag-new\"")
+        s.payload = new_payload.clone()
+        s.fail_after_calls = .None
+        s.requested_offsets.clear()
+    }
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r2 = clot.download.run_download(opts.clone(), global.clone())?
+        assert r2.resumed_from == 0
+        assert r2.verified
+        assert r2.sha256 == .Some(new_sha.clone())
+    }
+    let off0 = st.with_mutex { s => s.requested_offsets[0] }
+    assert off0 == 0
+    assert std.sys.Fs.read(dest)? == new_payload
+
+    // Case 2: server ignores Range and replies 200 mid-resume -> truncates and restarts cleanly.
+    let dest2 = std.path.join(root, "restart200.gguf")
+    let st2 = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: new_payload.len(),
+        etag: .Some("\"same\""),
+        payload: new_payload.clone(),
+        chunk_limit: 1024,
+        fail_after_calls: .Some(1),
+    })
+    defer std.sync.Shared.release_mutex(move st2)
+    let opts2 = clot.download.DownloadOptions {
+        source: "https://example.invalid/restart200.gguf",
+        destination: dest2.clone(),
+        sha256: .Some(new_sha.clone()),
+    }
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st2) } {
+        let _ = (try clot.download.run_download(opts2.clone(), global.clone())).err()
+    }
+    st2.with_mutex { mut s =>
+        s.fail_after_calls = .None
+        s.force_full_200_once = true
+    }
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st2) } {
+        let r3 = clot.download.run_download(opts2, global.clone())?
+        assert r3.resumed_from == 0
+        assert r3.status == "restarted"
+        assert r3.bytes_written == new_payload.len()
+    }
+    assert std.sys.Fs.read(dest2)? == new_payload
+
+    // Case 3: 416 already-complete staging file commits cleanly after verification.
+    let dest3 = std.path.join(root, "done416.gguf")
+    std.sys.Fs.write("$dest3.clot-part", new_payload.clone())?
+    let meta = clot.download.DownloadPartMeta {
+        source: "https://example.invalid/done416.gguf",
+        expected_sha256: .Some(new_sha.clone()),
+        total_bytes: .Some(new_payload.len()),
+        etag: .Some("\"done\""),
+        bytes_written: new_payload.len(),
+    }
+    std.sys.write_text("$dest3.clot-part.meta.json", std.json.encode_pretty(meta))?
+    let st3 = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: new_payload.len(),
+        etag: .Some("\"done\""),
+        payload: new_payload.clone(),
+        force_416_on_resume: true,
+    })
+    defer std.sync.Shared.release_mutex(move st3)
+    let opts3 = clot.download.DownloadOptions {
+        source: "https://example.invalid/done416.gguf",
+        destination: dest3.clone(),
+        sha256: .Some(new_sha),
+    }
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st3) } {
+        let r4 = clot.download.run_download(opts3, global)?
+        assert r4.verified
+        assert r4.resumed_from == new_payload.len()
+        assert r4.status == "resumed"
+    }
+    assert std.sys.Fs.read(dest3)? == new_payload
+    }
+    }
+}
+
+test "v0.5.0 Slice 4: download digest mismatch cleanup vs --keep-part and validation guardrails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Test } {
+    let td = std.r#test.TempDir.with_prefix("clot-v050-dl-guard")?
+    defer v050_close_td(move td)
+    let root = td.path()
+    std.sys.Env.Test.set("HOME", root)
+    let cfg = std.path.join(root, "config.json")
+    let payload = v050_pattern_bytes(1024, 5)
+    let bad_hex = "0000000000000000000000000000000000000000000000000000000000000000"
+    let global = v050_default_global(cfg)
+
+    let st = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: payload.len(),
+        etag: .Some("\"e1\""),
+        payload: payload.clone(),
+    })
+    defer std.sync.Shared.release_mutex(move st)
+
+    // 1. SHA-256 mismatch deletes .clot-part by default and refuses commit.
+    let dest_sha = std.path.join(root, "bad_sha.gguf")
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: dest_sha.clone(),
+            sha256: .Some(bad_hex.clone()),
+        }, global.clone())
+        assert r is .Err(clot.model.ClotError.HashMismatch { .. })
+    }
+    assert !std.sys.Fs.exists(dest_sha)?
+    assert !std.sys.Fs.exists("$dest_sha.clot-part")?
+
+    // 2. BLAKE3 mismatch with --keep-part retains staging files without committing.
+    let dest_b3 = std.path.join(root, "bad_b3.gguf")
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: dest_b3.clone(),
+            blake3: .Some(bad_hex),
+            keep_part: true,
+        }, global.clone())
+        assert r is .Err(clot.model.ClotError.HashMismatch { .. })
+    }
+    assert !std.sys.Fs.exists(dest_b3)?
+    assert std.sys.Fs.exists("$dest_b3.clot-part")?
+    assert std.sys.Fs.exists("$dest_b3.clot-part.meta.json")?
+
+    // 3. Missing digest without --allow-unverified refused; invalid hex refused.
+    let dest_v = std.path.join(root, "val.gguf")
+    provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)), clot.download.DownloadTransport.Fake(st) } {
+        let r_no_dig = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: dest_v.clone(),
+        }, global.clone())
+        assert r_no_dig is .Err(clot.model.ClotError.SafetyRefused { .. })
+
+        let r_bad_hex = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: dest_v.clone(),
+            sha256: .Some("not-hex"),
+        }, global.clone())
+        assert r_bad_hex is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        // 4. Traversal destination refused.
+        let r_trav = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: "$root/../escape.gguf",
+            allow_unverified: true,
+        }, global.clone())
+        assert r_trav is .Err(clot.model.ClotError.SafetyRefused { .. })
+
+        // 5. Protected Ollama/HF blob dir refused.
+        let r_ollama = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: "$root/.ollama/models/blobs/sha256-deadbeef",
+            allow_unverified: true,
+        }, global.clone())
+        assert r_ollama is .Err(clot.model.ClotError.SafetyRefused { .. })
+
+        // 6. NoSpace pre-flight check refuses BEFORE writing.
+        let dest_nosp = std.path.join(root, "nosp.gguf")
+        provide { clot.fs.StorageInfo.Fixed(v050_fixed_space(512)) } {
+            let r_sp = try clot.download.run_download(clot.download.DownloadOptions {
+                source: "https://example.invalid/m.gguf",
+                destination: dest_nosp.clone(),
+                allow_unverified: true,
+            }, global.clone())
+            assert r_sp is .Err(clot.model.ClotError.InsufficientSpace { .. })
+        }
+        assert !std.sys.Fs.exists("$dest_nosp.clot-part")?
+
+        // 7. Existing destination refused without --force.
+        let dest_ex = std.path.join(root, "exists.gguf")
+        std.sys.write_text(dest_ex, "original")?
+        let r_ex = try clot.download.run_download(clot.download.DownloadOptions {
+            source: "https://example.invalid/m.gguf",
+            destination: dest_ex.clone(),
+            allow_unverified: true,
+        }, global)
+        assert r_ex is .Err(clot.model.ClotError.SafetyRefused { .. })
+        assert std.sys.Fs.read_text(dest_ex)? == "original"
+    }
+    }
+    }
+}
+
+test "v0.5.0 Slice 4: download FaultFs EIO mid-write leaves recoverable .clot-part" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Test } {
+    let td = std.r#test.TempDir.with_prefix("clot-v050-dl-eio")?
+    defer v050_close_td(move td)
+    let root = td.path()
+    std.sys.Env.Test.set("HOME", root)
+    let cfg = std.path.join(root, "config.json")
+    let dest = std.path.join(root, "faulty.gguf")
+    let payload = v050_pattern_bytes(3072, 11)
+    let exp_b3 = v050_blake3_hex(payload.view_of())
+
+    let st = std.sync.Shared.new_mutex(clot.download.FakeDownloadState {
+        total_bytes: payload.len(),
+        etag: .Some("\"f1\""),
+        payload: payload.clone(),
+        chunk_limit: 1024,
+    })
+    defer std.sync.Shared.release_mutex(move st)
+
+    let fs_state = std.sync.Shared.new_mutex(clot.fs.FaultState {
+        rules: [
+            clot.fs.FaultRule {
+                match_prefix: "$dest.clot-part",
+                op: clot.fs.FaultOp.Write,
+                kind: clot.fs.FaultKind.Io,
+                after_calls: 2, // allow truncate(0) + first 1024B write, fail second with EIO
+                remaining: 1,
+            },
+        ],
+    })
+    defer std.sync.Shared.release_mutex(move fs_state)
+
+    let opts = clot.download.DownloadOptions {
+        source: "https://example.invalid/faulty.gguf",
+        destination: dest.clone(),
+        blake3: .Some(exp_b3.clone()),
+    }
+    let global = v050_default_global(cfg)
+
+    provide {
+        clot.fs.FaultFs(fs_state.share()),
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        clot.download.DownloadTransport.Fake(st),
+    } {
+        let r1 = try clot.download.run_download(opts.clone(), global.clone())
+        assert r1 is .Err(clot.model.ClotError.Io { .. })
+    }
+    assert !std.sys.Fs.exists(dest)?
+    assert std.sys.Fs.exists("$dest.clot-part")?
+    assert std.sys.Fs.exists("$dest.clot-part.meta.json")?
+
+    // Retry without fault injection -> resumes and commits intact file.
+    provide {
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        clot.download.DownloadTransport.Fake(st),
+    } {
+        let r2 = clot.download.run_download(opts, global)?
+        assert r2.verified
+        assert r2.resumed_from == 1024
+        assert r2.blake3 == exp_b3
+    }
+    assert std.sys.Fs.read(dest)? == payload
+    }
+    }
+}
+
+test "v0.5.0 Slice 4: download file:// TempDir + --dry-run + CLI E2E --json + honest https:// refusal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Test } {
+    let td = std.r#test.TempDir.with_prefix("clot-v050-dl-e2e")?
+    defer v050_close_td(move td)
+    let root = td.path()
+    std.sys.Env.Test.set("HOME", root)
+    let cfg = std.path.join(root, "config.json")
+    let src_file = std.path.join(root, "source.gguf")
+    let dst_file = std.path.join(root, "copied.gguf")
+    let payload = v050_pattern_bytes(2560, 7)
+    std.sys.Fs.write(src_file, payload.clone())?
+    let exp_sha = v050_sha256_hex(payload.view_of())
+    let exp_b3 = v050_blake3_hex(payload.view_of())
+    let file_url = v050_to_file_url(src_file)
+
+    // 1. --dry-run validates without writing any files.
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
+    } {
+        let rc = clot.cli.run_args(["--json", "--config", cfg.clone(), "download", file_url.clone(), dst_file.clone(), "--sha256", exp_sha.clone(), "--dry-run"])
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert rc == 0
+        assert out.contains("\"dry_run\": true")
+        assert out.contains("\"status\": \"dry-run\"")
+    }
+    assert !std.sys.Fs.exists(dst_file)?
+    assert !std.sys.Fs.exists("$dst_file.clot-part")?
+
+    // 2. Real file:// download E2E with uppercase SHA-256 normalization.
+    let upper_sha = exp_sha.replace("a", "A").replace("b", "B").replace("c", "C")
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
+    } {
+        let rc = clot.cli.run_args(["--json", "--config", cfg.clone(), "download", file_url, dst_file.clone(), "--sha256", upper_sha])
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert rc == 0
+        let decoded = std.json.decode<clot.download.DownloadResult>(out)?
+        assert decoded.verified
+        assert !decoded.dry_run
+        assert decoded.bytes_written == payload.len()
+        assert decoded.blake3 == exp_b3
+        assert decoded.sha256 == .Some(exp_sha)
+        assert decoded.status == "downloaded"
+    }
+    assert std.sys.Fs.read(dst_file)? == payload
+
+    // 3. Honest refusal for https:// mentioning ADR-013 and zero unaudited pkg/http/pkg/tls.
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
+    } {
+        let rc = clot.cli.run_args(["--config", cfg, "download", "https://example.invalid/model.gguf", std.path.join(root, "nope.gguf"), "--allow-unverified"])
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert rc == 1
+        assert err.contains("ADR-013")
+        assert err.contains("pkg/http")
+        assert err.contains("pkg/tls")
+    }
+    }
+    }
+}
+
+test "v0.5.0 Slice 4: bench-model pure parsers for llama.cpp and ollama --verbose" {
+    let llama_sample = """
+llama_perf_context_print:        load time =     210.50 ms
+llama_perf_context_print: prompt eval time =     123.45 ms /    12 tokens (   10.29 ms per token,    97.21 tokens per second)
+llama_perf_context_print:        eval time =    1234.56 ms /    63 runs   (   19.60 ms per token,    51.03 tokens per second)
+llama_perf_context_print:       total time =    1358.01 ms /    75 tokens
+"""
+    let l1 = clot.bench_model.parse_llama_cpp_output(llama_sample)?
+    assert l1.prompt_tokens == .Some(12)
+    assert l1.eval_tokens == .Some(63)
+    assert l1.eval_tps > 51.0 && l1.eval_tps < 51.1
+    assert l1.prompt_eval_tps is .Some(pt) && pt > 97.2 && pt < 97.3
+    assert l1.ttft_ms is .Some(tt) && tt > 123.4 && tt < 123.5
+    assert l1.total_ms is .Some(tot) && tot > 1358.0 && tot < 1358.1
+
+    // Partial llama.cpp output without prompt eval line -> ttft_ms is None.
+    let llama_partial = "llama_print_timings:        eval time =    500.00 ms /    20 runs   (   25.00 ms per token,    40.00 tokens per second)"
+    let l2 = clot.bench_model.parse_llama_cpp_output(llama_partial)?
+    assert l2.eval_tokens == .Some(20)
+    assert l2.eval_tps > 39.9 && l2.eval_tps < 40.1
+    assert l2.ttft_ms.is_none()
+
+    // Malformed llama.cpp output returns error.
+    assert (clot.bench_model.parse_llama_cpp_output("no timings here")) is .Err(_)
+
+    let ollama_sample = """
+total duration:       2.456s
+load duration:        1.123s
+prompt eval count:    14 token(s)
+prompt eval duration: 150.5ms
+prompt eval rate:     93.02 tokens/s
+eval count:           64 token(s)
+eval duration:        1.182s
+eval rate:            54.13 tokens/s
+"""
+    let o1 = clot.bench_model.parse_ollama_output(ollama_sample)?
+    assert o1.prompt_tokens == .Some(14)
+    assert o1.eval_tokens == .Some(64)
+    assert o1.eval_tps > 54.1 && o1.eval_tps < 54.2
+    assert o1.prompt_eval_tps is .Some(opt) && opt > 93.0 && opt < 93.1
+    assert o1.ttft_ms is .Some(ott) && ott > 150.4 && ott < 150.6
+    assert o1.total_ms is .Some(otot) && otot > 2455.9 && otot < 2456.1
+
+    // Partial ollama output without prompt eval duration -> ttft_ms is None; derives eval rate from count/duration.
+    let ollama_partial = """
+eval count:           50 token(s)
+eval duration:        2s
+"""
+    let o2 = clot.bench_model.parse_ollama_output(ollama_partial)?
+    assert o2.eval_tokens == .Some(50)
+    assert o2.eval_tps > 24.9 && o2.eval_tps < 25.1
+    assert o2.ttft_ms.is_none()
+
+    // Malformed ollama output returns error.
+    assert (clot.bench_model.parse_ollama_output("garbage output")) is .Err(_)
+}
+
+test "v0.5.0 Slice 4: bench-model BenchRunner.Fake success, errors, bounds, and CLI E2E --json" {
+    let ver_ok = clot.bench_model.BenchExecOutput {
+        exit_code: 0,
+        stdout: "version: 4200 (deadbeef)\n",
+        stderr: "",
+        elapsed_ms: 5,
+    }
+    let bench_ok = clot.bench_model.BenchExecOutput {
+        exit_code: 0,
+        stdout: "",
+        stderr: "llama_perf_context_print: prompt eval time = 100.0 ms / 10 tokens (10.0 ms per token, 100.0 tokens per second)\nllama_perf_context_print: eval time = 1000.0 ms / 50 runs (20.0 ms per token, 50.0 tokens per second)\nllama_perf_context_print: total time = 1100.0 ms / 60 tokens\n",
+        elapsed_ms: 1105,
+    }
+    let st = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(ver_ok),
+        bench_result: .Ok(bench_ok),
+    })
+    defer std.sync.Shared.release_mutex(move st)
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st),
+    } {
+        let rc = clot.cli.run_args(["--json", "bench-model", "--runtime", "llama-cpp", "--model", "/models/tiny.gguf", "--tokens", "50", "--prompt", "hi $(touch pwned)"])
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert rc == 0
+        assert out.contains("\"runtime\": \"llama-cpp\"")
+        assert out.contains("\"peak_rss_bytes\": null")
+        assert out.contains("\"runtime_version\": \"version: 4200 (deadbeef)\"")
+        assert out.contains("\"eval_tokens\": 50")
+    }
+    }
+    // Verify prompt containing shell metacharacters was passed verbatim as an argv element.
+    let saw_prompt = st.with_mutex { s =>
+        s.last_program == "llama-cli" && s.last_args.contains("hi $(touch pwned)")
+    }
+    assert saw_prompt
+
+    // Bounds & runtime validation.
+    provide { clot.bench_model.BenchRunner.Fake(st) } {
+        let r_tok0 = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "llama-cpp",
+            model: "m.gguf",
+            tokens: 0,
+        })
+        assert r_tok0 is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_tok_hi = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "llama-cpp",
+            model: "m.gguf",
+            tokens: 5000,
+        })
+        assert r_tok_hi is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_rt = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "vllm",
+            model: "m.gguf",
+        })
+        assert r_rt is .Err(clot.model.ClotError.InvalidConfig { .. })
+    }
+
+    // Missing binary error.
+    let st_miss = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Err(clot.model.ClotError.NotFound { target: "ollama not found" }),
+        bench_result: .Err(clot.model.ClotError.NotFound { target: "ollama not found" }),
+    })
+    defer std.sync.Shared.release_mutex(move st_miss)
+    provide { clot.bench_model.BenchRunner.Fake(st_miss) } {
+        let r_miss = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "tiny",
+        })
+        assert r_miss is .Err(clot.model.ClotError.NotFound { .. })
+    }
+
+    // Nonzero exit error.
+    let st_nz = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "ollama version 0.5.0", stderr: "", elapsed_ms: 2 }),
+        bench_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 2, stdout: "", stderr: "model not found", elapsed_ms: 3 }),
+    })
+    defer std.sync.Shared.release_mutex(move st_nz)
+    provide { clot.bench_model.BenchRunner.Fake(st_nz) } {
+        let r_nz = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "missing-model",
+        })
+        assert r_nz is .Err(clot.model.ClotError.Io { .. })
+    }
+}
+
+test "v0.5.0 Slice 4: bench-model rejects non-finite/negative floats, leading-dash ollama args, and warns on ollama --tokens (QA-092/093/094)" {
+    // Build 400-digit '9' string that overflows f64 to +inf.
+    let big_b = std.bytes.Bytes.with_capacity(400)
+    for _i in 0..400 {
+        big_b.push_byte('9')
+    }
+    let big = big_b.into_str_lossy()
+
+    // QA-092: llama.cpp negative, zero eval_tps, overflow, inf/NaN, and summed total_ms overflow.
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, -50.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = -100.0 ms / 10 runs (10.0 ms per token, 50.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: prompt eval time = -5.0 ms / 2 tokens (2.5 ms per token, 400.0 tokens per second)\nllama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 100.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 0.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, $big tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, inf tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, NaN tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: eval time = 100.0 ms / 10 runs (10.0 ms per token, 1e309 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_llama_cpp_output("llama_perf_context_print: prompt eval time = 1e308 ms / 1 tokens (1e308 ms per token, 1.0 tokens per second)\nllama_perf_context_print: eval time = 1e308 ms / 10 runs (1e307 ms per token, 10.0 tokens per second)")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+    // QA-092: ollama negative, zero eval_tps, overflow, negative duration, and inf/NaN.
+    assert (clot.bench_model.parse_ollama_output("eval rate: -12.5 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: 0.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: $big tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval rate: -inf tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("prompt eval rate: -10.0 tokens/s\neval rate: 50.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval count: 10 token(s)\neval duration: -2s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+    assert (clot.bench_model.parse_ollama_output("eval duration: ${big}s\neval rate: 50.0 tokens/s")) is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+    // QA-092 CLI: overflow never emits `"eval_tps": null`.
+    let st_ovf = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "ollama version 0.5.0", stderr: "", elapsed_ms: 1 }),
+        bench_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "", stderr: "eval rate: $big tokens/s\n", elapsed_ms: 2 }),
+    })
+    defer std.sync.Shared.release_mutex(move st_ovf)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ovf),
+    } {
+        let rc = clot.cli.run_args(["--json", "bench-model", "--runtime", "ollama", "--model", "tiny"])
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert rc == 1
+        assert !out.contains("\"eval_tps\": null")
+    }
+    }
+
+    // QA-093: leading-dash model and prompt rejected for ollama without invoking BenchRunner.
+    let st_ok = std.sync.Shared.new_mutex(clot.bench_model.FakeBenchState {
+        version_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "ollama version 0.5.0", stderr: "", elapsed_ms: 1 }),
+        bench_result: .Ok(clot.bench_model.BenchExecOutput { exit_code: 0, stdout: "", stderr: "eval rate: 50.0 tokens/s\neval count: 10 token(s)\n", elapsed_ms: 2 }),
+    })
+    defer std.sync.Shared.release_mutex(move st_ok)
+
+    provide { clot.bench_model.BenchRunner.Fake(st_ok) } {
+        let r_m = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "-h",
+        })
+        assert r_m is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_m_ws = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: " -h",
+        })
+        assert r_m_ws is .Err(clot.model.ClotError.InvalidConfig { .. })
+
+        let r_p = try clot.bench_model.run_bench_model(clot.bench_model.BenchModelOptions {
+            runtime: "ollama",
+            model: "tiny",
+            prompt: "-x",
+        })
+        assert r_p is .Err(clot.model.ClotError.InvalidConfig { .. })
+    }
+    let untouched = st_ok.with_mutex { s => s.last_program == "" && s.last_args.is_empty() }
+    assert untouched
+
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_m = clot.cli.run_args(["bench-model", "--runtime", "ollama", "--model=-h"])
+        assert rc_m == 1
+        let rc_p = clot.cli.run_args(["bench-model", "--runtime", "ollama", "--model", "tiny", "--prompt=-x"])
+        assert rc_p == 1
+    }
+    }
+    let still_untouched = st_ok.with_mutex { s => s.last_program == "" && s.last_args.is_empty() }
+    assert still_untouched
+
+    // QA-094: --tokens 128 with ollama warns on stderr and keeps stdout JSON valid.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_w = clot.cli.run_args(["--json", "bench-model", "--runtime", "ollama", "--model", "tiny", "--tokens", "128"])
+        let out_w = std.sys.Stdio.Capture.stdout_text()?
+        let err_w = std.sys.Stdio.Capture.stderr_text()?
+        assert rc_w == 0
+        assert err_w.contains("--tokens") && err_w.contains("ollama") && err_w.contains("llama-cpp")
+        let decoded = std.json.decode<clot.bench_model.BenchModelResult>(out_w)?
+        assert decoded.runtime == "ollama"
+        assert decoded.eval_tps > 49.9 && decoded.eval_tps < 50.1
+    }
+    }
+
+    // QA-094: --quiet suppresses warning while preserving valid JSON.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(v050_fixed_space(100_000_000)),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Fake(st_ok),
+    } {
+        let rc_q = clot.cli.run_args(["--json", "--quiet", "bench-model", "--runtime", "ollama", "--model", "tiny", "--tokens", "128"])
+        let out_q = std.sys.Stdio.Capture.stdout_text()?
+        let err_q = std.sys.Stdio.Capture.stderr_text()?
+        assert rc_q == 0
+        assert !err_q.contains("--tokens")
+        let decoded_q = std.json.decode<clot.bench_model.BenchModelResult>(out_q)?
+        assert decoded_q.runtime == "ollama"
+    }
+    }
+}

@@ -594,6 +594,19 @@ pub fn format_share_reason_gui(reason: str) -> str {
     reason.replace("pass --apply or --yes to execute", "preview — click Apply Share to execute")
 }
 
+/// Replace CLI `--break-hardlink` hint phrasing with GUI-appropriate toggle guidance
+/// while keeping raw CLI error messages in `src/migrate.blood` unchanged.
+pub fn format_move_error_gui(msg: str) -> str {
+    let out = msg.replace(
+        "requires --break-hardlink",
+        "requires enabling the \"Break hard-link\" toggle (or running clot move --break-hardlink in the CLI)",
+    )
+    out.replace(
+        "pass --break-hardlink to copy and unlink this link",
+        "enable the \"Break hard-link\" toggle (or pass --break-hardlink in the CLI) to copy and unlink this link",
+    )
+}
+
 /// Maximum virtual scroll offset (pt) for the currently filtered Models list.
 pub fn max_model_scroll_y(s: AppState) -> i64 {
     let n = filtered_model_indices(s).len()
@@ -853,7 +866,7 @@ pub fn apply_pure_msg(mut s: AppState, move msg: Msg) -> Option<JobKind> {
         }
         .CopyText(txt) => {
             s.last_copied = txt.clone()
-            s.notice = "Text clipboard unavailable in Blood UI 0.0.25 — select and copy below (Ctrl+C/Cmd+C)."
+            s.notice = "Text clipboard unavailable in Blood UI 0.0.30 — select and copy below (Ctrl+C/Cmd+C)."
             .None
         }
         .ToggleTechDetail => {

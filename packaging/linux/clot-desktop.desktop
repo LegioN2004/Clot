@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Clot
+GenericName=Local AI Model Manager
+Comment=Discover, inspect, deduplicate, and safely manage local AI models
+Exec=clot-desktop
+Icon=clot
+Terminal=false
+Categories=Utility;System;
+Keywords=AI;LLM;GGUF;Safetensors;ONNX;MLX;Ollama;Models;Deduplicate;
+StartupWMClass=clot-desktop

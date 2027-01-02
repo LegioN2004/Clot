@@ -1,8 +1,8 @@
 # Clot Repository Instructions (`AGENTS.md`)
 
 **Repository:** `/workspace/clot`  
-**Active Branch:** `feature/desktop-gui` (`v0.4.0` — Native Desktop GUI — Blood UI; `agent/dev` shipped baseline `v0.3.2` @ `e69bea5`)  
-**Pinned Toolchain:** `blood 0.0.25` (`store vintage #e480e909`) — pinned in `workspace.blood` (root + `desktop/`) and `phase0/package.blood`.
+**Active Branch:** `feature/v0.5.0` (`v0.5.0` Slice 4 — `ADR-013` `clot download`, `clot bench-model`, `QA-024` docs; `v0.4.0` published @ `5da310d`)  
+**Pinned Toolchain:** `blood 0.0.30` (`store vintage #0a10e4f8`) — pinned in `workspace.blood` (root + `desktop/`) and `phase0/package.blood`.
 
 This document defines mandatory toolchain, safety, architecture, and workflow rules for contributors and coding agents working in Clot.
 
@@ -11,10 +11,10 @@ This document defines mandatory toolchain, safety, architecture, and workflow ru
 ## 1. Mandatory Reading & Blood Toolchain Rules
 
 1. **Read the Blood skill first:** Before modifying any `.blood` file or `package.blood`, read `.agents/skills/blood/SKILL.md`.
-2. **Keep the compiler pinned:** `workspace.blood` and `phase0/package.blood` pin `toolchain: "0.0.25"`. Never auto-upgrade the toolchain mid-milestone without an authorized compatibility migration.
-3. **Zero external core packages + narrowly scoped Blood UI frontend exception (`ADR-011`):**
-   - Root `package.blood` (`clot` CLI) depends strictly on Blood's `std` (`caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]`) with **zero `pkg/*` dependencies and zero FFI symbols** (`ffi` omitted). The CLI must remain independently buildable and runnable without GUI packages, graphics libraries, or a display server.
-   - Separate `desktop/` member (`clot_desktop` / `clot-desktop`) is authorized **solely** to depend on Blood's first-party UI packages (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), their documented native rendering/platform dependencies (`wgpu-native` v29 / Wayland / XCB / xkbcommon / FreeType / HarfBuzz / Fontconfig / DBus on Linux; AppKit / Metal / CoreText on macOS; Win32 / D3D12 / DirectWrite on Windows), and the FFI/callbacks those packages require (`blood_ui_live_relayout_cb`). This exception does **not** authorize unrelated dependencies, Electron/Tauri/web/TUI substitutes, or relaxing core restrictions.
+2. **Keep the compiler pinned:** `workspace.blood` and `phase0/package.blood` pin `toolchain: "0.0.30"`. Never auto-upgrade the toolchain mid-milestone without an authorized compatibility migration.
+3. **Zero external core packages + narrowly scoped `ADR-010` & `ADR-011` FFI exceptions:**
+   - Root `package.blood` (`clot` CLI) depends strictly on Blood's `std` with **zero `pkg/*` dependencies** and **one scoped C11 FFI symbol** (`clot_disk_space` in `native/clot_fs_space.c`, wrapping `statvfs` / `GetDiskFreeSpaceExW` per `ADR-010` / Issue `#3`). `.Process` is shared by Blood `0.0.30`'s `std.sys.Signals.Live` and the opt-in `clot bench-model` external runtime adapter (`ADR-013`, strict argv, zero shell interpolation). The CLI remains independently buildable and runnable without GUI packages, graphics libraries, or a display server (`ldd target/clot` links `libc.so.6` only). `phase0/` remains strictly zero-FFI as a historical archive.
+   - Separate `desktop/` member (`clot_desktop` / `clot-desktop`) is authorized **solely** to depend on workspace sibling `clot` (`allow_ffi: true`) and Blood's first-party UI packages (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), their documented native rendering/platform dependencies (`wgpu-native` v29 / Wayland / XCB / xkbcommon / FreeType / HarfBuzz / Fontconfig / DBus on Linux; AppKit / Metal / CoreText on macOS; Win32 / D3D12 / DirectWrite on Windows), and the FFI/callbacks those packages require (`blood_ui_live_relayout_cb`). This exception does **not** authorize unrelated dependencies, Electron/Tauri/web/TUI substitutes, or relaxing core restrictions.
 4. **100% Blood core & GUI code:** All core application logic, desktop UI application code, tests, and Phase 0 experiments are written in Blood. Shell scripts are permitted only for development and benchmark automation (e.g., `scripts/bench.sh`).
 5. **Strict `blood-lint.json` (`{"lexicon": true}`):**
    - Never use `/* */` comments (`//` and `///` only) or trailing `;`.
@@ -68,7 +68,7 @@ blood bench
 
 ## 3. Non-Negotiable Safety & Isolation Rules
 
-1. **Experimental pre-alpha disclaimer:** Blood `0.0.25` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations. Clot uses them strictly for content identification and integrity verification — **never** claim production cryptographic security guarantees.
+1. **Experimental pre-alpha disclaimer:** Blood `0.0.30` is pre-alpha software, and `std.hash.Blake3` / `std.crypto.Sha256` are unaudited stdlib implementations. Clot uses them strictly for content identification and integrity verification — **never** claim production cryptographic security guarantees.
 2. **Synthetic fixtures only:** Tests and benchmarks MUST operate exclusively on `std.r#test.TempDir`, `std.sys.MemFs`, `std.sys.SimFs`, `std.sys.Env.Test` / `std.sys.Env.Empty`, and `mktemp -d` temporary directories.
 3. **Never touch real host state in tests/benchmarks:** Never read or mutate `~/.ollama`, `~/.lmstudio`, `~/.cache/huggingface`, `~/.cache/llama.cpp`, production credentials, Docker sockets, or unrelated repositories during automated tests or benchmarks. Always isolate `HOME`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` via `std.sys.Env.Test` or `--config`/`--index` flags.
 4. **Never download real/large AI models:** Generate minimal valid synthetic GGUF headers, sparse multi-GiB files (`write_at`), and synthetic payloads in memory or temp directories.
@@ -108,9 +108,11 @@ blood bench
 | `src/discover.blood` | `clot.discover`: Engine discovery adapters, shard parser & overlap consolidation | `ResolvedRoot`, `DiscoveryOptions`, `DiscoveryResult`, `ShardInfo`, `parse_shard_info`, `resolve_roots`, `discover_models` |
 | `src/index.blood` | `clot.index`: XDG path resolution, config/index load & durable save, advisory lock, recovery | `SCHEMA_VERSION`, `resolve_index_path`, `resolve_config_path`, `load_config_or_default`, `save_config`, `load_index`, `try_load_index`, `save_index`, `find_stale_temp_files`, `cleanup_stale_temp_files` |
 | `src/ops.blood` | `clot.ops`: Implementations & formatters for read-only, `config`, `inspect`, and `--watch` commands | `run_scan`, `run_scan_watch`, `run_list`, `run_duplicates`, `run_inspect`, `run_inspect_any`, `run_storage`, `run_verify`, `run_verify_watch`, `run_doctor`, `run_config_{init,show,add_dir,validate}` |
-| `src/migrate.blood` | `clot.migrate`: Safe `share`, `rollback`, and `move` (`v0.2.0`) | `ShareOptions`, `RollbackOptions`, `MoveOptions`, `run_share`, `run_rollback`, `run_move`, `resolve_rollback_dir`, `is_valid_tx_id` |
+| `src/migrate.blood` | `clot.migrate`: Safe `share`, `rollback`, and `move` (`v0.2.0`) | `ShareOptions`, `RollbackOptions`, `MoveOptions`, `run_share`, `run_rollback`, `run_move`, `resolve_rollback_dir`, `is_valid_tx_id`, `collect_protected_ollama_roots`, `is_protected_engine_path` |
+| `src/download.blood` | `clot.download`: Resumable verified model staging engine (`v0.5.0` Slice 4, `ADR-013`) | `DownloadTransport`, `DownloadTransport.Local`, `DownloadTransport.Fake`, `parse_file_url`, `run_download`, `format_download_human` |
+| `src/bench_model.blood` | `clot.bench_model`: Opt-in `llama-cpp`/`ollama` benchmark adapter (`v0.5.0` Slice 4, `ADR-013`) | `BenchRunner`, `BenchRunner.Host`, `BenchRunner.Fake`, `BenchRunner.Disabled`, `parse_llama_cpp_output`, `parse_ollama_output`, `run_bench_model` |
 | `src/cli.blood` | `clot.cli`: `@derive(cli.Command)` parser & dispatcher | `RootCli`, `SubCmd`, `ConfigSubCmd`, `run_args` |
-| `src/main.blood` | `clot.main`: Native entrypoint providing `Host`, `PoolTasks`, `StorageInfo.Host` | `main` |
+| `src/main.blood` | `clot.main`: Native entrypoint providing `Host`, `PoolTasks`, `StorageInfo.Host`, `DownloadTransport.Local`, `BenchRunner.Host` | `main` |
 | `tests/hash_dedup_tests.blood` | `clot.tests`: M1 traversal, symlinks/loops/DAGs, `FaultFs`, hashing, dedup, `Tape` tests | `12` tests (`M1 ...`, QA) |
 | `tests/gguf_tests.blood` | `clot.tests`: M2 GGUF v1/v2/v3, adversarial bounds, sparse 2 GiB, memory estimator, `Tape` tests | `8` tests (`M2 ...`, QA) |
 | `tests/discover_tests.blood` | `clot.tests`: M2 Ollama, LM Studio, HF cache, llama.cpp, custom, overlap consolidation tests | `14` tests (M2 + QA + `v0.1.x` `QA-031`/`QA-033`/`PERF-1` tests) |
@@ -118,11 +120,12 @@ blood bench
 | `tests/cli_e2e_tests.blood` | `clot.tests`: M3 CLI usage/help/version/flags + full 7-command E2E suite | `15` tests (M3 + QA + `v0.1.x` `QA-030`/`QA-032`/`OBS-1`/`QA-034` tests) |
 | `tests/migrate_tests.blood` | `clot.tests`: `v0.2.0` `share`, `rollback`, `move`, guardrails, `FaultFs`, `SimFs` cut sweeps, CLI E2E | `11` tests (`ShareCutTarget`, `MoveCutTarget`, `QA-035`–`QA-041`) |
 | `tests/formats_tests.blood` | `clot.tests`: `v0.3.0` Safetensors, ONNX, MLX, split-shard GGUF, `config`, and `--watch` tests | `5` tests (`v0.3.0 ...`) |
-| `tests/bench_tests.blood` | `clot.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels (`74` root tests total) |
+| `tests/v050_tests.blood` | `clot.tests`: `v0.5.0` Slice 4 `download` & `bench-model` tests (zero `Fs.symlink`, Windows-safe) | `8` tests (`v0.5.0 Slice 4: ...`) |
+| `tests/bench_tests.blood` | `clot.tests`: `needs`-free CPU/in-memory microbenchmarks (`blood bench`) | `1` test + `6` `bench_*` kernels |
 | `scripts/bench.sh` | End-to-end I/O, RSS, large-file, concurrency, binary-size, and startup benchmarks | Release CLI harness |
 | `phase0/` | `phase0`: Self-contained 19-topic feasibility probe package | `phase0/src/{main,fs_ops,parse_hash,effects_faults}.blood`, `phase0/tests/phase0_tests.blood` |
 | `docs/BLOOD-RESEARCH.md` | Phase 0 empirical findings across all 19 topics + cross-arch targets + Phase A Blood UI findings | — |
-| `workspace.blood` / `package.lock` | Root Blood workspace pinning `toolchain: "0.0.25"` + locked `ui` rev `427981f4d5a5` | `members: [".", "desktop"]` |
+| `workspace.blood` / `package.lock` | Root Blood workspace pinning `toolchain: "0.0.30"` + locked `ui` rev `c28f09053cb2` (`refs/tags/v0.0.30`) | `members: [".", "desktop"]` |
 | `desktop/package.blood` | `clot_desktop` native Blood UI package (`ADR-011` exception) | `clot_desktop.main` |
 | `desktop/src/{main,state,worker,views}.blood` | `clot_desktop`: Runner, pure state/reducer/stale-preview checks, PoolTasks+Env.Fixed worker, 6-tab UI | `draw_app`, `apply_pure_msg`, `execute_job`, `apply_worker_outcome` |
 | `desktop/tests/desktop_tests.blood` | `clot_desktop.tests`: Headless `ui.Scene` + `TempDir` + `FaultFs` + Phase C mutation/rollback tests | `5` tests (`82` workspace tests total) |

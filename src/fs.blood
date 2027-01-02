@@ -416,7 +416,8 @@ pub enum FaultOp {
     Link
 }
 
-/// POSIX `EMLINK` errno value (31 on both Linux and Darwin; not exported by Blood 0.0.25 `std.os`).
+/// POSIX `EMLINK` errno value (31 on Linux and Darwin).
+/// Blood `0.0.30` exports `std.os.EMLINK = os_errno(52)`, kept at `31` here pending Windows raw-errno verification.
 pub const EMLINK_ERRNO: i32 = 31
 
 @derive(Eq, Show)
@@ -889,10 +890,21 @@ pub layer FaultFs(move state: std.sync.Shared<std.sync.Mutex<FaultState>>): std.
 }
 
 // ============================================================================
-// StorageInfo Service (Host df -Pk with fallback + Fixed test layer)
+// StorageInfo Service (Host clot_disk_space C11 shim + Fixed test layer)
 // ============================================================================
 
-/// Filesystem capacity query service (zero-FFI host layer + deterministic test layer).
+/// Low-level single-symbol C11 ABI backing `StorageInfo.Host` (`ADR-010` / Issue #3).
+pub shareable extern service DiskSpaceSys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn clot_disk_space(
+        path_utf8: [u8],
+        mut total_bytes: u64,
+        mut free_bytes: u64,
+        mut available_bytes: u64,
+    ) -> i32 = "clot_disk_space"
+}
+
+/// Filesystem capacity query service (scoped C11 shim host layer + deterministic test layer).
 pub shareable service StorageInfo default StorageInfo.Host {
     fn disk_space(path: str) -> clot.model.DiskSpace fails { std.sys.IoError };
 }
@@ -912,108 +924,13 @@ priv fn unavailable_disk_space() -> clot.model.DiskSpace {
     }
 }
 
-priv fn find_existing_ancestor(path: str) -> str needs { std.sys.Fs } {
-    if path.is_empty() { return "" }
-    let cur = std.path.normalize(path)
-    let is_abs = cur.starts_with("/")
-    for _step in 0..256 {
-        let ex = (try std.sys.Fs.exists(cur)).ok() ?? false
-        if ex { return cur }
-        let parent_res = try std.path.parent(cur)
-        match parent_res {
-            .Ok(p) => {
-                if p.is_empty() || p == cur { break }
-                cur = p
-            }
-            .Err(std.NotFound { .. }) => break
+priv fn has_nul_byte(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0 {
+            return true
         }
     }
-    if is_abs {
-        if ((try std.sys.Fs.exists("/")).ok() ?? false) {
-            return "/"
-        }
-        return ""
-    }
-    ""
-}
-
-priv fn split_ws_tokens(line: str) -> Vec<str> {
-    let tokens: Vec<str> = []
-    let start: u64 = 0
-    let in_tok = false
-    for i in 0..line.len() {
-        let c = line.byte(i)
-        let is_ws = c == ' ' || c == '\t' || c == '\r'
-        if is_ws {
-            if in_tok {
-                let seg: view str = line[start..i]
-                tokens.push(seg.to_owned())
-                in_tok = false
-            }
-        } else if !in_tok {
-            start = i
-            in_tok = true
-        }
-    }
-    if in_tok {
-        let tail: view str = line[start..line.len()]
-        tokens.push(tail.to_owned())
-    }
-    tokens
-}
-
-priv fn is_capacity_pct_token(tok: str) -> bool {
-    if tok.len() < 2 || tok.byte(tok.len() - 1) != '%' { return false }
-    for i in 0..(tok.len() - 1) {
-        let c = tok.byte(i)
-        if c < '0' || c > '9' { return false }
-    }
-    true
-}
-
-/// Parse a single POSIX `df -Pk` data row anchored from the `Capacity%` column,
-/// returning `unavailable` on malformed lines or `u64` byte overflow.
-pub fn parse_df_pk_line(line: str) -> clot.model.DiskSpace {
-    let tokens = split_ws_tokens(line)
-    let cap_idx: Option<u64> = .None
-    let i = tokens.len()
-    while i > 0 {
-        i -= 1
-        if is_capacity_pct_token(tokens[i]) {
-            cap_idx = .Some(i)
-            break
-        }
-    }
-    let .Some(ci) = cap_idx else { return unavailable_disk_space() }
-    // Preceding 3 columns: 1024-blocks, Used, Available
-    if ci < 3 {
-        return unavailable_disk_space()
-    }
-    let .Some(total_blocks) = (try std.num.parse_u64(tokens[ci - 3])).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(used_blocks) = (try std.num.parse_u64(tokens[ci - 2])).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(avail_blocks) = (try std.num.parse_u64(tokens[ci - 1])).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(total_bytes) = (try std.u64.checked_mul(total_blocks, 1024)).ok() else {
-        return unavailable_disk_space()
-    }
-    let free_blocks = if total_blocks >= used_blocks { total_blocks - used_blocks } else { avail_blocks }
-    let .Some(free_bytes) = (try std.u64.checked_mul(free_blocks, 1024)).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(available_bytes) = (try std.u64.checked_mul(avail_blocks, 1024)).ok() else {
-        return unavailable_disk_space()
-    }
-    clot.model.DiskSpace {
-        available: true,
-        total_bytes,
-        free_bytes,
-        available_bytes,
-    }
+    false
 }
 
 /// Extract an uppercase ASCII drive letter from a Windows drive or extended-length path (`\\?\C:\...`).
@@ -1033,79 +950,74 @@ pub fn win_drive_letter(path: str) -> Option<u8> {
     .None
 }
 
-/// Parse Windows `[System.IO.DriveInfo]` output (`<TotalSize> <TotalFreeSpace> <AvailableFreeSpace>`).
-pub fn parse_win_driveinfo_line(line: str) -> clot.model.DiskSpace {
-    let tokens = split_ws_tokens(line)
-    if tokens.len() < 3 {
-        return unavailable_disk_space()
+priv fn find_existing_ancestor(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() || has_nul_byte(path) { return "" }
+    // Fast path: preserve exact existing path (including Win32 `\\?\` and UNC prefixes).
+    if ((try std.sys.Fs.exists(path)).ok() ?? false) {
+        return path.clone()
     }
-    let .Some(total_bytes) = (try std.num.parse_u64(tokens[0])).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(free_bytes) = (try std.num.parse_u64(tokens[1])).ok() else {
-        return unavailable_disk_space()
-    }
-    let .Some(available_bytes) = (try std.num.parse_u64(tokens[2])).ok() else {
-        return unavailable_disk_space()
-    }
-    clot.model.DiskSpace {
-        available: true,
-        total_bytes,
-        free_bytes,
-        available_bytes,
-    }
-}
-
-priv fn run_powershell_driveinfo(exe: str, letter: u8) -> clot.model.DiskSpace needs { std.sys.Process } {
-    // `letter` is strictly validated as ASCII 'A'..'Z' by `win_drive_letter`.
-    let db = std.bytes.Bytes.with_capacity(1)
-    db.push_byte(letter)
-    let dl = db.into_str_lossy()
-    let script = "$$d=[System.IO.DriveInfo]::new('${dl}:\\');Write-Output ($$d.TotalSize.ToString()+' '+$$d.TotalFreeSpace.ToString()+' '+$$d.AvailableFreeSpace.ToString())"
-    let cmd = std.sys.command(exe)
-    std.sys.arg(mut cmd, "-NoProfile")
-    std.sys.arg(mut cmd, "-NonInteractive")
-    std.sys.arg(mut cmd, "-Command")
-    std.sys.arg(mut cmd, script)
-    let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    let .Some(out) = out_res else { return unavailable_disk_space() }
-    let lines = out.stdout.lines()
-    for i in 0..lines.len() {
-        let ds = parse_win_driveinfo_line(lines[i])
-        if ds.available {
-            return ds
+    let norm = std.path.normalize(path)
+    let stripped = clot.model.strip_win_extended_prefix(norm)
+    let win_drive = win_drive_letter(stripped)
+    let is_unc = stripped.starts_with("//")
+    let is_unix_abs = norm.starts_with("/") && win_drive.is_none() && !is_unc
+    let cur = if win_drive.is_some() || is_unc { stripped } else { norm }
+    for _step in 0..256 {
+        let ex = (try std.sys.Fs.exists(cur)).ok() ?? false
+        if ex { return cur }
+        let parent_res = try std.path.parent(cur)
+        match parent_res {
+            .Ok(p) => {
+                if p.is_empty() || p == cur { break }
+                cur = p
+            }
+            .Err(std.NotFound { .. }) => break
         }
     }
-    unavailable_disk_space()
+    if win_drive is .Some(letter) {
+        let rb = std.bytes.Bytes.with_capacity(3)
+        rb.push_byte(letter)
+        rb.push_str(":/")
+        let root = rb.into_str_lossy()
+        if ((try std.sys.Fs.exists(root)).ok() ?? false) {
+            return root
+        }
+        return ""
+    }
+    if is_unc {
+        return ""
+    }
+    if is_unix_abs {
+        if ((try std.sys.Fs.exists("/")).ok() ?? false) {
+            return "/"
+        }
+        return ""
+    }
+    ""
 }
 
-pub layer StorageInfo.Host: StorageInfo needs { std.sys.Process, std.sys.Fs } {
+pub layer StorageInfo.Host: StorageInfo needs { DiskSpaceSys, std.sys.Fs } {
     fn disk_space(path: str) -> clot.model.DiskSpace {
+        if path.is_empty() || has_nul_byte(path) {
+            return unavailable_disk_space()
+        }
         let target = find_existing_ancestor(path)
         if target.is_empty() {
             return unavailable_disk_space()
         }
-        // QA-050: Avoid POSIX `df.exe` (which reports the EFI volume on Windows).
-        if win_drive_letter(target) is .Some(letter) {
-            let ps_ds = run_powershell_driveinfo("powershell.exe", letter)
-            if ps_ds.available {
-                return ps_ds
-            }
-            let pwsh_ds = run_powershell_driveinfo("pwsh", letter)
-            if pwsh_ds.available {
-                return pwsh_ds
-            }
-        }
-        let cmd = std.sys.command("df")
-        std.sys.arg(mut cmd, "-Pk")
-        std.sys.arg(mut cmd, "--")
-        std.sys.arg(mut cmd, target)
-        let out_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        let .Some(out) = out_res else { return unavailable_disk_space() }
-        let lines = out.stdout.lines()
-        if lines.len() < 2 {
+        let total: u64 = 0
+        let free_space: u64 = 0
+        let avail: u64 = 0
+        let rc = DiskSpaceSys.clot_disk_space(target, mut total, mut free_space, mut avail)
+        if rc != 0 {
             return unavailable_disk_space()
         }
-        parse_df_pk_line(lines[lines.len() - 1])
+        clot.model.DiskSpace {
+            available: true,
+            total_bytes: total,
+            free_bytes: free_space,
+            available_bytes: avail,
+        }
     }
 }
+

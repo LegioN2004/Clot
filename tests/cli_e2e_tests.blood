@@ -172,7 +172,14 @@ priv fn run_cli_captured(
     args: Vec<str>,
     fixed_space: clot.model.DiskSpace,
 ) -> (u8, str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture, clot.fs.StorageInfo.Fixed(fixed_space), std.sys.Random.Fixed, std.sys.Signals.Test } {
+    provide {
+        std.sys.Stdio.Capture,
+        clot.fs.StorageInfo.Fixed(fixed_space),
+        std.sys.Random.Fixed,
+        std.sys.Signals.Test,
+        clot.download.DownloadTransport.Local,
+        clot.bench_model.BenchRunner.Disabled,
+    } {
         let code = clot.cli.run_args(args)
         let out = std.sys.Stdio.Capture.stdout_text()?
         let err = std.sys.Stdio.Capture.stderr_text()?

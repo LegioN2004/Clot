@@ -540,7 +540,8 @@ pub fn execute_job_with_slot(
                 }
                 .Err(e) => {
                     let m = clot.model.ClotError.message(e)
-                    fail_outcome(.PreviewMove, "Move preview failed: $m", move m)
+                    let gui_m = format_move_error_gui(m)
+                    fail_outcome(.PreviewMove, "Move preview failed: $gui_m", move m)
                 }
             }
         }
@@ -568,7 +569,8 @@ pub fn execute_job_with_slot(
                 }
                 .Err(e) => {
                     let m = clot.model.ClotError.message(e)
-                    let o = fail_outcome(.ApplyMove, "Move refused/failed: $m", move m)
+                    let gui_m = format_move_error_gui(m)
+                    let o = fail_outcome(.ApplyMove, "Move refused/failed: $gui_m", move m)
                     o.clear_move_preview = true
                     o
                 }

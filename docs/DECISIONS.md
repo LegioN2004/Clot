@@ -6,7 +6,7 @@ This document captures the foundational architectural decisions made during Phas
 
 ## ADR-001: Pin Blood `0.0.25` and Zero External Package Dependencies (`std`-Only Offline Resilience)
 
-**Status:** Accepted  
+**Status:** Accepted *(superseded in part by `ADR-010` for `StorageInfo.Host` disk-space queries and by `ADR-012` for Blood `0.0.30`)*  
 **Date:** 2026-12-28
 
 ### Context
@@ -240,9 +240,9 @@ With `v0.2.0` (`share`, `rollback`, `move`) passing independent QA on `x86_64-un
 
 ## ADR-010: Replace Disk-Space Subprocesses (`df` / PowerShell) with Scoped C11 Shim FFI vs. Native `std` (Issue #3)
 
-**Status:** Proposed *(awaiting explicit user approval before modifying `package.blood` or relaxing the zero-FFI rule)*  
-**Date:** 2026-12-30  
-**Tracks:** [Issue #3](https://github.com/LegioN2004/Clot/issues/3) (`v0.4.0+`)
+**Status:** Accepted (`feature/v0.5.0` Slice 2 — explicit user approval `2027-01-02`, Blood `v0.0.30`; `phase0/` remains zero-FFI archive)  
+**Date:** 2026-12-30 *(approved & implemented `2027-01-02`)*  
+**Tracks:** [Issue #3](https://github.com/LegioN2004/Clot/issues/3) (`v0.5.0` Slice 2)
 
 ### Context
 - Under `ADR-001`, Clot `v0.1.0`–`v0.3.2` uses zero FFI and invokes OS subprocesses exclusively inside `StorageInfo.Host` (`src/fs.blood:1059-1111`, mirrored in `phase0/src/fs_ops.blood:247-279`):
@@ -265,10 +265,10 @@ With `v0.2.0` (`share`, `rollback`, `move`) passing independent QA on `x86_64-un
 | **B. Direct Blood FFI to `statvfs` / `GetDiskFreeSpaceExW`** | Bind raw OS symbols directly in Blood via `extern service`. | Adds FFI (`symbols: ["statvfs", "GetDiskFreeSpaceExW"]`); drops `.Process`. | **Rejected** (same rationale as `ADR-001` / `docs/BLOOD-RESEARCH.md` Topic 5): `struct statvfs` ABI offsets differ across Linux `x86_64` / `arm64` / Darwin (`fsblkcnt_t` width), and Windows requires UTF-16 `LPCWSTR` conversion in Blood. |
 | **C. Single-symbol C11 shim (`native/clot_fs_space.c`)** *(Recommended if approving FFI)* | Wrap `statvfs` (POSIX) and `GetDiskFreeSpaceExW` (Win32) behind one flat, overflow-checked C11 function compiled directly via `Ffi.common.c_sources`. | Tightly scoped FFI (`1` symbol: `clot_disk_space`); **drops `.Process`** from `package.blood` `caps`. | `< 0.01 ms` per query, zero C struct layout exposure in Blood, full UNC/`\\?\`/NTFS mount-point support, removes subprocess spawning entirely, offline-reproducible. Costs ~45 lines of audited C11 and relaxes the strict zero-FFI rule. |
 
-### Recommended Decision (Option C — Proposed)
-If approved, replace subprocess execution inside `StorageInfo.Host` with a single-symbol C11 shim while keeping `StorageInfo.Fixed` unchanged:
+### Decision (Option C — Accepted & Implemented)
+Replace subprocess execution inside `StorageInfo.Host` with a single-symbol C11 shim while keeping `StorageInfo.Fixed` unchanged:
 
-1. **Minimal C ABI (`native/clot_fs_space.c`, ~45 lines C11):**
+1. **Minimal C ABI (`native/clot_fs_space.c`, C11):**
    ```c
    // Returns 0 on success (writes total/free/available byte counts).
    // Returns non-zero errno / Win32 error code on failure (never allocates, never spawns processes).
@@ -280,20 +280,21 @@ If approved, replace subprocess execution inside `StorageInfo.Host` with a singl
        uint64_t *available_bytes
    );
    ```
-   - **POSIX (`#if !defined(_WIN32)`):** Rejects embedded NULs and paths exceeding buffer limit; calls `statvfs(buf, &st)`; selects `unit = st.f_frsize ? st.f_frsize : st.f_bsize`; computes `total = st.f_blocks * unit`, `free = st.f_bfree * unit`, `available = st.f_bavail * unit` using overflow-checked multiplication (returning non-zero on overflow or error).
-   - **Windows (`#if defined(_WIN32)`):** Defines `WIN32_LEAN_AND_MEAN`; rejects embedded NULs; converts UTF-8 to UTF-16 via `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ...)` (supports stack buffer with bounded length limit, no heap allocation or fallback error); calls `GetDiskFreeSpaceExW(wpath, &avail, &total, &free)` (`kernel32.dll`, already linked on Win32); handles drive paths, `\\?\` extended-length paths, UNC shares, and NTFS mounted folders / junctions natively.
-   - **Security guarantees:** Zero shell/process execution, zero dynamic memory allocation, zero untrusted interpolation, strict NUL-byte rejection, strict overflow checks, and `WIN32_LEAN_AND_MEAN`.
+   - **POSIX (`#if !defined(_WIN32)`):** Rejects NULL, zero-length, embedded NULs, and paths `>= PATH_MAX` (floor `4096`); calls `statvfs(buf, &st)` with `EINTR` retry; selects `unit = st.f_frsize ? st.f_frsize : st.f_bsize`; computes `total = st.f_blocks * unit`, `free = st.f_bfree * unit`, `available = st.f_bavail * unit` using overflow-checked multiplication (`clot_mul_u64`).
+   - **Windows (`#if defined(_WIN32)`):** Defines `WIN32_LEAN_AND_MEAN`, `NOMINMAX`, `UNICODE`, `_UNICODE`, omits `<wchar.h>` (avoids Clang `<intrin.h>` `__asm__` on MSVC x86 per Blood PR `#13413`); rejects NULL, zero-length, embedded NULs, and length overflows; converts UTF-8 to UTF-16 via `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ...)` into a bounded `4096`-`wchar_t` stack buffer; calls `GetDiskFreeSpaceExW(wpath, &avail, &total, &free)` (`kernel32.dll`, already linked on Win32); handles drive paths, `\\?\` extended-length paths, UNC shares, and NTFS mounted folders / junctions natively.
+   - **Security guarantees:** Zero shell/process execution, zero dynamic memory allocation, zero global mutable state (thread-safe), strict NUL-byte rejection (both Blood pre-check and C `memchr`), strict overflow checks, and `WIN32_LEAN_AND_MEAN`.
 2. **Manifest & Blood boundary:**
-   - Add `ffi: Ffi { symbols: ["clot_disk_space"], common: Link { c_sources: ["native/clot_fs_space.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] } }` to root `package.blood` (note: validate exact Windows Clang `c_flags` syntax in the spike PR, e.g., `/W4` vs `-Wall` since Blood invokes Clang on Windows).
-   - **Drop `.Process` from `package.blood` `caps`** (`[.Fs, .Env, .Stdio, .Clock, .Random, .Scheduler]`), strictly reducing runtime privileges (Clot loses the ability to spawn external processes altogether).
-   - Declare `extern service DiskSpaceSys { fn clot_disk_space(...) -> i32 = "clot_disk_space"; }` privately inside `src/fs.blood` (avoiding `std.os.Libc` and keeping `std.Unsafe` unused — `@ptr` slice + scalar `mut u64` outputs require no raw pointer arithmetic).
-   - Keep `pub shareable service StorageInfo` and `StorageInfo.Fixed` **unchanged** so `MemFs`, `FaultFs`, `SimFs`, and all existing tests remain isolated and deterministic.
-   - Keep `find_existing_ancestor` (fixing `is_abs` on Windows drive/UNC roots so nonexistent nested subdirs walk up properly on Windows too!) and preserve graceful `available: false` fallback on failure.
-   - Retain `win_drive_letter` (still used for path parsing); decide during implementation PR whether to keep or remove dead `parse_df_pk_line` / `parse_win_driveinfo_line` unit-test helpers (`QA-050` regression tests).
+   - Added `ffi: Ffi { symbols: ["clot_disk_space"], common: Link { c_sources: ["native/clot_fs_space.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument"] } }` to root `package.blood` (zero external libraries, zero `Ffi.archives`, zero `std.os.Libc`; `-Wno-unused-command-line-argument` keeps `-Werror` strict on C code while tolerating wrapper scripts like `wgpu-clang` that inject `-L`/`-Wl,-rpath` during `-c` compiles).
+   - Added `allow_ffi: true` on `Dep { name: "clot", ... }` in `desktop/package.blood`.
+   - **`.Process` capability finding on Blood `v0.0.30`:** Although zero `std.sys.Process` calls remain anywhere in `src/`, `desktop/`, or `tests/`, Blood `0.0.30`'s `std.sys.Signals.Live` (used by `scan --watch` / `verify --watch`) carries `needs { std.sys.Process }` because the `Cap` enum has no `.Signals` variant yet. Root `package.blood` and `desktop/package.blood` therefore retain `.Process` **solely** for `std.sys.Signals.Live` until upstream Blood introduces a `.Signals` capability variant.
+   - Declared `pub shareable extern service DiskSpaceSys { fn clot_disk_space(...) -> i32 = "clot_disk_space" }` in `src/fs.blood` (zero `std.os.Libc`, zero `std.Unsafe`, zero raw pointer arithmetic — `[u8]` slice + scalar `mut u64` outputs).
+   - Kept `pub shareable service StorageInfo` and `StorageInfo.Fixed` **unchanged** so `MemFs`, `FaultFs`, `SimFs`, and all existing tests remain isolated and deterministic.
+   - Updated `find_existing_ancestor` to fast-path existing paths verbatim (preserving Win32 `\\?\` and UNC prefixes), reject embedded NULs before walking up, and handle Windows drive roots (`C:/`) and UNC roots without falling through to `/`.
+   - Retained `win_drive_letter` (used by `find_existing_ancestor` and `QA-057` tests); removed dead `run_powershell_driveinfo`, `parse_df_pk_line`, `parse_win_driveinfo_line`, `split_ws_tokens`, and `is_capacity_pct_token`.
 3. **Explicit non-goals & scope boundaries:**
    - **Keep `phase0/` zero-FFI:** Leave `phase0/package.blood` unchanged as the historical zero-FFI feasibility archive.
-   - **Do not bundle Blood `v0.0.28` upgrade:** Evaluate Blood `v0.0.28` separately (it introduces `std.ffi` pointer-origin rules, `std.cli.report` exit `1` on stdout errors, and expanded `banned_knob_name` lint rules).
    - **Do not bundle `QA-024` CoW extent accounting:** `st_blocks` / APFS `getattrlist` / Linux `FIEMAP` belong in a separate ADR if ever requested, keeping `clot_disk_space` strictly single-purpose and easy to audit.
+   - **Release versions unchanged (`0.3.2` CLI / `0.4.0` desktop)** until the `v0.5.0` release decision.
 
 ### Implementation & Verification Gates (If Approved)
 1. **Verify VM compatibility:** Confirm `blood test --engine vm -k "(VM)"` still passes with `ffi:` declared in `package.blood` (no VM test calls `StorageInfo.Host`).
@@ -342,4 +343,71 @@ If approved, replace subprocess execution inside `StorageInfo.Host` with a singl
 - **Positive:** 100% Blood application and GUI code; shared safety/guardrail/WAL core; `clot` CLI stays strictly zero-FFI and headless-buildable; exact reproducible dependency lock (`package.lock`).
 - **Negative:** Root `workspace.blood` requires `toolchain` moved out of root `package.blood`, and Linux native GUI builds require `clang-19`, `wgpu-native` v29, and X11/Wayland/text dev packages (macOS/Windows interactive verification remains external).
 
+---
 
+## ADR-012: Controlled Blood `0.0.25` → `0.0.30` Toolchain Migration & Dependency Cleanup (`v0.5.0` Slice 1)
+
+**Status:** Accepted (`feature/v0.5.0`, Slice 1)  
+**Date:** `2027-01-02`  
+**Target Milestone:** `v0.5.0`
+
+### Context
+- On `v0.4.0` (`5da310d`), `workspace.blood` and `phase0/package.blood` pinned Blood `0.0.25` (`store vintage #e480e909`), requiring a `.Git` override solely on `ui.desktop` (`e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3`) to pull upstream PR `#13413` (dropping `<wchar.h>` in `win/desktop_win.c`).
+- Upstream `anomalyco/blood` released `v0.0.30` (`#b47e811c`, `store vintage #0a10e4f8`), which includes PR `#13413` (166 commits behind `v0.0.30`), raises `OLDEST_CHECKOUT_PIN` to `0.0.30`, enforces Clang 18+ / Apple Clang 17+ on non-Windows AArch64, and tightens lent-local / `view_escapes` checks.
+
+### Decision
+1. **Migrate workspace & CI to Blood `0.0.30`:**
+   - Update `workspace.blood` and `phase0/package.blood` `toolchain: "0.0.25"` → `"0.0.30"`.
+   - Update `.github/workflows/ci.yml` `BLOOD_VERSION: "0.0.30"`, pin all 4 verified `SHA256SUMS.txt` digests, and add an explicit Clang major-version floor check (`>= 18` on `linux-arm64`, `>= 17` Apple Clang / `>= 18` upstream Clang on `macos-arm64`).
+2. **Drop `ui.desktop` `.Git` override:**
+   - Change `desktop/package.blood` `ui.desktop` dependency back to `Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }`.
+   - Regenerate `package.lock` with `blood pkg update` so all `12` first-party dependencies lock uniformly to `commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"` (`refs/tags/v0.0.30`) with zero `.Git` overrides.
+3. **Minimal source compatibility fixes:**
+   - `desktop/src/main.blood`: migrate `ui.app.Size.new` → `ui.Size.new` (per `blood rewrite --to 0.0.30 --from 0.0.25`).
+   - `src/discover.blood` & `src/ops.blood`: drop obsolete `.to_owned()` calls on `u64` scalars returned by `Map.get_view`.
+4. **Strict scope boundaries preserved:**
+   - Root `package.blood` remains strictly zero-`pkg/*` and zero-FFI (`ADR-010` / Issue `#3` still awaits explicit approval).
+   - Release versions (`0.3.2` CLI / `0.4.0` desktop) remain unchanged until the `v0.5.0` release decision.
+
+### Consequences
+- **Positive:** Eliminates the last `.Git` dependency override, moves onto the supported `OLDEST_CHECKOUT_PIN` (`0.0.30`), gains `ui` color-emoji fallback and XKB `StateNotify` fixes, and preserves full test/VM/Phase-0/CLI-isolation green status.
+- **Negative:** Raises non-Windows AArch64 build requirements to Clang 18+ / Apple Clang 17+. Key `v0.0.25` UI gaps (Linux CJK fallback, X11 legacy `WM_NAME(STRING)`, Linux folder picker, `ui.app` text clipboard, `FieldSpec` Enter submit, macOS `initial_size`) and `std.sys` disk-space / `FIEMAP` gaps remain unchanged in `v0.0.30` (see `docs/BLOOD-RESEARCH.md` §5.6).
+
+---
+
+## ADR-013: Resumable Verified Downloads (`clot download`), Opt-In Inference Benchmarking Adapter (`clot bench-model`), and `QA-024` CoW Status (`v0.5.0` Slice 4)
+
+**Status:** Accepted (`feature/v0.5.0`, Slice 4)  
+**Date:** `2027-01-02`  
+**Target Milestone:** `v0.5.0`
+
+### Context
+- Root `clot` (`package.blood`) deliberately ships **zero external `pkg/*` dependencies** and exactly **one scoped C11 FFI symbol** (`clot_disk_space` in `native/clot_fs_space.c` per `ADR-010`).
+- Blood's `pkg/http` and `pkg/tls` packages are explicitly marked **unaudited / pre-alpha** in Blood's skill documentation, and bundling them directly into root `clot` would expand root's supply-chain/security surface and break offline standalone builds.
+- Clot retains `.Process` in root `package.blood` `caps` because Blood `0.0.30`'s `std.sys.Signals.Live` requires `needs { std.sys.Process }`.
+- Re-checking `std.sys.Stat` on Blood `0.0.30` (`blood show std.sys.Stat`) confirms fields remain `{ kind, len, modified, inode, inode_hi, mode, dev, changed, nlink }` with **no `st_blocks`**, and Linux `FIEMAP`/`statx` or macOS `getattrlist` still require `std.os.Libc` / C FFI outside `ADR-010`.
+
+### Decision
+1. **`clot download <SOURCE> <DEST>` (`src/download.blood`):**
+   - Implement a crash-consistent staging, resume, capacity-gate, and mandatory pre-commit verification engine behind replaceable service `DownloadTransport`:
+     - Staging file `<dest>.clot-part` + durable sidecar `<dest>.clot-part.meta.json` (`source`, `expected_sha256`, `expected_blake3`, `total_bytes`, `etag`, `bytes_written`).
+     - Automatic `.clot-part` reset on ETag, `total_bytes`, or expected-digest mismatch, plus `200` mid-resume restart and `416` already-complete handling.
+     - Pre-flight capacity gate via `StorageInfo.disk_space` (`remaining_bytes + reserve_bytes`).
+     - Mandatory full streaming BLAKE3/SHA-256 check (reusing `clot.hash.compute_full_hashes`, `1 MiB` constant memory) **before** non-clobbering atomic `rename_os` commit (refuses overwrite unless `--force`; refuses missing digest unless `--allow-unverified`; removes staging files on mismatch unless `--keep-part`).
+     - Reuses `clot.migrate.{collect_protected_ollama_roots, is_protected_engine_path}` to refuse writes into protected Ollama/HF cache roots, and rejects empty, NUL, `..` traversal, symlink, and directory destinations.
+     - `DownloadTransport.Local` supports `file://` URLs directly (airgapped, LAN, mounted storage) and **honestly refuses `http://` / `https://` URLs** (`SafetyRefused`, `rc=1`) explaining root `clot` ships zero unaudited `pkg/http`/`pkg/tls` dependencies — users may fetch `.part` via `curl`/`wget` or wait for a future opt-in TLS adapter ADR.
+     - `DownloadTransport.Fake` enables deterministic unit/E2E testing of interruptions, `206` resume, `200` restart, `416` complete, and errors without network access.
+   - Zero new `pkg/*` dependencies and zero raw-socket HTTP/TLS implementations.
+2. **`clot bench-model` (`src/bench_model.blood`):**
+   - Implement an **opt-in external inference benchmarking adapter** (explicitly distinct from developer `blood bench` / `scripts/bench.sh`) behind replaceable service `BenchRunner`:
+     - `BenchRunner.Host` executes external `llama-cli` or `ollama` via `std.sys.Process.run` using strict argv `Vec<str>` — **zero shell string interpolation**.
+     - `BenchRunner.Fake` (plus `BenchRunner.Disabled` for non-process test harnesses) enables deterministic tests without invoking real runtimes.
+     - Pure parsers for `llama.cpp` (`llama_perf_context_print` / `llama_print_timings` / `common_perf_print`) and `ollama run --verbose` emit structured JSON + human text (`runtime`, `runtime_version`, `model`, `prompt_tokens`, `eval_tokens`, `prompt_eval_tps`, `eval_tps`, `ttft_ms`, `total_ms`, `peak_rss_bytes`, `os`, `arch`). `peak_rss_bytes` is strictly `null` (`None`) when not emitted by the runner — never fabricated.
+   - Requires zero new `caps` (reuses existing `.Process`) and zero new FFI symbols.
+3. **`QA-024` CoW Extent Accounting Status (Retained `logical_upper_bound`):**
+   - Re-verified on Blood `0.0.30`: `std.sys.Stat` still lacks `st_blocks`, and `statx`/`FIEMAP`/`getattrlist` require `std.os.Libc` or new C FFI symbols not authorized by `ADR-010`.
+   - `native/clot_fs_space.c` and `package.blood` `ffi.symbols` stay strictly `["clot_disk_space"]`. Clot continues reporting `recoverable_bytes_mode: "logical_upper_bound"` until upstream Blood `std` adds block/extent APIs or a dedicated CoW FFI ADR is approved.
+
+### Consequences
+- **Positive:** Users gain real crash-consistent, resumable, digest-verified `file://` staging and an opt-in, shell-injection-free `llama-cpp`/`ollama` benchmarking adapter with zero new `pkg/*` deps, zero new FFI symbols, zero new `caps`, and honest zero-fabrication behavior.
+- **Negative:** Direct `http://`/`https://` model fetching awaits a future opt-in TLS/HTTP adapter ADR (after `pkg/http`/`pkg/tls` audit or explicit user opt-in); `peak_rss_bytes` stays `null` unless a future runtime reports it; `QA-024` remains `logical_upper_bound` on Blood `0.0.30`.

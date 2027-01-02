@@ -187,6 +187,40 @@ pub enum SubCmd {
         @cli.Command(long: "reserve-bytes", value_name: "BYTES", help: "Extra free-space reserve required on destination volume")
         reserve_bytes: u64 = 0
     }
+    /// Stage, resume, and verify a model file download (file:// locally; HTTP/HTTPS refused per ADR-013)
+    Download {
+        @cli.Command(positional: true, value_name: "SOURCE", help: "Source URL (file:// supported; http/https refused in zero-dep root clot per ADR-013)")
+        source: str
+        @cli.Command(positional: true, value_name: "DEST", help: "Destination file path")
+        dest: str
+        @cli.Command(long: "sha256", value_name: "HEX64", help: "Expected 64-hex SHA-256 digest (required unless --blake3 or --allow-unverified)")
+        sha256: Option<str> = .None
+        @cli.Command(long: "blake3", value_name: "HEX64", help: "Expected 64-hex BLAKE3 digest (required unless --sha256 or --allow-unverified)")
+        blake3: Option<str> = .None
+        @cli.Command(long: "allow-unverified", help: "Explicitly allow committing without --sha256 or --blake3 verification")
+        allow_unverified: bool = false
+        @cli.Command(long: "dry-run", help: "Validate path, digests, metadata, and free disk space without writing bytes")
+        dry_run: bool = false
+        @cli.Command(long: "force", help: "Allow overwriting an existing destination file")
+        force: bool = false
+        @cli.Command(long: "keep-part", help: "Retain .clot-part staging files on digest mismatch")
+        keep_part: bool = false
+        @cli.Command(long: "reserve-bytes", value_name: "BYTES", help: "Extra free-space reserve required on destination volume")
+        reserve_bytes: u64 = 0
+    }
+    /// Opt-in external inference benchmark adapter (distinct from dev `blood bench` / `scripts/bench.sh`; requires external llama-cli or ollama)
+    BenchModel {
+        @cli.Command(long: "runtime", value_name: "RUNTIME", help: "External runtime to invoke: llama-cpp or ollama")
+        runtime: str
+        @cli.Command(long: "model", value_name: "PATH_OR_NAME", help: "Model file path (llama-cpp) or model name (ollama)")
+        model: str
+        @cli.Command(long: "bin", value_name: "PATH", help: "Override external runtime binary path (default: llama-cli or ollama)")
+        bin: Option<str> = .None
+        @cli.Command(long: "prompt", value_name: "TEXT", help: "Prompt text passed directly via argv (zero shell interpolation)")
+        prompt: str = "Write a single short sentence about local AI models."
+        @cli.Command(long: "tokens", value_name: "N", help: "Target generation token count for llama-cpp only (1..=4096, default 64; ignored for ollama)")
+        tokens: u64 = 64
+    }
     /// Manage Clot configuration file (init, show, add-dir, validate)
     Config {
         sub: ConfigSubCmd
@@ -246,6 +280,8 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
     clot.fs.StorageInfo,
     std.sys.Random,
     std.sys.Signals,
+    clot.download.DownloadTransport,
+    clot.bench_model.BenchRunner,
 } {
     let parsed_res = try cli.parse_versioned<RootCli>("clot", clot.model.CLOT_VERSION, args)
     let parsed = match parsed_res {
@@ -526,6 +562,59 @@ pub fn run_args(args: Vec<str>) -> u8 needs {
                     emit_json_payload(res)
                 } else {
                     write_stdout_text(clot.migrate.format_move_human(res))
+                }
+            }
+            .Download {
+                source,
+                dest,
+                sha256,
+                blake3,
+                allow_unverified,
+                dry_run,
+                force,
+                keep_part,
+                reserve_bytes,
+            } => {
+                let opts = clot.download.DownloadOptions {
+                    source,
+                    destination: dest,
+                    sha256,
+                    blake3,
+                    allow_unverified,
+                    dry_run,
+                    force,
+                    keep_part,
+                    reserve_bytes,
+                }
+                let res = clot.download.run_download(opts, global)?
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(clot.download.format_download_human(res))
+                }
+            }
+            .BenchModel {
+                runtime,
+                model,
+                bin,
+                prompt,
+                tokens,
+            } => {
+                let opts = clot.bench_model.BenchModelOptions {
+                    runtime,
+                    model,
+                    bin,
+                    prompt,
+                    tokens,
+                }
+                let res = clot.bench_model.run_bench_model(opts)?
+                if res.runtime == "ollama" && tokens != clot.bench_model.DEFAULT_TOKENS && !global.quiet {
+                    std.sys.Stdio.eprintln("clot: warning: --tokens is ignored for --runtime ollama (llama-cpp only)")
+                }
+                if global.json {
+                    emit_json_payload(res)
+                } else {
+                    write_stdout_text(clot.bench_model.format_bench_model_human(res))
                 }
             }
             .Config { sub } => {

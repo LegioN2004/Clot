@@ -933,7 +933,7 @@ priv fn run_scan_body(
             if need_b3 || need_s256 {
                 let slot_opt: Option<u64> = match entries[i].identity.key() {
                     .Some(fk) => match inode_to_slot.get_view(fk) {
-                        .Some(sv) => .Some(sv.to_owned())
+                        .Some(sv) => .Some(sv)
                         .None => .None
                     }
                     .None => .None
@@ -2620,7 +2620,7 @@ pub fn run_doctor(
         mut checks,
         "runtime_capabilities",
         "ok",
-        "experimental pre-alpha clot ${clot.model.CLOT_VERSION} (Blood 0.0.25), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
+        "experimental pre-alpha clot ${clot.model.CLOT_VERSION} (Blood 0.0.30), scheduler_width=$width, hashes=unaudited BLAKE3/SHA256 (integrity-only, non-cryptographic)",
         .None,
     )
 

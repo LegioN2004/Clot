@@ -2019,6 +2019,18 @@ priv fn is_move_protected_engine_path(path: str, ollama_roots: [str]) -> bool ne
         || is_hf_snapshot_path(path)
 }
 
+/// Collect normalized Ollama root prefixes for mutation/download guardrails.
+pub fn collect_protected_ollama_roots(
+    global_config: Option<str>,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    collect_ollama_root_prefixes(global_config)
+}
+
+/// Return true if `path` falls inside a protected Ollama or Hugging Face cache root.
+pub fn is_protected_engine_path(path: str, ollama_roots: [str]) -> bool needs { std.sys.Fs } {
+    is_move_protected_engine_path(path, ollama_roots)
+}
+
 /// Stage sibling backup hard links (or record symlink targets) for existing destinations
 /// before performing multi-shard `--force` renames, restoring every overwritten entry and
 /// any moved same-FS source on partial failure (`QA-037`).

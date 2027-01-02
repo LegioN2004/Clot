@@ -2,7 +2,17 @@ Package {
     name: "clot"
     version: "0.3.2"
     entry: "clot.main"
+    // `.Process` is retained solely because Blood 0.0.30's `std.sys.Signals.Live`
+    // (used by `scan --watch` / `verify --watch`) carries `needs { std.sys.Process }`
+    // until Blood adds a `.Signals` Cap variant. Zero `std.sys.Process` calls exist in `src/`.
     caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process, .Scheduler]
+    ffi: Ffi {
+        symbols: ["clot_disk_space"]
+        common: Link {
+            c_sources: ["native/clot_fs_space.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument"]
+        }
+    }
     batches: [
         Batch { name: "app", marks: [.Leaf], include: ["src/**"] }
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests/**"] }

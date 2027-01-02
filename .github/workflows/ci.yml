@@ -479,7 +479,7 @@ jobs:
             "clot.tests.M4 logical_entry_indices parity excludes unconsolidated symlink alias and keeps symlink-only and hard links",
             "clot.tests.PERF-1 discover FS-change isolation, dotdot paths, FaultFs transient errors, MemFs ENOSYS, and symlinked HF blobs",
             "clot.tests.PERF-1 discover caches Fs.resolve per parent directory while resolving symlinked parent dirs",
-            "clot.tests.QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and df -Pk parser",
+            "clot.tests.QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and clot_disk_space shim",
             "clot.tests.QA M2 Ollama manifests-v2, overlap promotion, hardlink+symlink, ignore glob, and HF confinement",
             "clot.tests.QA-030 CLI scan reset without --hash, FaultFs MutateOnRead exclusion, and symlink+hardlink inode counting",
             "clot.tests.QA-031 discover promote_regular_over_symlink preserves structured HuggingFace, LmStudio, and Ollama model_name",

@@ -1,14 +1,14 @@
 # Clot Roadmap (`docs/ROADMAP.md`)
 
-Clot follows a strict **safety-first, QA-gated release progression**. Core logic is implemented 100% in **Blood `0.0.30`** (`std`-only, zero external `pkg/*` dependencies, zero FFI; OS subprocesses used only for disk-space queries — `df -Pk --` on Unix and PowerShell `[System.IO.DriveInfo]` on Windows per `ADR-001` / Issue #3). Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
+Clot follows a strict **safety-first, QA-gated release progression**. Core logic is implemented in **Blood `0.0.30`** (`std`-only, zero external `pkg/*` dependencies) with one narrowly scoped single-symbol C11 shim (`native/clot_fs_space.c`, `clot_disk_space` per `ADR-010` / Issue `#3`) replacing `df -Pk --` and PowerShell `[System.IO.DriveInfo]` subprocesses. Mutating operations against user model directories are strictly withheld until the read-only core, crash-consistency primitives, and QA remediation backlog pass external QA and platform verification.
 
 ---
 
 ## Release & Scope Governance
 
-> **Active Milestone:** **`v0.5.0` (`feature/v0.5.0`) — Slice 1 Complete: Blood `v0.0.30` Toolchain Migration & Dependency Cleanup (`ADR-012`)**  
+> **Active Milestone:** **`v0.5.0` (`feature/v0.5.0`) — Slice 2 Complete: `ADR-010` / Issue `#3` C11 Disk-Space Shim**  
 > **Shipped Baseline:** **`v0.4.0`** (`5da310d`, published; includes `v0.3.2` @ `f33d291`, `v0.3.1` @ `b27d13b`, `v0.3.0` @ `a238f7c`).  
-> **`v0.5.0` Slice 1 Scope:** Migrated `workspace.blood`, `phase0/package.blood`, `package.lock` (all `12` deps @ `c28f09053cb2`, `refs/tags/v0.0.30`, **zero `.Git` overrides**), and `.github/workflows/ci.yml` from Blood `0.0.25` → `0.0.30`. Remaining backlog items (`ADR-010` / Issue #3 disk-space FFI, resumable downloads, inference benchmarks, `QA-024` CoW extent accounting) await dedicated ADRs/slices.
+> **`v0.5.0` Slice 1–2 Scope:** Migrated `workspace.blood`, `phase0/package.blood`, `package.lock` (all `12` deps @ `c28f09053cb2`, `refs/tags/v0.0.30`, **zero `.Git` overrides**), and `.github/workflows/ci.yml` from Blood `0.0.25` → `0.0.30` (`ADR-012`), and replaced `df` / PowerShell disk-space subprocesses with `native/clot_fs_space.c` (`ADR-010` / Issue `#3`). Remaining backlog items (`.desktop`/icon/Move-copy polish & `README.md` sync in Slice 3, resumable downloads, inference benchmarks, `QA-024` CoW extent accounting) await dedicated slices/ADRs.
 
 1. **`ready_for_QA` Does Not Mean Release-Approved:**
    - Automated checks move a milestone to `ready_for_QA`; release tagging requires external QA sign-off and explicit user approval.
@@ -16,9 +16,9 @@ Clot follows a strict **safety-first, QA-gated release progression**. Core logic
 2. **Scope Clarifications ("Deferred Deduplication" & "Deferred Benchmarks"):**
    - **"Deferred deduplication"** refers strictly to **mutating storage-reclamation operations** that modify, unlink, hard-link, or symlink duplicate files (`v0.2.0` `clot share` and `clot rollback`, now shipped in `v0.3.x`). **Read-only duplicate detection** (`clot duplicates`) shipped in `v0.1.0` / `v0.1.x`.
    - **"Deferred benchmarks"** refers strictly to future **user-facing model inference-benchmarking features** (`v0.4.0+` backlog). **Development performance benchmarks** (`blood bench` over `tests/bench_tests.blood` and `./scripts/bench.sh`) remain active.
-3. **Narrowly Scoped Blood UI Frontend Exception (`ADR-011`):**
-   - Root `clot` CLI (`package.blood`) stays **100% `std`-only, zero external `pkg/*` dependencies, zero FFI**, and builds/runs with zero GUI packages or display server.
-   - Separate `desktop/` package (`clot-desktop`) is authorized to depend solely on Blood's first-party UI packages (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), their documented native rendering/platform dependencies, and the FFI/callbacks they require.
+3. **Narrowly Scoped FFI Exceptions (`ADR-010` & `ADR-011`):**
+   - Root `clot` CLI (`package.blood`) stays **zero external `pkg/*` dependencies**, with only the single-symbol C11 disk-space shim (`clot_disk_space` in `native/clot_fs_space.c`, `ADR-010`), and builds/runs with zero GUI packages or display server (`libc.so.6` only on Linux). `phase0/` remains strictly zero-FFI.
+   - Separate `desktop/` package (`clot-desktop`) is authorized to depend solely on workspace sibling `clot` (`allow_ffi: true`), Blood's first-party UI packages (`ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`), their documented native rendering/platform dependencies, and the FFI/callbacks they require.
 
 ---
 
@@ -34,7 +34,7 @@ Clot follows a strict **safety-first, QA-gated release progression**. Core logic
 | **Extended format inspectors** | Safetensors (`QA-048` accepted/ignored), ONNX, MLX/package, split-shard GGUF | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
 | **Config & watch ergonomics** | `clot config` (`init`, `show`, `add-dir`, `validate`); `scan --watch` / `verify --watch` | Complete (`v0.3.0`–`v0.3.2`, QA §26/§29/§30 **`PASS`**) | **Phase 3: `v0.3.0`–`v0.3.2`** | Complete |
 | **Native Desktop GUI — Blood UI** | Separate `clot-desktop` binary over shared Blood core using Blood's `pkg/ui`, `ui.app`, `ui.desktop`, `ui.tokens`, `motion`: Phase A prototype, Phase B read-only workflows (Models, Details, Duplicates, Storage & Health, Settings), Phase C safe `share`/`move`/`rollback` + cancellation & shutdown | **QA §39 `PASS` (`62f113c`)** — CI `53133852302`/`53133857545` `4/4`; bare-metal Linux `x86_64` AMD Vega 8 Wayland+XWayland, macOS Sequoia M4, Windows NTFS `PASS` | **Phase 4: `v0.4.0`** | Ready to merge PR #5 into `agent/dev` (not yet merged/tagged) |
-| **Native disk-space API (Issue #3)** | Replace `df -Pk --` / PowerShell `[System.IO.DriveInfo]` subprocesses with native Blood `std` API or scoped C11 shim FFI (`statvfs` / `GetDiskFreeSpaceExW`) | Deferred backlog (`ADR-010` `Proposed`, [Issue #3](https://github.com/LegioN2004/Clot/issues/3)) | **Backlog (`v0.5.0+`)** | Post-GUI; explicit approval of `ADR-010` (or upstream `std`) |
+| **Native disk-space API (Issue #3)** | Replace `df -Pk --` / PowerShell `[System.IO.DriveInfo]` subprocesses with single-symbol C11 shim (`native/clot_fs_space.c`: `statvfs` / `GetDiskFreeSpaceExW`) | **Implemented (`ADR-010` `Accepted`, `feature/v0.5.0` Slice 2)** — awaiting 4-platform CI & QA sign-off ([Issue #3](https://github.com/LegioN2004/Clot/issues/3)) | **`v0.5.0` Slice 2** | 4-platform CI + QA sign-off |
 | **CoW extent accounting** | Exact APFS/Btrfs/XFS clone extent savings vs. `recoverable_bytes_mode: "logical_upper_bound"` (`QA-024`) | Deferred backlog (`ADR-008`; retains `logical_upper_bound`) | **Backlog (`v0.5.0+`)** | Post-GUI; upstream `std` or approved FFI ADR |
 | **Downloads & inference benchmarks** | Resumable verified model downloads (`write_durable` + digest verification); optional user-facing inference benchmarking command | Deferred backlog (`ADR-009`) | **Backlog (`v0.5.0+`)** | Post-GUI; dedicated ADRs + audited crypto |
 | **Cross-arch CI & Blood `1.0`** | Automated CI for 4 platforms; Blood upgrades beyond `0.0.25` (Win32 symlink, native `macos-x86_64`, crypto audit) | **4-platform CI green** (`v0.3.2` `52785099378`; `feature/desktop-gui` `53133852302`/`53133857545` `4/4` — desktop binary built only on `ubuntu-24.04`) | **Ongoing** | Upstream Blood `v0.0.29+` / `1.0` & Win32 symlink support |

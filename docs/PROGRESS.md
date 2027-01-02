@@ -2,7 +2,7 @@
 
 **Branch:** `feature/v0.5.0` (branched from `agent/dev` after published `v0.4.0` @ `5da310d`)  
 **Pinned Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`  
-**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1: Blood `v0.0.30` Toolchain Migration & Dependency Cleanup (`ADR-012`)
+**Scope:** Read-Only Core `v0.1.0` through `v0.4.0` (published) + `v0.5.0` Slice 1 (`ADR-012` Blood `v0.0.30` migration) + Slice 2 (`ADR-010` / Issue `#3` `clot_disk_space` C11 shim)
 
 ---
 

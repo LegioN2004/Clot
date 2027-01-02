@@ -494,14 +494,16 @@ test "v0.3.0 watch mode stops cleanly on SIGINT delivered to open watcher" {
 }
 
 test "v0.3.0 QA-050, QA-053, QA-054, and QA-056 cross-platform regressions" {
-    // QA-050: Windows DriveInfo parser returns exact bytes and rejects malformed lines.
-    let ds = clot.fs.parse_win_driveinfo_line("500000000000 120000000000 110000000000")
-    assert ds.available
-    assert ds.total_bytes == 500_000_000_000
-    assert ds.free_bytes == 120_000_000_000
-    assert ds.available_bytes == 110_000_000_000
-    assert !clot.fs.parse_win_driveinfo_line("bad output").available
-    assert !clot.fs.parse_win_driveinfo_line("10 20").available
+    // QA-050 (superseded by ADR-010): live StorageInfo.Host shim returns valid byte bounds.
+    provide { std.sys.Host, clot.fs.StorageInfo.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clot_qa050_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ds = clot.fs.StorageInfo.disk_space(tmp.path())?
+        assert ds.available
+        assert ds.total_bytes > 0
+        assert ds.total_bytes >= ds.free_bytes
+        assert ds.total_bytes >= ds.available_bytes
+    }
 
     // QA-057: win_drive_letter handles standard and Windows extended-length paths.
     assert clot.fs.win_drive_letter("C:\\models") == .Some('C')

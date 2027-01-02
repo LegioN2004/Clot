@@ -470,7 +470,70 @@ test "M1 StorageInfo Fixed and Host" {
         let got = clot.fs.StorageInfo.disk_space(tmp.path())?
         assert got.available
         assert got.total_bytes > 0
-        assert got.available_bytes > 0
+        assert got.total_bytes >= got.free_bytes
+        assert got.total_bytes >= got.available_bytes
+    }
+}
+
+test "ADR-010 StorageInfo.Host clot_disk_space shim edge cases" {
+    provide { std.sys.Host, clot.fs.StorageInfo.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clot_space_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // Direct existing directory
+        let base_sp = clot.fs.StorageInfo.disk_space(tmp.path())?
+        assert base_sp.available
+        assert base_sp.total_bytes > 0
+        assert base_sp.total_bytes >= base_sp.free_bytes
+        assert base_sp.total_bytes >= base_sp.available_bytes
+
+        // Nonexistent nested child resolves via existing ancestor
+        let missing_child = std.path.join(std.path.join(tmp.path(), "no_such_dir"), "deep/model.gguf")
+        let anc_sp = clot.fs.StorageInfo.disk_space(missing_child)?
+        assert anc_sp.available
+        assert anc_sp.total_bytes == base_sp.total_bytes
+
+        // Dash-prefixed directory, spaces, and Unicode path
+        let dash_dir = tmp.join("-dir")?
+        std.sys.Fs.make_dir_all(dash_dir)?
+        let dash_sp = clot.fs.StorageInfo.disk_space(dash_dir)?
+        assert dash_sp.available
+        assert dash_sp.total_bytes == base_sp.total_bytes
+
+        let unicode_dir = tmp.join("models 日本語 dir")?
+        std.sys.Fs.make_dir_all(unicode_dir)?
+        let uni_sp = clot.fs.StorageInfo.disk_space(unicode_dir)?
+        assert uni_sp.available
+        assert uni_sp.total_bytes == base_sp.total_bytes
+
+        // Empty path and embedded-NUL path rejected by StorageInfo.Host
+        let empty_sp = clot.fs.StorageInfo.disk_space("")?
+        assert !empty_sp.available
+
+        let nul_buf = std.bytes.Bytes.new()
+        nul_buf.push_str(tmp.path())
+        nul_buf.push_byte(0)
+        nul_buf.push_str("tail")
+        let nul_path = nul_buf.into_str_lossy()
+        let nul_sp = clot.fs.StorageInfo.disk_space(nul_path)?
+        assert !nul_sp.available
+
+        // Direct C11 shim checks (empty slice and embedded NUL rejected independently of Blood wrapper)
+        provide { clot.fs.DiskSpaceSys } {
+            let t_out: u64 = 123
+            let f_out: u64 = 456
+            let a_out: u64 = 789
+            let rc_empty = clot.fs.DiskSpaceSys.clot_disk_space("", mut t_out, mut f_out, mut a_out)
+            assert rc_empty != 0
+            assert t_out == 0 && f_out == 0 && a_out == 0
+
+            let t_nul: u64 = 123
+            let f_nul: u64 = 456
+            let a_nul: u64 = 789
+            let rc_nul = clot.fs.DiskSpaceSys.clot_disk_space(nul_path, mut t_nul, mut f_nul, mut a_nul)
+            assert rc_nul != 0
+            assert t_nul == 0 && f_nul == 0 && a_nul == 0
+        }
     }
 }
 
@@ -517,7 +580,7 @@ test "M1 property test: dedup accounting invariant on MemFs (VM)" (seed: u64, mu
     }
 }
 
-test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and df -Pk parser" {
+test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and clot_disk_space shim" {
     // 1. QA-003 & QA-011 on MemFs + FaultFs
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/qa/sub")?
@@ -624,16 +687,7 @@ test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and
         assert op_delta == 1
     }
 
-    // 2. QA-004: parse_df_pk_line handles spaces/numeric FS names, tabs, and u64 overflow
-    let df_space = clot.fs.parse_df_pk_line("NAS 1 1000\t2048\t1024\t1024\t50%\t/mnt/nas")
-    assert df_space.available
-    assert df_space.total_bytes == 2048 * 1024
-    assert df_space.available_bytes == 1024 * 1024
-
-    let df_ovf = clot.fs.parse_df_pk_line("/dev/huge 18014398509481984 100 100 1% /huge")
-    assert !df_ovf.available
-
-    // 3. QA-004 (-- on ./-h) and QA-006 (symlink nlink=1 never produces HardLinkedGroup)
+    // 2. QA-004 (dash-prefixed directory via C11 clot_disk_space shim) and QA-006 (symlink nlink=1 never produces HardLinkedGroup)
     provide { std.sys.Host, std.tasks.PoolTasks, clot.fs.StorageInfo.Host } {
         let tmp = std.r#test.TempDir.with_prefix("mv_qa_fs_")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -641,6 +695,9 @@ test "QA M1 FaultFs full interception, walk_tree max_entries, symlink dedup, and
         std.sys.Fs.make_dir_all(dash_dir)?
         let sp = clot.fs.StorageInfo.disk_space(dash_dir)?
         assert sp.available
+        assert sp.total_bytes > 0
+        assert sp.total_bytes >= sp.free_bytes
+        assert sp.total_bytes >= sp.available_bytes
 
         let real_f = tmp.join("real.gguf")?
         let sym_f = tmp.join("sym.gguf")?
